@@ -78,8 +78,8 @@ def make_config(Spi=300.0, Sn=1.2):
         "ECHCenter": 0.0,
         "ECHPower": 0.0,
         "ECHWidth": 0.1,
-        "EdgeTemperature": 1.0,
-        "EdgeDensity": 1.0,
+        "EdgeTemperature": 1.5,
+        "EdgeDensity": 0.5,
         "ADCoefficient": 0.0,
         "n0": 3.0,
         "T0": 3.0,
@@ -132,7 +132,7 @@ initial_run = not append
 # MaNTA's pressure and <J.B> carry their derivatives (PressureObjectives,
 # BootstrapObjectives in objective.py), so DESC's model sees how a boundary
 # step moves them.
-pressure_consistency = True
+pressure_consistency = False
 bootstrap_consistency = False
 consistency = pressure_consistency or bootstrap_consistency
 # weights relative to stored_energy_weight, on mismatches normalised by MaNTA's
@@ -149,12 +149,13 @@ bootstrap_weight = 0.1
 # every base beta, and not scaling like A / iota^2. So d<beta> is the quantity,
 # and beta_error_tol is roughly the tolerable relative error in |B|.
 pressure_error_metric = "beta"
-beta_error_tol = 1e-4
+beta_error_tol = 1e-2
 # L = M = N for DESC. At 4 the interior was poorly determined: a boundary change
 # of 7e-6 moved it by 1.4% and G by 4%, which stalled the trust region, and
 # <J.B> at zero current was numerical noise the size of the bootstrap current.
 # 8 fixes both; None keeps the M = N = 4 below.
-desc_resolution = 8 if consistency else None
+desc_resolution = 6
+# desc_resolution = 8 if consistency else None
 # every equilibrium solve, including each trial point's inside the proximal
 # projection, converged to this: at DESC's default tolerance the interior
 # depended on the path taken to a point, and G with it
@@ -194,8 +195,8 @@ solver_config = {
     "tau": tau,
     "LowerBoundary": 0.0,
     "UpperBoundary": rho_upper,
-    "Relative_tolerance": rtol,
-    "Absolute_tolerance": atol,
+    "RelativeTolerance": rtol,
+    "AbsoluteTolerance": atol,
     "delta_t": 1.0,
     "initialTimestep": 0.1,
     "MinStepSize": 1e-9,
@@ -218,7 +219,7 @@ solver_config = {
 }
 
 
-st_config = make_config(250, 1.2)
+st_config = make_config(300, 1.2)
 config = {
     "Stellarator": st_config,
     "Solver": solver_config,
@@ -230,10 +231,10 @@ points = MaNTA.getNodes(
 
 
 yancc_rho = jnp.array(points)
-yancc_ntheta = 27
-yancc_nzeta = 33
+yancc_ntheta = 33
+yancc_nzeta = 45
 
-yancc_res = {"na": 65, "nx": 7}
+yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
 
 
 # %%
@@ -291,8 +292,8 @@ if not append:
 else:
     eqs = desc.io.load(eq_name + "_all_equilibria.h5")
     eq = eqs[-1].copy()
-# Appending onto a consistency run: its pressure (the even power series) and
-# its current (the free one) are what DESC was tracking MaNTA's with, so they
+
+
 # are kept -- replacing them would throw away what the run reached -- and the
 # start needs no MaNTA solve.
 continue_pressure = (
@@ -545,8 +546,8 @@ if consistency:
 #     "tau": tau,
 #     "LowerBoundary": 0.0,
 #     "UpperBoundary": rho_upper,
-#     "Relative_tolerance": rtol,
-#     "Absolute_tolerance": [atol],
+#     "RelativeTolerance": rtol,
+#     "AbsoluteTolerance": [atol],
 #     "delta_t": 1.0,
 #     "initialTimestep": 1e-2,
 #     "MinStepSize": 1e-10,
@@ -571,8 +572,8 @@ solver_config = {
     "tau": tau,
     "LowerBoundary": 0.0,
     "UpperBoundary": rho_upper,
-    "Relative_tolerance": rtol,
-    "Absolute_tolerance": [atol],
+    "RelativeTolerance": rtol,
+    "AbsoluteTolerance": [atol],
     "delta_t": 100.0,
     "initialTimestep": 1e4,
     "MinStepSize": 1e-10,
@@ -764,7 +765,7 @@ obj_mirror_ratio = ObjectiveFromUser(
     thing=eq,
     grid=yancc_desc_grid,
     bounds=(0.0, 0.2),
-    weight=10.0,
+    weight=50.0,
     name="my mirror ratio",
 )
 
@@ -782,7 +783,7 @@ stored_energy_weight = 20.0
 # jnp.append(stored_energy_weight)
 objective_from_user_weight = stored_energy_weight
 fig, ax = plt.subplots()
-max_it = 8
+max_it = 10
 
 eqfam = EquilibriaFamily(eq)
 # ks = [1, 2, eq.M + 1]
@@ -868,17 +869,17 @@ eq, info_out = eq.optimize(
     ftol=1e-4,  # stopping tolerance on the function value
     xtol=1e-5,  # stopping tolerance on the step size
     gtol=1e-6,  # stopping tolerance on the gradient
-    # options={
-    #     # "max_trust_radius": 1.0,
-    #     "initial_trust_radius": 0.01,
-    #     # "perturb_options": {"order": 2, "verbose": 3},  # use 2nd-order perturbations
-    #     #     # "solve_options": {
-    #     #     #     "ftol": 5e-3,
-    #     #     #     "xtol": 1e-6,
-    #     #     #     "gtol": 1e-6,
-    #     #     #     "verbose": 3,
-    #     # },  # for equilibrium subproblem
-    # },
+    options={
+        # "max_trust_radius": 1.0,
+        "initial_trust_radius": 0.1,
+        # "perturb_options": {"order": 2, "verbose": 3},  # use 2nd-order perturbations
+        #     # "solve_options": {
+        #     #     "ftol": 5e-3,
+        #     #     "xtol": 1e-6,
+        #     #     "gtol": 1e-6,
+        #     #     "verbose": 3,
+        # },  # for equilibrium subproblem
+    },
     **({"options": {"solve_options": tight_solve}} if consistency else {}),
     verbose=3,
     copy=True,

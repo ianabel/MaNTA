@@ -15,7 +15,7 @@ import os
 import sys
 
 # physical test flux in place of yancc; must be set before stellarator_multichannel
-os.environ["TEST_STELLARATOR"] = "true"
+# os.environ["TEST_STELLARATOR"] = "true"
 
 
 # the physical test flux has too large of an effect on the solution, so just use the linear term
@@ -62,7 +62,7 @@ import manta as MaNTA
 
 
 eq_in = "eq_itg"  # initial equilibrium: the first of this family
-eq_name = "eq_itg_flux_no_nc"  # what this run writes
+eq_name = "eq_itg_flux"  # what this run writes
 fname = "stellarator_opt" + eq_name
 append = True
 use_default = True
@@ -98,7 +98,7 @@ st_config = {
     "ParticleSourceHeight": 0.02,
     "ParticleSourceWidth": 0.6,
     "NBICenter": 0.0,
-    "NBIPower": 20.0,  # doubled from the stored-energy script's 8.0
+    "NBIPower": 40.0,
     "NBIWidth": 0.15,
     "ECHCenter": 0.0,
     "ECHPower": 0.0,
@@ -112,9 +112,11 @@ st_config = {
     "FusionFactor": 0.01,
     "evolveDensity": False,
     "useITGProxy": True,  # NN ITG heat flux (itg_wrapper.py); needs ITG_NN_DIR
+    "useShardMap": True,
     "ITGScale": 1.0,
-    "useBatching": True,
-    "nchunks": 3,
+    "useBatching": False,
+    "batch_size": 24,
+    "nchunks": 2,
 }
 
 # st_config and the solver settings are written in the default normalisation.
@@ -125,7 +127,7 @@ keep_physics = True
 rho_upper = 0.9
 rtol = 1e-2
 atol = 1e-5
-npoints = 9
+npoints = 6
 degree = 4
 base = 1.9
 tau = 0.2
@@ -196,9 +198,9 @@ solver_config = {
 points = MaNTA.getNodes(nodes, degree)
 
 yancc_rho = jnp.array(points)
-yancc_ntheta = 17
-yancc_nzeta = 25
-yancc_res = {"na": 45, "nx": 7}
+yancc_ntheta = 33
+yancc_nzeta = 53
+yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
 
 pressure_rho = jnp.concatenate([jnp.zeros(1), yancc_rho, jnp.ones(1)])
 desc_pressure = SplineProfile(jnp.zeros_like(pressure_rho), pressure_rho)
@@ -490,7 +492,7 @@ obj_mirror_ratio = ObjectiveFromUser(
 
 # as in desc-optimize-stored-energy.py
 stored_energy_weight = 20.0
-max_it = 80
+max_it = 40
 
 eqfam = EquilibriaFamily(eq)
 

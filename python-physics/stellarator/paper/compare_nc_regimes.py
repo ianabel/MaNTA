@@ -36,7 +36,7 @@ def load_and_rescale(name):
 # Magnetic field on a flux surface (here from a BOOZ_XFORM file).
 
 eqs_high = desc.io.load("eq6_all_equilibria.h5")
-eqs_low = desc.io.load("eq7_all_equilibria.h5")
+eqs_low = desc.io.load("eq8_all_equilibria.h5")
 
 # The MaNTA run behind each optimisation: desc-optimize-stored-energy.py's
 # first run, <fname>_acc.nc, on the family's initial equilibrium, which is
@@ -44,7 +44,7 @@ eqs_low = desc.io.load("eq7_all_equilibria.h5")
 # (n0 in m^-3, T0 in eV)
 manta_runs = {
     "A": ("stellarator_opteq6.nc", eqs_high[0], {"n0": 1e19, "T0": 1000.0}),
-    "B": ("stellarator_opteq7.nc", eqs_low[0], {"n0": 1e19, "T0": 1000.0}),
+    "B": ("stellarator_opteq8.nc", eqs_low[0], {"n0": 1e19, "T0": 1000.0}),
 }
 plot_single_row = True
 

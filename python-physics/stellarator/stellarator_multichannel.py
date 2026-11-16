@@ -52,10 +52,10 @@ os.environ["EQX_ON_ERROR"] = "off"
 # XLA reads XLA_FLAGS when a backend starts, so this only takes effect if
 # nothing has touched a device yet -- true when a driver imports this module
 # first, as they all do.
-if int(os.environ.get("SLURM_NNODES", "1")) > 1:
-    _xla_flags = os.environ.get("XLA_FLAGS", "")
-    if "xla_gpu_autotune_level" not in _xla_flags:
-        os.environ["XLA_FLAGS"] = (_xla_flags + " --xla_gpu_autotune_level=0").strip()
+# if int(os.environ.get("SLURM_NNODES", "1")) > 1:
+_xla_flags = os.environ.get("XLA_FLAGS", "")
+#     if "xla_gpu_autotune_level" not in _xla_flags:
+os.environ["XLA_FLAGS"] = (_xla_flags + " --xla_gpu_autotune_level=0").strip()
 
 import jax
 
@@ -157,7 +157,7 @@ import equinox as eqx
 # os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = ".4"
 # os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
 # jax.config.update("jax_enable_compilation_cache", False)
-# jax.config.update('jax_cpu_enable_async_dispatch', False)
+jax.config.update("jax_cpu_enable_async_dispatch", False)
 # jax.config.update("jax_log_compiles" ,True)
 if "JAX_COMPILATION_CACHE_DIR" in os.environ:
     print("Using cache directory: " + os.environ["JAX_COMPILATION_CACHE_DIR"])
@@ -500,9 +500,11 @@ def lineax_ignores_sharding():
 
     def strip(tree):
         return jax.tree.map(
-            lambda x: jax.ShapeDtypeStruct(x.shape, x.dtype)
-            if type(x) is jax.ShapeDtypeStruct
-            else x,
+            lambda x: (
+                jax.ShapeDtypeStruct(x.shape, x.dtype)
+                if type(x) is jax.ShapeDtypeStruct
+                else x
+            ),
             tree,
         )
 
@@ -795,7 +797,6 @@ class StellaratorTransport(MaNTA.TransportSystem):
                 )
 
                 with jax.default_device(jax.local_devices(backend="cpu")[0]):
-
                     # each branch returns the outcome, so the value leaving
                     # the cond exists only once finish_steady (where the
                     # adjoint is solved) or abandon_steady has run: that is
@@ -813,9 +814,7 @@ class StellaratorTransport(MaNTA.TransportSystem):
                         true_fn,
                         false_fn,
                     )
-                    ec = jnp.equal(
-                        self.steady_outcome, MaNTA.SteadyOutcome.Converged
-                    )
+                    ec = jnp.equal(self.steady_outcome, MaNTA.SteadyOutcome.Converged)
                     jax.debug.print("ec: {val}", val=ec)
 
                     # self._report_objective_estimate()
@@ -880,9 +879,7 @@ class StellaratorTransport(MaNTA.TransportSystem):
         jbs = self.runner.getAuxiliary(
             index, None if points is None else [float(p) for p in points]
         )
-        return (
-            jnp.asarray(jbs) * self.params.constants.BootstrapCurrentNormalization()
-        )
+        return jnp.asarray(jbs) * self.params.constants.BootstrapCurrentNormalization()
 
     def LowerBoundary(self, index, t):
         return 0.0
@@ -907,7 +904,9 @@ class StellaratorTransport(MaNTA.TransportSystem):
     def compute_sources(state, x, t, field, vp, vpp, params: StellaratorParams):
         return _compute_sources(state, x, t, field, vp, vpp, params)
 
-    def StoredEnergy(self, field, vp, vpp, geometry, state, x, params: StellaratorParams):
+    def StoredEnergy(
+        self, field, vp, vpp, geometry, state, x, params: StellaratorParams
+    ):
 
         if self.params.config.evolveDensity:
             return (
@@ -921,7 +920,9 @@ class StellaratorTransport(MaNTA.TransportSystem):
         else:
             return params.constants.n0 * 1e-20 * state.Variable[0]
 
-    def FusionPower(self, field, vp, vpp, geometry, state, x, params: StellaratorParams):
+    def FusionPower(
+        self, field, vp, vpp, geometry, state, x, params: StellaratorParams
+    ):
         if self.params.config.evolveDensity:
             n = state.Variable[Channel.Density]
             pi = 2.0 / 3.0 * state.Variable[Channel.IonEnergy]
@@ -969,7 +970,10 @@ class StellaratorTransport(MaNTA.TransportSystem):
         same pressure getPressure reports: ions and electrons with
         evolveDensity."""
         if params.config.evolveDensity:
-            u = state.Variable[Channel.IonEnergy] + state.Variable[Channel.ElectronEnergy]
+            u = (
+                state.Variable[Channel.IonEnergy]
+                + state.Variable[Channel.ElectronEnergy]
+            )
         else:
             u = state.Variable[0]
         p = 2.0 / 3.0 * u / vp
