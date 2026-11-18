@@ -357,6 +357,40 @@ public:
       out[var] = temp[var];
   }
 
+  // dS_i/dmu at every physics node at once. The Python side returns one
+  // (nPoints, nScalars) array per variable, oriented as a GlobalState's
+  // entries are; without an override this falls through to the base, which
+  // loops over the pointwise dSources_dScalars, so a case that writes only that
+  // hook is unchanged.
+  void ComputeSourceScalarDerivatives(std::vector<Matrix> &out, GlobalState const &states,
+                                      std::vector<Position> const &abscissae,
+                                      Time time) override {
+    py::gil_scoped_acquire gil;
+    py::function _override = py::get_override(this, "ComputeSourceScalarDerivatives");
+
+    if (!_override) {
+      TransportSystem::ComputeSourceScalarDerivatives(out, states, abscissae, time);
+      return;
+    }
+
+    auto temp = _override(states, abscissae, time).cast<std::vector<Matrix>>();
+    if (static_cast<Index>(temp.size()) != nVars)
+      throw std::runtime_error("ComputeSourceScalarDerivatives returned " +
+                               std::to_string(temp.size()) + " entries for " +
+                               std::to_string(nVars) +
+                               " variables. It must return one (nPoints, nScalars) "
+                               "array per variable, in order.");
+    for (Index var = 0; var < nVars; ++var) {
+      if (temp[var].rows() != static_cast<Index>(abscissae.size()) || temp[var].cols() != nScalars)
+        throw std::runtime_error(
+            "ComputeSourceScalarDerivatives returned a " + std::to_string(temp[var].rows()) +
+            " x " + std::to_string(temp[var].cols()) + " array for variable " +
+            std::to_string(var) + ", not (nPoints, nScalars) = (" +
+            std::to_string(abscissae.size()) + ", " + std::to_string(nScalars) + ").");
+      out[var] = temp[var].transpose();
+    }
+  }
+
   Value SigmaFn(Index i, const State &s, Position x, Time t) override {
     if (!initialized)
       initializeOverrides();

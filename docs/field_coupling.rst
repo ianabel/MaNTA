@@ -1253,13 +1253,10 @@ solver, which contracts them into the field's share of the gradient.
 Current restrictions
 --------------------
 
-* **``nScalars > 0`` with a field model is refused**, at ``setFieldModel``. The
-  reason is a disagreement between two branches rather than a missing feature:
-  the non-superconvergent ``dSources_dScalars`` coupling builds its ``State``
-  from ``DGSoln::evalOnNode``, which has no geometry rows, while its
-  superconvergent twin reads states that already carry them — so a case reading
-  geometry there would work with ``Superconvergent = true`` and read out of
-  bounds with it off.
+* **``nScalars > 0`` with a field model is refused**, at ``setFieldModel``. Both
+  schemes take the scalar coupling at the residual's own nodes, geometry
+  included, but no case in the tree couples a field model to global scalars, so
+  nothing would test the two together; it stays refused until something does.
 * **A tier-2 field model cannot be written in Python.** ``FieldModel`` has no
   pybind11 class, so a Python run couples a field's own unknowns only through a
   C++ model named in the dict. A Python ``EquilibriumModel`` covers tiers 0

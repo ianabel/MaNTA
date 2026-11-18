@@ -54,6 +54,7 @@ std::string name(EvaluationEntry e)
     case EvaluationEntry::ScalarGPrime: return "ScalarGPrime";
     case EvaluationEntry::InitialScalarDerivative: return "InitialScalarDerivative";
     case EvaluationEntry::Pointwise: return "Pointwise";
+    case EvaluationEntry::ComputeSourceScalarDerivatives: return "ComputeSourceScalarDerivatives";
     }
     return "?";
 }
@@ -132,6 +133,15 @@ public:
     {
         calls.push_back({EvaluationEntry::ComputeSourceTimeDerivatives, x, plans.size()});
         TransportSystem::ComputeSourceTimeDerivatives(out, states, x, t);
+    }
+    // The base answers it by calling dSources_dScalars at each point, which
+    // records scalarCouplingPoints as well; the batched call is what the plan
+    // announces.
+    void ComputeSourceScalarDerivatives(std::vector<Matrix> &out, GlobalState const &states,
+                                        std::vector<Position> const &x, Time t) override
+    {
+        calls.push_back({EvaluationEntry::ComputeSourceScalarDerivatives, x, plans.size()});
+        TransportSystem::ComputeSourceScalarDerivatives(out, states, x, t);
     }
 
     Value LowerBoundary(Index, Time) const override { return 0.0; }
@@ -312,7 +322,22 @@ void checkAgainstPlan(EvaluationPlan const &plan, RecordingCase const &problem,
     };
     pointwise(EvaluationKind::InitialProjection, problem.initialPoints);
     pointwise(EvaluationKind::MassMatrix, problem.massPoints);
-    pointwise(EvaluationKind::ScalarCoupling, problem.scalarCouplingPoints);
+    // The scalar coupling is a batched site now (ComputeSourceScalarDerivatives),
+    // checked with the others above; its pointwise visits are the base's own
+    // loop inside that call, at the same points.
+    if (plan.has(EvaluationKind::ScalarCoupling))
+    {
+        auto const &announced = plan.points(EvaluationKind::ScalarCoupling);
+        const bool listed = std::all_of(problem.scalarCouplingPoints.begin(), problem.scalarCouplingPoints.end(),
+                                        [&](Position x)
+                                        { return std::find(announced.begin(), announced.end(), x) != announced.end(); });
+        BOOST_TEST(listed, "ScalarCoupling: the pointwise hook was called at points the plan does not list");
+        if (everySiteUsed)
+            BOOST_TEST(sameSet(plan.points(EvaluationKind::ScalarCoupling), problem.scalarCouplingPoints),
+                       "ScalarCoupling: announced points were never visited");
+    }
+    else
+        BOOST_TEST(problem.scalarCouplingPoints.empty(), "ScalarCoupling was evaluated without being announced");
 }
 } // namespace
 

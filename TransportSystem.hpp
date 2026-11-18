@@ -674,6 +674,28 @@ public:
   }
 
   /*
+      dS_i/dmu at a batch of points, every variable at once: out[i] is
+      nScalars x nPoints and arrives zeroed. The solver asks for this once per
+      Jacobian build, at the physics nodes, rather than calling
+      dSources_dScalars once per node per variable -- which, for a Python case,
+      is that many round trips into Python. The default does exactly that loop,
+      so a case that writes only the pointwise hook is unchanged; a vectorised
+      case overrides this to answer from one evaluation.
+  */
+  virtual void ComputeSourceScalarDerivatives(std::vector<Matrix> &out, GlobalState const &states,
+                                              std::vector<Position> const &abscissae, Time t)
+  {
+    Values dSdmu(nScalars);
+    for (Index i = 0; i < nVars; ++i)
+      for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
+      {
+        dSdmu.setZero();
+        dSources_dScalars(i, dSdmu, states[j], abscissae[j], t);
+        out[i].col(j) = dSdmu;
+      }
+  }
+
+  /*
       Derivatives with respect to the geometry slots a field model supplies.
 
       Each `out` is length nGeometry and arrives zeroed, so a case that does not

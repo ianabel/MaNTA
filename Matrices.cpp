@@ -143,25 +143,25 @@ void SystemSolver::dSourcedsigma_Mat( Matrix& dSourcedsigmaMatrix, DGSoln const&
 	DerivativeSubMatrix( dSourcedsigmaMatrix, &TransportSystem::dSources_dsigma, Y, I );
 }
 
-void SystemSolver::dSources_dScalars_Mat( Matrix& mat, DGSoln const& Y, Index intervalIndex, Time tEval )
+void SystemSolver::dSources_dScalars_Mat(Matrix &mat, std::vector<Matrix> const &dSdmu, Index intervalIndex)
 {
-	Interval const &I( grid[ intervalIndex ] );
-
 	// ASSERT mat.shape == ( nVars * ( k + 1) , nScalars )
-	assert( mat.rows() == nVars * ( k + 1 ) );
-	assert( mat.cols() == nScalars );
+	assert(mat.rows() == nVars * (k + 1));
+	assert(mat.cols() == nScalars);
 
-	mat.setZero();
-
+	// dSdmu[XVar] is nScalars x (every physics node), as the case reported it
+	// at once (TransportSystem::ComputeSourceScalarDerivatives), cell by cell:
+	// the k + 1 basis nodes, or the k + 2 star nodes under the superconvergent
+	// scheme.
+	//
 	// This is the derivative of the source term as the *residual* forms it, so
-	// it has to be built the same way the residual builds it. residual() uses
-	//
-	//     res.u += ... - InterpolateOntoBasis( I, S( nodes ) )
-	//
-	// i.e. the projection of the *interpolant* of S, so the derivative is the
-	// projection of the interpolant of dS/dmu -- the same
-	// `Mass * (values at nodes)` form every other Jacobian block in this file
-	// uses (c.f. https://arxiv.org/pdf/1811.09667 eq 3.16ff).
+	// it has to be built the same way the residual builds it: the projection of
+	// the interpolant of S onto the test space (projectOntoTestSpace: the cell
+	// mass matrix on nodal values, or A9 on the star nodes -- the scalars do not
+	// enter the postprocessing, so there is no chain matrix), and so of the
+	// interpolant of dS/dmu. The same `Mass * (values at nodes)` form every
+	// other Jacobian block in this file uses (c.f.
+	// https://arxiv.org/pdf/1811.09667 eq 3.16ff).
 	//
 	// This used to integrate dS/dmu exactly by Gauss quadrature instead. The two
 	// agree only when dS/dmu is a polynomial the basis represents: for
@@ -169,63 +169,16 @@ void SystemSolver::dSources_dScalars_Mat( Matrix& mat, DGSoln const& Y, Index in
 	// the residual at k = 2 on 4 cells (falling to 6e-9 by k = 6 on 32 cells, as
 	// the interpolation error dies away). The Jacobian is never assembled, so
 	// the only symptom was degraded Newton convergence.
-	Values dSdS( nScalars );
-	Matrix nodal( nScalars, k + 1 );
-
-	for ( Index XVar = 0; XVar < nVars; XVar++ )
-	{
-		for ( Index j = 0; j < k + 1; ++j )
-		{
-			dSdS.setZero();
-			double x_j = I.fromRef( Y.getBasis().Nodes( j ) );
-			State s = Y.evalOnNode( intervalIndex, j );
-			// At the state the residual evaluated the source at: a NonNegative
-			// variable reaches it as max(u, 0) (physicsNodesAt).
-			for ( Index v : clampedVars )
-				if ( s.u( v ) < 0.0 )
-					s.u( v ) = 0.0;
-			problem->dSources_dScalars( XVar, dSdS, s, x_j, tEval );
-			nodal.col( j ) = dSdS;
-		}
-
-		for ( Index iScalar = 0; iScalar < nScalars; ++iScalar )
-		{
-			Vector vals = nodal.row( iScalar ).transpose();
-			mat.block( XVar * ( k + 1 ), iScalar, k + 1, 1 ) =
-				Y.getBasis().InterpolateOntoBasis( I, vals );
-		}
-	}
-}
-
-void SystemSolver::dSources_dScalars_StarMat(Matrix &mat, GlobalState const &states,
-											 std::vector<Position> const &points,
-											 Index intervalIndex, Time tEval)
-{
-	assert(mat.rows() == nVars * (k + 1));
-	assert(mat.cols() == nScalars);
+	Interval const &I(grid[intervalIndex]);
+	const Index nPer = superconvergent ? k + 2 : k + 1;
 
 	mat.setZero();
-
-	const Index nStar = k + 2;
-	Matrix const &A9 = postprocessor->A9(intervalIndex);
-
-	Values dSdS(nScalars);
-	Matrix nodal(nScalars, nStar);
-
 	for (Index XVar = 0; XVar < nVars; XVar++)
-	{
-		for (Index m = 0; m < nStar; ++m)
-		{
-			dSdS.setZero();
-			const Index g = intervalIndex * nStar + m;
-			problem->dSources_dScalars(XVar, dSdS, states[g], points[g], tEval);
-			nodal.col(m) = dSdS;
-		}
-
 		for (Index iScalar = 0; iScalar < nScalars; ++iScalar)
-			mat.block(XVar * (k + 1), iScalar, k + 1, 1) =
-				A9 * Vector(nodal.row(iScalar).transpose());
-	}
+		{
+			Vector vals = dSdmu[XVar].block(iScalar, intervalIndex * nPer, 1, nPer).transpose();
+			mat.block(XVar * (k + 1), iScalar, k + 1, 1) = projectOntoTestSpace(intervalIndex, I, vals);
+		}
 }
 
 // ------------------------------------------------- the field coupling, A1 --

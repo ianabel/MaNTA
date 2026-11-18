@@ -436,7 +436,8 @@ PYBIND11_MODULE(_manta, m) {
       .value("ScalarG", EvaluationEntry::ScalarG)
       .value("ScalarGPrime", EvaluationEntry::ScalarGPrime)
       .value("InitialScalarDerivative", EvaluationEntry::InitialScalarDerivative)
-      .value("Pointwise", EvaluationEntry::Pointwise);
+      .value("Pointwise", EvaluationEntry::Pointwise)
+      .value("ComputeSourceScalarDerivatives", EvaluationEntry::ComputeSourceScalarDerivatives);
 
   py::enum_<EvaluationCadence>(m, "EvaluationCadence")
       .value("PerResidual", EvaluationCadence::PerResidual)

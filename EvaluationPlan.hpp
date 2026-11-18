@@ -74,6 +74,7 @@ enum class EvaluationEntry
     InitialScalarDerivative,      // once per differential scalar; a Python case is
                                   // handed the solution on these points
     Pointwise,                    // a pointwise hook, called at each point of `points`
+    ComputeSourceScalarDerivatives, // batched; dS_i/dmu for every variable at once
 };
 
 /// When the evaluation happens. A cadence, not a count.

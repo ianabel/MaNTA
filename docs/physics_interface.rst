@@ -806,7 +806,8 @@ The kinds, for :math:`N` cells at degree :math:`k`:
      - :math:`N(k+1)` whatever ``Superconvergent`` says
      - per residual, per Jacobian build; once per run per differential scalar
    * - ``ScalarCoupling``, ``FieldCoupling``
-     - pointwise ``dSources_dScalars``; the three ``*_dGeometry`` hooks, or, for a
+     - ``ComputeSourceScalarDerivatives``, by default pointwise ``dSources_dScalars``
+       at each point; the three ``*_dGeometry`` hooks, or, for a
        case declaring ``GeometryDerivatives::Differenced``, ``ComputePhysics``
        :math:`n_{geom} + 1` times
      - as ``Residual``

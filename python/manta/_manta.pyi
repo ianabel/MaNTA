@@ -259,15 +259,18 @@ class EvaluationEntry:
       InitialScalarDerivative
     
       Pointwise
+    
+      ComputeSourceScalarDerivatives
     """
     ComputePhysics: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputePhysics: 0>
     ComputePhysicsDerivatives: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputePhysicsDerivatives: 1>
+    ComputeSourceScalarDerivatives: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputeSourceScalarDerivatives: 7>
     ComputeSourceTimeDerivatives: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputeSourceTimeDerivatives: 2>
     InitialScalarDerivative: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.InitialScalarDerivative: 5>
     Pointwise: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.Pointwise: 6>
     ScalarG: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ScalarG: 3>
     ScalarGPrime: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ScalarGPrime: 4>
-    __members__: typing.ClassVar[dict[str, EvaluationEntry]]  # value = {'ComputePhysics': <EvaluationEntry.ComputePhysics: 0>, 'ComputePhysicsDerivatives': <EvaluationEntry.ComputePhysicsDerivatives: 1>, 'ComputeSourceTimeDerivatives': <EvaluationEntry.ComputeSourceTimeDerivatives: 2>, 'ScalarG': <EvaluationEntry.ScalarG: 3>, 'ScalarGPrime': <EvaluationEntry.ScalarGPrime: 4>, 'InitialScalarDerivative': <EvaluationEntry.InitialScalarDerivative: 5>, 'Pointwise': <EvaluationEntry.Pointwise: 6>}
+    __members__: typing.ClassVar[dict[str, EvaluationEntry]]  # value = {'ComputePhysics': <EvaluationEntry.ComputePhysics: 0>, 'ComputePhysicsDerivatives': <EvaluationEntry.ComputePhysicsDerivatives: 1>, 'ComputeSourceTimeDerivatives': <EvaluationEntry.ComputeSourceTimeDerivatives: 2>, 'ScalarG': <EvaluationEntry.ScalarG: 3>, 'ScalarGPrime': <EvaluationEntry.ScalarGPrime: 4>, 'InitialScalarDerivative': <EvaluationEntry.InitialScalarDerivative: 5>, 'Pointwise': <EvaluationEntry.Pointwise: 6>, 'ComputeSourceScalarDerivatives': <EvaluationEntry.ComputeSourceScalarDerivatives: 7>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:

@@ -177,22 +177,18 @@ void SystemSolver::checkGeometrySource(std::string const &modelName, bool otherS
             "geometry. A field model and an equilibrium model are alternatives; detach the "
             "other first.");
 
-    // Not alongside global scalars yet, and the reason is a disagreement between
-    // two branches rather than a missing feature. dSources_dScalars_Mat builds
-    // its State from DGSoln::evalOnNode, which has no geometry rows, while its
-    // superconvergent twin dSources_dScalars_StarMat reads the states
-    // evaluatePhysicsDerivatives has already filled. So a case that reads
-    // geometry in dSources_dScalars works with Superconvergent = true and reads
-    // out of bounds with it off -- a branch-dependent out-of-bounds read, which
-    // is exactly the kind of defect that surfaces long after the change that
-    // caused it. Refused here, at the earliest point where the combination is
-    // known, rather than filled: filling is three lines but there is no fixture
-    // in the tree that would exercise either branch of it.
+    // Not alongside global scalars yet, for want of a fixture. Both schemes now
+    // take dS/dmu at the residual's own physics nodes, geometry included
+    // (evaluateScalarCoupling, through ComputeSourceScalarDerivatives), so the
+    // branch disagreement that first made this a refusal -- the basis-node
+    // branch built states with no geometry rows -- is gone. But no case in the
+    // tree couples a field model to global scalars, so nothing would exercise
+    // either the coupling's geometry or its scalar rows together, and it stays
+    // refused until something does.
     if (nScalars > 0)
         throw std::logic_error(
-            "'" + modelName + "' cannot be attached: a field model cannot yet be coupled to a system with global scalars: the "
-            "scalar coupling's non-superconvergent branch evaluates dSources_dScalars on "
-            "states that carry no geometry.");
+            "'" + modelName + "' cannot be attached: a field model cannot yet be coupled to a "
+            "system with global scalars, which no test exercises.");
 
     // Not to a case that reads no geometry. The geometry slots are the field's
     // only channel into the transport physics, so attached to such a case the
@@ -622,8 +618,8 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     }
     if (nScalars > 0)
     {
-        add(Kind::ScalarCoupling, Entry::Pointwise, Cadence::PerJacobianBuild, 1,
-            physicsPerCell, physicsNodes);
+        add(Kind::ScalarCoupling, Entry::ComputeSourceScalarDerivatives, Cadence::PerJacobianBuild,
+            1, physicsPerCell, physicsNodes);
         add(Kind::ScalarJacobian, Entry::ScalarGPrime, Cadence::PerJacobianBuild, 1,
             basisPerCell, basisNodes);
     }
@@ -2657,14 +2653,18 @@ SystemSolver::evaluateScalarCoupling(DGSoln const &Y, DGSoln const &Ydot,
     // The N_HDG_DOF x N_Scalar matrix v, which contains the effect of the scalars
     // on the main variables (through the sources. nothing else is allowed to
     // depend on scalars), one block of rows per cell.
+    //
+    // dS/dmu at every physics node in one call, which the case may answer from
+    // one evaluation (a vectorised case); the default asks dSources_dScalars at
+    // each node. The nodes are the residual's own, clamped and with their
+    // geometry, so both schemes read the states the sources were evaluated at.
+    std::vector<Matrix> dSdmu(nVars, Matrix::Zero(nScalars, static_cast<Index>(nodes.points.size())));
+    problem->ComputeSourceScalarDerivatives(dSdmu, nodes.states, nodes.points, tEval);
     out.v.reserve(nCells);
     for (Index i = 0; i < nCells; ++i)
     {
         Matrix v_tmp(nVars * U_DOF, nScalars);
-        if (superconvergent)
-            dSources_dScalars_StarMat(v_tmp, nodes.states, nodes.points, i, tEval);
-        else
-            dSources_dScalars_Mat(v_tmp, Y, i, tEval);
+        dSources_dScalars_Mat(v_tmp, dSdmu, i);
         out.v.push_back(std::move(v_tmp));
     }
 

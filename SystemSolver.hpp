@@ -2710,18 +2710,11 @@ class SystemSolver
                                   Matrix const &chain, Index nX, Index nZ,
                                   Index intervalIndex) const;
 
-        // Takes the evaluation time rather than reading `jt`: this is now called
-        // from the algebraic-derivative solve as well, which is not a Jacobian
-        // evaluation and so does not set it.
-        void dSources_dScalars_Mat(Matrix &, DGSoln const &, Index, Time );
-
-        // Superconvergent counterpart. The scalars do not enter the
-        // postprocessing, so there is no chain matrix -- only the star nodes and
-        // A9 in place of the mass matrix. Takes the states and positions the
-        // caller already has rather than re-deriving them from a DGSoln, which it
-        // could not do for the star nodes anyway.
-        void dSources_dScalars_StarMat(Matrix &, GlobalState const &,
-                                       std::vector<Position> const &, Index, Time);
+        // One cell's block of v, projected from dS/dmu at every physics node
+        // (nVars matrices of nScalars x nNodes, from the case's
+        // ComputeSourceScalarDerivatives). Either scheme: the basis nodes and
+        // the mass matrix, or the star nodes and A9.
+        void dSources_dScalars_Mat(Matrix &, std::vector<Matrix> const &, Index);
 
         // d(sigma_hat_i, S_i, G_a)/d(geometry) at every physics node of the
         // grid: one (nGeom, nNodes) matrix per variable in `sigma` and
