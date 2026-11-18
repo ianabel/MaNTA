@@ -1,8 +1,52 @@
 # The JAX interface: compile each quantity once, evaluate it once
 
-**Status:** proposal, not started (2026-11-17). Written at the user's request
-after the mirror-physics case's compile cost was cut by doing inside the case
-what this document proposes for `manta.jax` itself.
+**Status:** built on `docs/jax-interface-design` (2026-11-17), except where
+"What was built" below says otherwise. Written at the user's request after the
+mirror-physics case's compile cost was cut by doing inside the case what this
+document proposes for `manta.jax` itself.
+
+## What was built
+
+| proposal | state | where |
+|---|---|---|
+| 1. whole-vector `physics` | built | `vectorized.py`: `_physics_v`, `_jacobian_v`, `_jacobian` (cached on inputs and `params`) |
+| 2. batched scalar coupling | built | C++ `TransportSystem::ComputeSourceScalarDerivatives`, `EvaluationEntry::ComputeSourceScalarDerivatives`, `evaluateScalarCoupling`; `manta.jax` answers it for both forms |
+| 3. scalars as one vector | the vector built; "the physics in hand" not | `scalars.py`: `scalars`, `_scalars_values`, one `jacrev` |
+| 4. jitted initial hooks | built | `hooks.py`, both bases' `__init_subclass__` |
+| 5. one batch shape | not built | |
+| 6. cache; ahead-of-time | the cache built; ahead-of-time not | `cache.py`: `enable_compilation_cache` |
+
+**Two corrections to the proposals as first written.**
+
+- **There is no default `physics` built from the per-index hooks.** Stacking
+  `sigma`, `source` and `aux` by index would trace a `lax.switch`-based case's
+  every branch once per channel, which is worse than today, not "no worse". A
+  case that does not define `physics` keeps the per-index path unchanged. Its
+  scalar coupling is still batched, from the `dSources` program it already
+  compiles.
+- **"The physics in hand" for the scalar constraints is not built.** Handing
+  `scalars` the evaluated sources would spare a case writing them twice. It
+  would not spare compiling them twice, because the scalar hooks are separate
+  calls from the solver and their program traces the physics again either way.
+  The saving is in the case's code, not in compile time.
+
+**Not built, and why.**
+
+- **One batch shape (5).** The two shapes are different point sets, the
+  residual's physics nodes and the face sets of `TauKappa = "Face"`, for
+  instance. Padding one to the other costs run time on every call, in
+  proportion to the difference, to save one compile. It is worth doing only
+  once it is measured to matter.
+- **Ahead-of-time compilation (6).** With the cache, a rerun already loads its
+  programs. Compiling before the first residual would only move the first
+  run's compile earlier, and report it.
+
+**Checked:** `python/Tests/test_jax_physics_vector.py` holds the two forms to
+round-off hook by hook, the batched coupling to the pointwise one, the
+Jacobian to one evaluation for the three hooks on a state, and the jitted
+hooks to one compile. `test_jax_scalars.py` runs the full solve and adjoint
+gradient through `physics`, and through `physics` with `scalars`, against the
+hand-written oracle, with and without spatial parameters and superconvergence.
 
 ## Why
 

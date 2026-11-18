@@ -138,6 +138,46 @@ class VectorizedScalars(WithScalar, VectorizedTransportSystem):
         self.setup(points, make_params(spatial, len(points)), spatial)
 
 
+class AsVector:
+    """The same physics as one vector at a point (`physics`), the form
+    VectorizedTransportSystem prefers. sigma and source are the base's, derived
+    from it, so the solve goes through nothing else."""
+
+    sigma = VectorizedTransportSystem.sigma
+    source = VectorizedTransportSystem.source
+
+    def physics(self, state, x, t, params):
+        return jnp.stack(
+            [Physics.sigma(self, 0, state, x, t, params), Physics.source(self, 0, state, x, t, params)]
+        )
+
+
+class WithScalars(Physics):
+    """Both constraints as one vector (`scalars`)."""
+
+    def scalars(self, states, states_dot, integrator, t, params):
+        u = states.Variable[:, 0]
+        mu, nu = states.Scalars[0], states.Scalars[1]
+        c_integral = self.physics_weights @ params.c if self.spatial else params.c
+        return jnp.stack([mu - integrator(u) - c_integral, nu - 2.0 * mu - integrator(self.basis_points**2 * u)])
+
+
+class VectorPhysics(AsVector, WithScalar, VectorizedTransportSystem):
+    def __init__(self, points, spatial):
+        VectorizedTransportSystem.__init__(
+            self, MaNTA.numbered_spec(1, nScalars=2), spatialParameters=spatial
+        )
+        self.setup(points, make_params(spatial, len(points)), spatial)
+
+
+class VectorEverything(AsVector, WithScalars, VectorizedTransportSystem):
+    def __init__(self, points, spatial):
+        VectorizedTransportSystem.__init__(
+            self, MaNTA.numbered_spec(1, nScalars=2), spatialParameters=spatial
+        )
+        self.setup(points, make_params(spatial, len(points)), spatial)
+
+
 class PointwiseScalars(WithScalar, JAXTransportSystem):
     def __init__(self, points, spatial):
         assert not spatial, "the pointwise base reads params whole"
@@ -170,6 +210,12 @@ CASES = [
     (VectorizedScalars, True, True),
     (PointwiseScalars, False, False),
     (PointwiseScalars, False, True),
+    (VectorPhysics, False, False),
+    (VectorPhysics, True, True),
+    (VectorEverything, False, False),
+    (VectorEverything, False, True),
+    (VectorEverything, True, False),
+    (VectorEverything, True, True),
 ]
 
 

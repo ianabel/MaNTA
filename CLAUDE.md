@@ -784,8 +784,9 @@ touching it:
   into the cell, which can only add candidates, never miss one).
 * **The clamp lives in `physicsNodesAt`, with its derivative beside every
   `ComputePhysicsDerivatives` on those nodes.** `zeroClampedDerivatives` runs in
-  `evaluatePhysicsDerivatives` and `adjointDerivativesAt`; `dSources_dScalars_Mat`
-  builds its `State` from `evalOnNode` and clamps it itself. A new derivative
+  `evaluatePhysicsDerivatives` and `adjointDerivativesAt`; the scalar coupling
+  (`evaluateScalarCoupling`) reads the same clamped nodes, and needs no zeroing,
+  dS/dmu being no derivative in a clamped variable. A new derivative
   site on physics nodes needs the same call, or its Jacobian is that of an
   unclamped residual -- `the_clamp_jacobian_matches_a_finite_difference_of_its_residual`
   goes from 1.7e-10 to 3e-2 without it. The objective's two evaluations pass
@@ -1654,10 +1655,10 @@ a field model on a case whose `SystemSpec::readsGeometry` is false
 could not reach the solution; `PlainDiffusion` in `CoupledResidualTests.cpp`
 declares it while reading nothing, on purpose, to hold the transport rows blind
 for the layout tests, and `PlainDiffusion(false)` is what the refusal is tested
-against); `nScalars > 0` with a field model (`setFieldModel` — the non-superconvergent
-`dSources_dScalars` branch builds its `State` from `DGSoln::evalOnNode`, which
-has no geometry rows, so a case reading geometry there would work with
-`Superconvergent = true` and read out of bounds with it off); a field DOF
+against); `nScalars > 0` with a field model (`setFieldModel` — both schemes now
+take dS/dmu at the residual's own nodes, geometry included, so the branch
+disagreement that made it a refusal is gone, but no fixture couples a field to
+global scalars, and it stays refused until one does); a field DOF
 declared differential whose row carries no `d/dt` (`initialize`, naming the DOF,
 because left to IDA it is `IDA_LINESEARCH_FAIL`); a restart whose file's
 `nField` disagrees with the configured model's; and **four naming refusals that
@@ -1816,7 +1817,17 @@ ScalarGPrime(dG, dGdot, y, ydot, abscissae, weights, phiBoundary, t)
 InitialScalarValue(s)                                            -> Value
 InitialScalarDerivative(s, y, dydt)   [C++ takes DGSoln; Python takes nodal data]
 dSources_dScalars(s, out, state, x, t)   — indexed by *scalar*, not by variable
+ComputeSourceScalarDerivatives(out, states, abscissae, t)
+                                         — every variable at every physics node
 ```
+
+The solver asks for the scalar coupling through the batched
+`ComputeSourceScalarDerivatives` (`out[i]` is nScalars x nPoints), once per
+Jacobian build at the residual's physics nodes, k + 1 or k + 2 per cell. Its
+default loops over the pointwise `dSources_dScalars`, so a case writing only
+that is unchanged; a vectorised case answers in one call -- for a Python case
+the pointwise form was a round trip into Python per node per variable. A Python
+override returns one `(nPoints, nScalars)` array per variable.
 
 `y`/`ydot` are the solution sampled on the element nodes; `weights` is one
 quadrature weight per node, so `Int u dx` is `ScalarHooks::integrate(...)` and
@@ -1877,8 +1888,33 @@ three properties of the subpackage are load-bearing rather than stylistic:
   `JAX_PLATFORM_NAME=cpu`; as library code that last one would have disabled the
   GPU path `ffi_runner` exists to provide. Those writes live in the drivers that
   need them now — `python-physics/stellarator/`.
+* **A vectorised JAX case can write its physics as one vector**,
+  `physics(state, x, t, params)` -> `[fluxes, sources, aux]` at a point
+  (`manta/jax/vectorized.py`), and should: the values are then one compiled
+  program and the derivatives one `jacrev` of the whole vector, which also
+  answers `ComputeSourceTimeDerivatives` (its `VariableDot` slice) and
+  `ComputeSourceScalarDerivatives` (its `Scalars` slice). The Jacobian is kept,
+  keyed on its inputs and `params` (`hooks.InputCache`), because the solver asks
+  for the three on the same states in turn. Channel by channel -- `sigma`,
+  `source`, `aux` with a traced index -- every hook is its own program, and a
+  case writing its channels as a `lax.switch` traces every branch in each: on
+  mirror-physics's GF1 that was 154k HLO lines and 120 s of XLA, against 119k
+  and 63 s written as a vector (`docs/superpowers/specs/2026-11-17-jax-interface-design.md`).
+  `test_jax_physics_vector.py` holds the two forms to round-off, hook by hook.
+* **Both JAX bases jit the initial hooks** a subclass defines (`InitialValue`,
+  `InitialAuxValue`; `manta/jax/hooks.py`), the instance and an integer index
+  static. The solver calls them at every point outside any trace, and eagerly
+  a `scan` or `fori_loop` whose body is a closure compiles anew on every call:
+  a mirror-physics commit compiled 40,914 of them before its first step.
+  `jit_initial_hooks = False` opts a case out.
+* **The persistent compilation cache is a call**, `manta.jax.enable_compilation_cache()`,
+  never an import-time side effect (no module of the layer changes global state
+  at import, as above). It saves a rerun's compile, not a first run's.
 * **A JAX case's global scalars come from one pure function**,
-  `scalar(index, states, states_dot, integrator, t, params)`, beside `sigma`,
+  `scalar(index, states, states_dot, integrator, t, params)`, or all of them at
+  once from `scalars(states, states_dot, integrator, t, params)` -- then
+  `ScalarG` is one cached evaluation and `ScalarGPrime` one `jacrev`, and
+  `scalar` is derived from it -- beside `sigma`,
   `source` and `aux` (`manta/jax/scalars.py`). Both bases derive `ScalarG`,
   `ScalarGPrime` and `dSources_dScalars` from it and `source`, and
   `JAXAdjointProblem` derives `dScalarG_dp` — the one hook with no C++ default.
@@ -1888,9 +1924,10 @@ three properties of the subpackage are load-bearing rather than stylistic:
   vmapped gradient carries it per point — `State.to_manta` would keep the first
   point's and drop the rest — so `JAXAdjointProblem.dg` contracts it with
   `manta.getPhysicsWeights` over the plan's grid. And with spatial parameters
-  the pointwise `dSources_dScalars` finds its node's parameters by position in
-  the plan's `Residual` points; with uniform fields, or a coupling that does not
-  read them, a wrong lookup is exact, which is why
+  the batched coupling maps the parameters over the points as every batched
+  hook does, while the pointwise `dSources_dScalars` finds its node's by position
+  in the plan's `Residual` points; with uniform fields, or a coupling that does
+  not read them, a wrong lookup is exact, which is why
   `test_a_spatial_scalar_coupling_reads_each_nodes_parameters` uses neither.
 
 `python/` holds exactly two things: `manta/` and `Tests/`. Every driver, config
@@ -2122,9 +2159,10 @@ pinned in `test_adjoint.py`. Getting there turned up the more general trap below
 
 **Global scalars border the adjoint as they border the forward solve.**
 `solveTransportJac` solves `[[A, -V], [W^T, N]]`, `v` being the projected
-`dSources_dScalars`, `w` the scalar rows' `dG_s/dy` and `N` their `dG_s/dmu`;
-`solveBorderedAdjoint` solves its transpose. The coupling is cached like the
-field's: `evaluateScalarCoupling` is the physics half (`dSources_dScalars`,
+dS/dmu (`ComputeSourceScalarDerivatives`), `w` the scalar rows' `dG_s/dy` and
+`N` their `dG_s/dmu`; `solveBorderedAdjoint` solves its transpose. The coupling
+is cached like the field's: `evaluateScalarCoupling` is the physics half
+(`ComputeSourceScalarDerivatives`,
 `ScalarGPrime`), each build keeps its result in `jacobianDerivatives.scalar`
 beside the transport derivatives (and `stateDot`, since `ScalarGPrime` reads
 it), and `assembleAdjointOperator` applies it at `alpha = 0` into storage of the

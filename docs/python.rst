@@ -489,6 +489,13 @@ scalars declared that way.
 
 Note that ``dSources_dScalars`` is indexed by **scalar**, not by variable.
 
+The solver asks for that coupling in one batch per Jacobian build, at every
+physics node, through ``ComputeSourceScalarDerivatives(states, abscissae, t)``,
+which returns one ``(nPoints, nScalars)`` array per variable. Its default calls
+``dSources_dScalars`` at each node, so a case that writes only the pointwise
+hook needs nothing more; a vectorised case can answer in one call rather than
+one round trip into Python per node per variable.
+
 JAX
 ---
 
@@ -513,7 +520,31 @@ derivatives.
 A case writes its physics as pure functions of the parameters,
 ``sigma(index, state, x, t, params)``, ``source(...)`` and ``aux(...)``, and the
 base classes derive every state derivative from them; ``JAXAdjointProblem``
-derives the parameter ones. Global scalar constraints are the same:
+derives the parameter ones.
+
+A ``VectorizedTransportSystem`` case should rather write all of it as one
+vector at a point:
+
+.. code-block:: python
+
+   def physics(self, state, x, t, params):
+       ...                                  # each shared quantity once
+       return jnp.concatenate([fluxes, sources, aux])   # 2 nVars + nAux values
+
+The values are then one compiled program and the derivatives one reverse-mode
+Jacobian of the whole vector, which also supplies the time-derivative block and
+the scalar coupling; ``sigma``, ``source`` and ``aux`` by index are the vector's
+components. Channel by channel, each hook the solver calls is compiled
+separately, and a case that writes its channels as a ``lax.switch`` traces every
+branch in each, which for a large case is most of its compile time and memory.
+
+The initial hooks, ``InitialValue`` and ``InitialAuxValue``, are jitted for the
+case: the solver calls them at every point, and run eagerly a ``lax.scan`` or
+``fori_loop`` in them compiles on every call. A case that needs them eager sets
+``jit_initial_hooks = False``. ``manta.jax.enable_compilation_cache()`` keeps the
+compiled programs on disk between runs, which saves a rerun's compile.
+
+Global scalar constraints are the same:
 
 .. code-block:: python
 
@@ -530,7 +561,10 @@ them, and the return is :math:`G_s` for scalar ``index``. From it come
 ``ScalarG`` and ``ScalarGPrime`` itself goes on working — its own methods are
 used — but its adjoint then has no ``params`` to differentiate, and asks for
 ``scalar`` or a hand-written ``dScalarG_dp`` rather than assume the constraints
-ignore the parameters.
+ignore the parameters. Constraints that share work can be written together,
+``scalars(states, states_dot, integrator, t, params)`` returning all
+``nScalars`` values: ``ScalarG`` is then one evaluation for every scalar and
+``ScalarGPrime`` one Jacobian, and ``scalar`` is derived from it.
 
 Worked examples are in ``python-examples/jax-diffusion``,
 ``python-examples/jax-linear-diffusion`` and
