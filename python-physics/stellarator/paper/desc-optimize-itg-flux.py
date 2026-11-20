@@ -39,6 +39,7 @@ from desc.plotting import plot_boozer_surface, plot_boundaries, plot_qs_error, p
 from desc.plotting import plot_comparison
 from desc.objectives import (
     AspectRatio,
+    RotationalTransform,
     FixCurrent,
     FixPsi,
     FixBoundaryR,
@@ -62,9 +63,9 @@ import manta as MaNTA
 
 
 eq_in = "eq_itg"  # initial equilibrium: the first of this family
-eq_name = "eq_itg_flux"  # what this run writes
+eq_name = "eq_itg_flux2"  # what this run writes
 fname = "stellarator_opt" + eq_name
-append = True
+append = False
 use_default = True
 
 # --- pressure self-consistency with MaNTA, inside the one eq.optimize call ----
@@ -88,7 +89,7 @@ pressure_weight = 1.0
 # eq_itg_flux; see the stored-energy driver), so beta_error_tol is roughly the
 # tolerable relative error in |B|.
 pressure_error_metric = "beta"
-beta_error_tol = 1e-4
+beta_error_tol = 1e-2
 # L = M = N for DESC. At 4 the interior was poorly determined: a boundary change
 # of 7e-6 moved it by 1.4% and G by 4%, which stalled the trust region. None
 # keeps the resolution of the loaded equilibrium.
@@ -117,17 +118,17 @@ st_config = {
     "ParticleSourceHeight": 0.02,
     "ParticleSourceWidth": 0.6,
     "NBICenter": 0.0,
-    "NBIPower": 40.0,
-    "NBIWidth": 0.15,
+    "NBIPower": 120.0,
+    "NBIWidth": 0.1,
     "ECHCenter": 0.0,
     "ECHPower": 0.0,
     "ECHWidth": 0.1,
-    "EdgeTemperature": 0.5,
-    "EdgeDensity": 0.4,
+    "EdgeTemperature": 1.0,
+    "EdgeDensity": 0.1,
     "ADCoefficient": 0.0,
-    "n0": 1.0,
+    "n0": 0.4,
     "T0": 1.0,
-    "alpha": 4.0,
+    "alpha": 8.0,
     "FusionFactor": 0.01,
     "evolveDensity": False,
     "useITGProxy": True,  # NN ITG heat flux (itg_wrapper.py); needs ITG_NN_DIR
@@ -219,8 +220,8 @@ solver_config = {
 points = MaNTA.getNodes(nodes, degree)
 
 yancc_rho = jnp.array(points)
-yancc_ntheta = 33
-yancc_nzeta = 53
+yancc_ntheta = 17
+yancc_nzeta = 25
 yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
 
 pressure_rho = jnp.concatenate([jnp.zeros(1), yancc_rho, jnp.ones(1)])
@@ -530,13 +531,13 @@ obj_mirror_ratio = ObjectiveFromUser(
     thing=eq,
     grid=yancc_desc_grid,
     bounds=(0.0, 0.2),
-    weight=10.0,
+    weight=50.0,
     name="my mirror ratio",
     jac_chunk_size=jac_chunk_size,
 )
 
 # as in desc-optimize-stored-energy.py
-stored_energy_weight = 20.0
+stored_energy_weight = 10.0
 max_it = 40
 
 eqfam = EquilibriaFamily(eq)
@@ -547,6 +548,13 @@ objectives = [
     # AspectRatio(eq=eq, target=8, weight=100.0, jac_chunk_size=jac_chunk_size),
     obj_mirror_ratio,
     Volume(eq=eq, target=V0, weight=100.0, jac_chunk_size=jac_chunk_size),
+    RotationalTransform(
+        eq=eq,
+        bounds=(0.1, np.inf),
+        weight=100.0,
+        grid=yancc_desc_grid,
+        jac_chunk_size=jac_chunk_size,
+    ),
     ObjectiveFromUserWithParams(
         objective_from_user_fun,
         eqfam[-1],
@@ -567,7 +575,7 @@ objective.build(use_jit=False)
 # term (objective_from_user_fun's 1/g) as it is evaluated
 stored_energy_history = ObjectiveHistory(objectives[-1])
 
-k = 5
+k = 10
 # #
 R_modes = np.vstack(
     (

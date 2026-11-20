@@ -50,6 +50,7 @@ slurm-*.out
 
 *.out
 *.log
+*.in
 
 # Compiler-generated header dependency files (-MMD -MP)
 *.d

@@ -30,20 +30,21 @@ plt.rcParams.update({"font.family": "serif", "font.size": 8})
 
 # The runs to plot; several are overlaid, one colour each.
 FILES = [
-    "./paper/stellarator_opteq_itg_flux.nc",
+    "./paper/stellarator_opteq8.nc",
 ]
 # Legend labels, one per file; None uses the file names.
 LABELS = None
 
 # The equilibrium the runs were made on, and which member of the family.
-EQ_FILE = "./paper/eq_itg_flux_all_equilibria.h5"
+EQ_FILE = "./paper/eq8_all_equilibria.h5"
 EQ_INDEX = -1
 
 # The prescribed density of a single-channel run, as in its config:
 # (EdgeDensity, n0, rhoUpper, alpha). Ignored for multi-channel runs. These
 # are paper/desc-optimize-itg-flux.py's.
-DENSITY_PROFILE = (0.4, 1.0, 1.0, 4.0)
+DENSITY_PROFILE = (0.4, 4.0, 0.9, 4.0)
 
+# DENSITY_PROFILE = (0.1, 0.4, 0.9, 4.0)
 # -----------------------------------------------------------------------------
 
 
@@ -109,7 +110,10 @@ def main():
         panels.append(("JB", r"$J||B$ (A/m$^2$)"))
 
     fig, ax = plt.subplots(
-        1, len(panels), figsize=(2.6 * len(panels), 3.2), constrained_layout=True,
+        1,
+        len(panels),
+        figsize=(2.6 * len(panels), 3.2),
+        constrained_layout=True,
         squeeze=False,
     )
     ax = ax[0]
@@ -127,8 +131,14 @@ def main():
             elif key == "T":
                 a.plot(run["rho"], run["Ti"], color=c or "r", label=r"$T_i$", lw=1.5)
                 if "Te" in run:
-                    a.plot(run["rho"], run["Te"], "--" if multi else "-",
-                           color=c or "b", label=r"$T_e$", lw=1.5)
+                    a.plot(
+                        run["rho"],
+                        run["Te"],
+                        "--" if multi else "-",
+                        color=c or "b",
+                        label=r"$T_e$",
+                        lw=1.5,
+                    )
             elif key in run:
                 name = r"$E_r$" if key == "Er" else r"$J||B$"
                 a.plot(run["rho"], run[key], color=c or "r", label=name, lw=1.5)
@@ -140,14 +150,23 @@ def main():
         if not multi:
             a.legend()
     if multi:
-        handles = [plt.Line2D([], [], color=colors[k % len(colors)], lw=1.5)
-                   for k in range(len(runs))]
+        handles = [
+            plt.Line2D([], [], color=colors[k % len(colors)], lw=1.5)
+            for k in range(len(runs))
+        ]
         if any("Te" in r for r in runs):
-            handles += [plt.Line2D([], [], color="k", lw=1.5),
-                        plt.Line2D([], [], color="k", ls="--", lw=1.5)]
+            handles += [
+                plt.Line2D([], [], color="k", lw=1.5),
+                plt.Line2D([], [], color="k", ls="--", lw=1.5),
+            ]
             labels = labels + [r"$T_i$", r"$T_e$"]
-        fig.legend(handles, labels, loc="outside lower center",
-                   ncol=min(len(labels), 4), frameon=False)
+        fig.legend(
+            handles,
+            labels,
+            loc="outside lower center",
+            ncol=min(len(labels), 4),
+            frameon=False,
+        )
 
     plt.show()
 

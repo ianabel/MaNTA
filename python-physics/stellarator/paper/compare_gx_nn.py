@@ -88,7 +88,8 @@ from gx_inputs_from_manta import (  # noqa: E402
 )
 
 PROJECTS = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
-DEFAULT_MODEL_DIR = os.path.join(PROJECTS, "itg-proxy", "demo", "neural_networks")
+COMMON = os.path.abspath("/global/cfs/cdirs/mp217/eatocco")
+DEFAULT_MODEL_DIR = os.path.join(COMMON, "itg-proxy", "demo", "neural_networks")
 RHO_IN_NAME = re.compile(r"rho(\d+(?:\.\d*)?)")
 
 
@@ -254,18 +255,41 @@ def main(argv=None):
     p.add_argument("gx", nargs="+", help="directory of rho* GX runs, a GX run directory or .out.nc, or RHO=PATH")
     p.add_argument("--eq-index", type=int, default=-1, help="member of a family")
     p.add_argument("--time-index", type=int, default=-1, help="MaNTA output slice")
-    p.add_argument("--edge-density", type=float, default=DENSITY_PROFILE["EdgeDensity"],
-                   help="fixed-density runs: st_config's EdgeDensity")
-    p.add_argument("--n0", type=float, default=DENSITY_PROFILE["n0"],
-                   help="fixed-density runs: st_config's n0")
-    p.add_argument("--density-exponent", type=float, default=DENSITY_PROFILE["alpha"],
-                   help="fixed-density runs: st_config's alpha")
-    p.add_argument("--t-start", type=float, default=150.0,
-                   help="average GX over t > this, as the training database did")
-    p.add_argument("--navgfac", type=float, default=None,
-                   help="instead average over the run after this fraction of it")
-    p.add_argument("--raw-gx", action="store_true",
-                   help="plot HeatFlux_st itself, not times <|grad x|>")
+    p.add_argument(
+        "--edge-density",
+        type=float,
+        default=DENSITY_PROFILE["EdgeDensity"],
+        help="fixed-density runs: st_config's EdgeDensity",
+    )
+    p.add_argument(
+        "--n0",
+        type=float,
+        default=DENSITY_PROFILE["n0"],
+        help="fixed-density runs: st_config's n0",
+    )
+    p.add_argument(
+        "--density-exponent",
+        type=float,
+        default=DENSITY_PROFILE["alpha"],
+        help="fixed-density runs: st_config's alpha",
+    )
+    p.add_argument(
+        "--t-start",
+        type=float,
+        default=150.0,
+        help="average GX over t > this, as the training database did",
+    )
+    p.add_argument(
+        "--navgfac",
+        type=float,
+        default=None,
+        help="instead average over the run after this fraction of it",
+    )
+    p.add_argument(
+        "--raw-gx",
+        action="store_true",
+        help="plot HeatFlux_st itself, not times <|grad x|>",
+    )
     p.add_argument("--length", type=float, default=75.4, help="tube length / a")
     p.add_argument("--alpha", type=float, default=0.0, help="field line label")
     p.add_argument("--nn-tube", choices=["per-rho", "fixed"], default="per-rho")
@@ -297,7 +321,9 @@ def main(argv=None):
         run = read_gx(path, args.t_start, args.navgfac)
         run["rho"] = r
         run["Q_nn_target"] = run["Q"] if args.raw_gx else run["Q"] * run["grad_x"]
-        run["Q_std_target"] = run["Q_std"] if args.raw_gx else run["Q_std"] * run["grad_x"]
+        run["Q_std_target"] = (
+            run["Q_std"] if args.raw_gx else run["Q_std"] * run["grad_x"]
+        )
         runs.append(run)
     runs.sort(key=lambda r: r["rho"])
     rho_gx = np.array([r["rho"] for r in runs])
@@ -308,15 +334,21 @@ def main(argv=None):
         x = np.asarray(f.variables["x"][:])
     lo, hi = max(args.rho_min, x[0]), x[-1]
     if np.any(rho_gx < lo) or np.any(rho_gx > hi):
-        raise ValueError(f"GX rho {rho_gx} outside the comparable range [{lo:g}, {hi:g}]")
+        raise ValueError(
+            f"GX rho {rho_gx} outside the comparable range [{lo:g}, {hi:g}]"
+        )
     rho_curve = np.linspace(lo, hi, args.n_rho)
     rho_all = np.unique(np.concatenate([rho_curve, rho_gx]))
 
     eq = load_equilibrium(args.equilibrium, args.eq_index)
-    density = {"EdgeDensity": args.edge_density, "n0": args.n0,
-               "alpha": args.density_exponent}
-    prof = manta_profiles(args.manta, rho_all, eq, time_index=args.time_index,
-                          density=density)
+    density = {
+        "EdgeDensity": args.edge_density,
+        "n0": args.n0,
+        "alpha": args.density_exponent,
+    }
+    prof = manta_profiles(
+        args.manta, rho_all, eq, time_index=args.time_index, density=density
+    )
 
     for run in runs:
         j = int(np.searchsorted(rho_all, run["rho"]))
@@ -326,17 +358,28 @@ def main(argv=None):
             ("fprim", run["fprim"], run["aLn_manta"]),
         ):
             if abs(gx - mt) > 5e-3 * max(abs(mt), 1e-3):
-                print(f"WARNING rho = {run['rho']:g}: GX {name} = {gx:.5g} but MaNTA "
-                      f"gives {mt:.5g} -- is this GX run from this MaNTA output?")
+                print(
+                    f"WARNING rho = {run['rho']:g}: GX {name} = {gx:.5g} but MaNTA "
+                    f"gives {mt:.5g} -- is this GX run from this MaNTA output?"
+                )
         if abs(run["alpha"] - args.alpha) > 1e-8:
-            print(f"WARNING rho = {run['rho']:g}: GX alpha = {run['alpha']:g}, "
-                  f"NN alpha = {args.alpha:g}")
+            print(
+                f"WARNING rho = {run['rho']:g}: GX alpha = {run['alpha']:g}, "
+                f"NN alpha = {args.alpha:g}"
+            )
 
-    print(f"\nbuilding the NN proxy on {len(rho_all)} surfaces "
-          f"(tube: {args.nn_tube}, length {args.length:g}, alpha {args.alpha:g})")
+    print(
+        f"\nbuilding the NN proxy on {len(rho_all)} surfaces "
+        f"(tube: {args.nn_tube}, length {args.length:g}, alpha {args.alpha:g})"
+    )
     itg_raw, itg_floor = nn_fluxes(
-        eq, rho_all, args.length, args.alpha, args.nn_tube == "per-rho",
-        model_dir, args.n_ensemble,
+        eq,
+        rho_all,
+        args.length,
+        args.alpha,
+        args.nn_tube == "per-rho",
+        model_dir,
+        args.n_ensemble,
     )
     Q_raw = evaluate(itg_raw, rho_all, prof["a/LTi"], prof["a/Ln"])
     Q_floor = evaluate(itg_floor, rho_all, prof["a/LTi"], prof["a/Ln"])
@@ -345,8 +388,10 @@ def main(argv=None):
     )
 
     gx_label = "HeatFlux_st" if args.raw_gx else "HeatFlux_st*<|grad x|>"
-    print(f"\n  rho    a/LT    a/Ln   <|gx|>   GX Q_st        GX {gx_label:<22s}"
-          f"  NN(MaNTA)  NN(GX grads)  NN/GX")
+    print(
+        f"\n  rho    a/LT    a/Ln   <|gx|>   GX Q_st        GX {gx_label:<22s}"
+        f"  NN(MaNTA)  NN(GX grads)  NN/GX"
+    )
     for run, qo in zip(runs, Q_nn_own):
         j = int(np.searchsorted(rho_all, run["rho"]))
         box = "" if in_box(run["tprim"], run["fprim"]) else "  [outside training box]"
@@ -368,20 +413,36 @@ def main(argv=None):
 
     on_curve = np.isin(rho_all, rho_curve)
     ax.semilogy(rho_all[on_curve], Q_raw[on_curve], "b-", label="NN (raw)")
-    ax.semilogy(rho_all[on_curve], Q_floor[on_curve], "b--", lw=1,
-                label="NN (floored, as transported)")
-    ax.errorbar(rho_gx, [r["Q_nn_target"] for r in runs],
-                yerr=[r["Q_std_target"] for r in runs],
-                fmt="ko", capsize=3, label="GX")
+    ax.semilogy(
+        rho_all[on_curve],
+        Q_floor[on_curve],
+        "b--",
+        lw=1,
+        label="NN (floored, as transported)",
+    )
+    ax.errorbar(
+        rho_gx,
+        [r["Q_nn_target"] for r in runs],
+        yerr=[r["Q_std_target"] for r in runs],
+        fmt="ko",
+        capsize=3,
+        label="GX",
+    )
     ax.semilogy(rho_gx, Q_nn_own, "rx", ms=7, label="NN at GX's gradients")
     ax.set_xlabel(r"$\rho$")
     ax.set_ylabel(r"$Q_i / Q_\mathrm{GB}$")
     ax.legend(fontsize=7)
 
     for run in runs:
-        line, = axt.plot(run["t"], run["Q_t"] * (1.0 if args.raw_gx else run["grad_x"]),
-                         lw=0.8, label=rf"$\rho$ = {run['rho']:g}")
-        axt.axvspan(run["t_avg_start"], run["t"][-1], color=line.get_color(), alpha=0.08)
+        (line,) = axt.plot(
+            run["t"],
+            run["Q_t"] * (1.0 if args.raw_gx else run["grad_x"]),
+            lw=0.8,
+            label=rf"$\rho$ = {run['rho']:g}",
+        )
+        axt.axvspan(
+            run["t_avg_start"], run["t"][-1], color=line.get_color(), alpha=0.08
+        )
         axt.axhline(run["Q_nn_target"], color=line.get_color(), ls=":", lw=0.8)
     axt.set_xlabel(r"$t\ (v_{ti}/a)$")
     axt.set_ylabel(r"GX $Q_i / Q_\mathrm{GB}$")

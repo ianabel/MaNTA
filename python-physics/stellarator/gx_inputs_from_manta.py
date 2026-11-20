@@ -65,15 +65,16 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECTS = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-DEFAULT_GX_GEOMETRY = os.path.join(PROJECTS, "itg-proxy", "demo", "gx_geometry")
+COMMON = os.path.abspath("/global/cfs/cdirs/mp217/eatocco")
+DEFAULT_GX_GEOMETRY = os.path.join(COMMON, "itg-proxy", "demo", "gx_geometry")
 
 # The fixed density profile of an evolveDensity = False run: the st_config keys
 # StellaratorState.initial_profile reads. These are
 # paper/desc-optimize-itg-flux.py's.
 DENSITY_PROFILE = {
-    "EdgeDensity": 0.4,
-    "n0": 1.0,
-    "alpha": 4.0,
+    "EdgeDensity": 0.1,
+    "n0": 0.4,
+    "alpha": 8.0,
 }
 
 # the box the proxy's training set covers (itg_wrapper.py)
@@ -127,7 +128,9 @@ def manta_profiles(nc_file, rho, eq, time_index=-1, density=DENSITY_PROFILE):
             for name, g in f.groups.items()
             if "u" in g.variables
         }
-    print(f"MaNTA output {nc_file}: t = {t[time_index]:g} (slice {time_index} of {len(t)})")
+    print(
+        f"MaNTA output {nc_file}: t = {t[time_index]:g} (slice {time_index} of {len(t)})"
+    )
     print(f"  variables: {list(groups)}; grid [{bounds[0]:g}, {bounds[-1]:g}]")
 
     if np.any(rho < x[0]) or np.any(rho > x[-1]):
@@ -283,9 +286,7 @@ def main(argv=None):
 
     rho = np.array(sorted(args.rho))
     eq = load_equilibrium(args.equilibrium, args.eq_index)
-    prof = manta_profiles(
-        args.manta, rho, eq, time_index=args.time_index
-    )
+    prof = manta_profiles(args.manta, rho, eq, time_index=args.time_index)
 
     os.makedirs(args.out, exist_ok=True)
     rows = []
@@ -349,7 +350,12 @@ def main(argv=None):
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         for row in rows:
-            w.writerow({k: (f"{v:.10g}" if isinstance(v, float) else v) for k, v in row.items()})
+            w.writerow(
+                {
+                    k: (f"{v:.10g}" if isinstance(v, float) else v)
+                    for k, v in row.items()
+                }
+            )
     print(f"\nwrote {len(rows)} GX inputs under {args.out}/ and {summary}")
 
 

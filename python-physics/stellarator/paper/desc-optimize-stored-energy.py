@@ -69,7 +69,7 @@ fname = "stellarator_opt" + eq_name
 
 def make_config(Spi=300.0, Sn=1.2):
     return {
-        "ParticleSourceCenter": 0.2,
+        "ParticleSourceCenter": 0.6,
         "ParticleSourceHeight": Sn,
         "ParticleSourceWidth": 0.6,
         "NBICenter": 0.0,
@@ -78,8 +78,8 @@ def make_config(Spi=300.0, Sn=1.2):
         "ECHCenter": 0.0,
         "ECHPower": 0.0,
         "ECHWidth": 0.1,
-        "EdgeTemperature": 1.5,
-        "EdgeDensity": 0.5,
+        "EdgeTemperature": 1.0,
+        "EdgeDensity": 1.0,
         "ADCoefficient": 0.0,
         "n0": 3.0,
         "T0": 3.0,
@@ -154,7 +154,7 @@ beta_error_tol = 1e-2
 # of 7e-6 moved it by 1.4% and G by 4%, which stalled the trust region, and
 # <J.B> at zero current was numerical noise the size of the bootstrap current.
 # 8 fixes both; None keeps the M = N = 4 below.
-desc_resolution = 6
+desc_resolution = 8
 # desc_resolution = 8 if consistency else None
 # every equilibrium solve, including each trial point's inside the proximal
 # projection, converged to this: at DESC's default tolerance the interior
@@ -182,7 +182,7 @@ nodes = rho_upper - 1.0 / np.logspace(1, npoints - 1, base=base, num=npoints - 5
 
 # nodes = np.concatenate(([0, 0.1, 0.15, 0.2, 0.25], nodes, [rho_upper]))
 
-nodes = np.linspace(0.05, 0.99 * rho_upper, npoints - 1)
+nodes = np.linspace(0.05, 0.95 * rho_upper, npoints - 1)
 nodes = np.concatenate(([0.0], nodes, [rho_upper]))
 # nodes = np.linspace(0, rho_upper, npoints + 1)
 print(nodes)
@@ -219,7 +219,7 @@ solver_config = {
 }
 
 
-st_config = make_config(300, 1.2)
+st_config = make_config(600, 1.2)
 config = {
     "Stellarator": st_config,
     "Solver": solver_config,
@@ -232,7 +232,7 @@ points = MaNTA.getNodes(
 
 yancc_rho = jnp.array(points)
 yancc_ntheta = 33
-yancc_nzeta = 45
+yancc_nzeta = 43
 
 yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
 
@@ -369,8 +369,8 @@ itg_builder = make_itg_builder(
 st = StellaratorTransport(
     config, yancc_wrapper=yancc_wrapper, itg=itg_at(itg_builder, eq_init.params_dict)
 )
-if initial_run:
-    st.run()
+# if initial_run:
+st.run()
 
 
 def current_from_JdotB(e, jb, rho):
@@ -742,7 +742,7 @@ def pressure_constraint_fun(params):
 
 
 pi_edge = (
-    st_config["EdgeTemperature"] * st_config["EdgeDensity"] * 1e20 * 1000 * 1.6e-19
+    st_config["EdgeTemperature"] * st_config["EdgeDensity"] * 1e19 * 1000 * 1.6e-19
 )
 if rho_upper == 1.0:
     pressure_constraint_target = jnp.array([0.0, pi_edge])
@@ -826,7 +826,7 @@ objective.build(use_jit=False)
 # term (objective_from_user_fun's 1/g) as it is evaluated
 stored_energy_history = ObjectiveHistory(objectives[-1])
 
-k = 5
+k = 6
 # #
 R_modes = np.vstack(
     (
@@ -880,7 +880,7 @@ eq, info_out = eq.optimize(
         #     #     "verbose": 3,
         # },  # for equilibrium subproblem
     },
-    **({"options": {"solve_options": tight_solve}} if consistency else {}),
+    # **({"options": {"solve_options": tight_solve}} if consistency else {}),
     verbose=3,
     copy=True,
 )

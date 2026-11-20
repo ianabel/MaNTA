@@ -35,17 +35,18 @@ def load_and_rescale(name):
 
 # Magnetic field on a flux surface (here from a BOOZ_XFORM file).
 
-eqs_high = desc.io.load("eq6_all_equilibria.h5")
+eqs_high = desc.io.load("eq_itg_flux_all_equilibria.h5")
 eqs_low = desc.io.load("eq8_all_equilibria.h5")
 
 # The MaNTA run behind each optimisation: desc-optimize-stored-energy.py's
 # first run, <fname>_acc.nc, on the family's initial equilibrium, which is
 # therefore the one V' is taken from; and the Normalization it was run with
 # (n0 in m^-3, T0 in eV)
-manta_runs = {
-    "A": ("stellarator_opteq6.nc", eqs_high[0], {"n0": 1e19, "T0": 1000.0}),
-    "B": ("stellarator_opteq8.nc", eqs_low[0], {"n0": 1e19, "T0": 1000.0}),
-}
+# manta_runs = {
+#     "A": ("stellarator_opteq6.nc", eqs_high[0], {"n0": 1e19, "T0": 1000.0}),
+#     "B": ("stellarator_opteq8.nc", eqs_low[0], {"n0": 1e19, "T0": 1000.0}),
+# }
+manta_runs = {}
 plot_single_row = True
 
 
@@ -114,7 +115,7 @@ species = [
 
 def compute_Dij(nu, field, species, Er=-1e3):
     # Uniform finite-difference grid in pitch angle.
-    pitchgrid = UniformPitchAngleGrid(95)
+    pitchgrid = UniformPitchAngleGrid(171)
     # Monoenergetic drives.
     erhohat = _Estar(species[0], field, Er, 1.0)  # E_rho / v   [V*s/m]
 
@@ -124,14 +125,15 @@ def compute_Dij(nu, field, species, Er=-1e3):
         erhohat,
         nu,
         verbose=0,
-        multigrid_options={"smooth_solver": "banded", "max_grids": 3},
+        rtol=1e-5,
+        multigrid_options={"smooth_solver": "dense", "max_grids": 3},
     )
 
     Dij = sol.get("Dij")
     return Dij[0, 0], Dij[2, 0]
 
 
-nuhats = jax.device_put(jnp.logspace(-7, 0, 20), data_sharding)
+nuhats = jax.device_put(jnp.logspace(-5, 0, 20), data_sharding)
 
 fun = eqx.filter_jit(
     eqx.filter_vmap(compute_Dij, in_axes=(0, None, None, None), out_axes=(0, 0))
@@ -159,7 +161,7 @@ for rho, i in zip(rhos, range(0, len(rhos))):
 
     for e, n, c in zip(eqs, names, colors):
         print(f"Solving mdke for {n}")
-        field = Field.from_desc(e, rho, 25, 47)
+        field = Field.from_desc(e, rho, 43, 71)
         local = None
         if n in manta_runs:
             # the electrons MaNTA reached at this rho: their Er drives the
