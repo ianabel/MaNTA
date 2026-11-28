@@ -277,16 +277,52 @@ itg_builder = make_itg_builder(
 )
 
 # --- the initial MaNTA solve, and the objective's scale -------------------
-config = normalized({"Stellarator": st_config, "Solver": initial_solver_config})
-st = StellaratorTransport(
-    config, yancc_wrapper=yancc_wrapper, itg=itg_at(itg_builder, eq_init.params_dict)
-)
+# The source heights are algebraic scalars the pseudo-transient damping never
+# reaches: every step must reach the targets in full, so from an initial
+# profile far below them the heights jump by about (content gap) / dt and the
+# solve stalls (under the test flux: n0 = T0 = 3 against 30 and 15 failed from
+# a first step of 1e-3, 0.1, 10 and Newton alike). Ramp the targets instead,
+# geometrically from the initial profile's own n0, T0 -- where the constraints
+# hold at the start -- to nTarget, TTarget, each rung restarting from the last.
+# The last rung writes the _acc restart the objective starts from.
+target_ramp_steps = 4
+
+
+def ramp_rung(k):
+    f = k / target_ramp_steps
+    c = st_config
+    return {
+        **c,
+        "nTarget": c["n0"] * (c["nTarget"] / c["n0"]) ** f,
+        "TTarget": c["T0"] * (c["TTarget"] / c["T0"]) ** f,
+    }
+
+
 history_file = eq_name + "_aux_power_history.npy"
 if initial_run:
-    if not bool(st.run()):
-        raise RuntimeError(
-            "the initial MaNTA solve did not converge at the target operating point"
+    previous_restart = None
+    for k in range(1, target_ramp_steps + 1):
+        rung = ramp_rung(k)
+        out = fname + ("_acc" if k == target_ramp_steps else f"_ramp{k}")
+        solver = {**initial_solver_config, "OutputFilename": out}
+        if previous_restart is not None:
+            solver.update(restart=True, RestartFile=previous_restart)
+        print(
+            f"target ramp {k}/{target_ramp_steps}: "
+            f"nTarget = {rung['nTarget']:.4g}, TTarget = {rung['TTarget']:.4g}"
         )
+        config = normalized({"Stellarator": rung, "Solver": solver})
+        st = StellaratorTransport(
+            config,
+            yancc_wrapper=yancc_wrapper,
+            itg=itg_at(itg_builder, eq_init.params_dict),
+        )
+        if not bool(st.run()):
+            raise RuntimeError(
+                f"the initial MaNTA solve did not converge on target ramp rung "
+                f"{k}/{target_ramp_steps}"
+            )
+        previous_restart = out + ".restart.nc"
     P0 = float(np.ravel(st.G()[0])[0])
 elif os.path.exists(history_file):
     P0 = float(np.load(history_file)[-1])
