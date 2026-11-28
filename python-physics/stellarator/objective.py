@@ -543,6 +543,51 @@ class ObjectiveFromUserWithParams(ObjectiveFromUser):
         return self._fun(constants["transforms"]["grid"], data, params)
 
 
+def extend_history(path, values, append):
+    """The objective history across runs: `values` (this run's, one per
+    iteration) after the previous runs' when `append` and `path` exists, saved
+    back to `path`. Returns (history, run_lengths), run_lengths the iterations
+    each run contributed, kept beside it in `<path>.runs.npy` so a plot can
+    mark where each run starts. A history from before the runs file existed
+    counts as one run.
+    """
+    import os
+
+    runs_path = os.path.splitext(path)[0] + ".runs.npy"
+    values = np.atleast_1d(np.asarray(values, dtype=float))
+    previous, runs = np.zeros(0), []
+    if append and os.path.exists(path):
+        previous = np.atleast_1d(np.load(path))
+        runs = (
+            list(np.load(runs_path).astype(int))
+            if os.path.exists(runs_path)
+            else [len(previous)]
+        )
+        if sum(runs) != len(previous):  # a runs file out of step with its history
+            runs = [len(previous)]
+    history = np.concatenate([previous, values])
+    runs = runs + [len(values)]
+    np.save(path, history)
+    np.save(runs_path, np.asarray(runs))
+    return history, runs
+
+
+def plot_history(history, runs, ylabel, title="MaNTA objective over the optimisation"):
+    """The objective per iteration across runs, a dashed line where each
+    appended run starts."""
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    ax.plot(np.arange(len(history)), history, "o-")
+    for start in np.cumsum(runs)[:-1]:
+        ax.axvline(start - 0.5, color="0.6", ls="--", lw=1)
+    ax.set_xlabel("iteration (all runs)" if len(runs) > 1 else "iteration")
+    ax.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
+    ax.set_ylabel(ylabel)
+    ax.set_title(title + (f" ({len(runs)} runs)" if len(runs) > 1 else ""))
+    return fig, ax
+
+
 class ObjectiveHistory:
     """Record one sub-objective's value at every concrete evaluation.
 

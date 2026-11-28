@@ -142,6 +142,14 @@ from itg_wrapper import ITGFlux, SumFlux
 
 from manta.jax import State, Physics_Decorator, vmap_batched
 from sources import compute_sources as _compute_sources
+from sources import (
+    SourceScalar,
+    heated_channel,
+    scalar_index,
+    scalar_kinds,
+    source_shape,
+    variable_index,
+)
 from stellarator_state import (
     StellaratorState,
     Channel,
@@ -349,12 +357,19 @@ def itg_geometry_jac(itg: ITGFlux, geometry, states, x, vp, vpp, params, evolveD
     )(geometry)
 
 
-vmap_axes_itg_geometry = (None, 0, State.vmap_axes(), 0, 0, 0, None, None)
+# State.vmap_axes() with the scalars mapped too. The global scalars arrive as
+# one (nScalars,) vector, which manta.jax maps with None; but vmap_batched pads,
+# shards and chunks every leaf of a mapped argument along axis 0, so here they
+# are broadcast to one row per point first (_pad_state) and mapped like the
+# rest. Each point then sees its (nScalars,) vector, as an unmapped leaf would.
+STATE_AXES = State(0, 0, 0, 0, 0, 0, 0)
+
+vmap_axes_itg_geometry = (None, 0, STATE_AXES, 0, 0, 0, None, None)
 
 # Magic tuple to make vmap work
-vmap_axes = (State.vmap_axes(), 0)
-vmap_axes_wfield = (State.vmap_axes(), 0, None, 0, 0, 0, None, None, None, None)
-vmap_axes_sources = (State.vmap_axes(), 0, None, 0, 0, 0, None)
+vmap_axes = (STATE_AXES, 0)
+vmap_axes_wfield = (STATE_AXES, 0, None, 0, 0, 0, None, None, None, None)
+vmap_axes_sources = (STATE_AXES, 0, None, 0, 0, 0, None)
 """
 class StellaratorTransport
 
@@ -366,9 +381,27 @@ def buildSpec(params: StellaratorParams) -> MaNTA.SystemSpec:
 
     bcs = {"lower": MaNTA.Neumann, "upper": MaNTA.Dirichlet}
 
+    # SourceScalars: the source heights as algebraic global scalars, in
+    # sources.scalar_kinds's order
+    heat = "NBIPower" if params.config.HeatingChannel == "Ion" else "ECHPower"
+    declare = {
+        SourceScalar.ParticleSourceHeight: MaNTA.Scalar(
+            "ParticleSourceHeight",
+            "particle source height, pinning the particle content",
+            "particle_rate",
+        ),
+        SourceScalar.HeatingPower: MaNTA.Scalar(
+            heat,
+            "heating height, pinning the heated channel's energy content",
+            "heat_rate",
+        ),
+    }
+    scalars = [declare[kind] for kind in scalar_kinds(params)]
+
     if not params.config.evolveDensity:
         return MaNTA.SystemSpec(
-            variables=[MaNTA.Field("IonEnergy", "ion energy density", "n0 T0", **bcs)]
+            variables=[MaNTA.Field("IonEnergy", "ion energy density", "n0 T0", **bcs)],
+            scalars=scalars,
         )
 
     transported = [
@@ -402,6 +435,7 @@ def buildSpec(params: StellaratorParams) -> MaNTA.SystemSpec:
                 )
             ],
             aux=[bootstrap],
+            scalars=scalars,
         )
 
     return MaNTA.SystemSpec(
@@ -414,6 +448,7 @@ def buildSpec(params: StellaratorParams) -> MaNTA.SystemSpec:
             ),
             bootstrap,
         ],
+        scalars=scalars,
     )
 
 
@@ -629,8 +664,25 @@ def padded_batch(m, batch_size, use_batching):
     return 0, -(-m // n) * n
 
 
+def _scalars_per_point(tree):
+    """A State's (nScalars,) global scalars as one row per point, so that every
+    leaf has the points on axis 0 (see STATE_AXES). Anything else unchanged."""
+    if not isinstance(tree, State):
+        return tree
+    scalars = tree.Scalars
+    if scalars is None or not eqx.is_array(scalars) or scalars.ndim != 1:
+        return tree
+    n = tree.Variable.shape[0]
+    return eqx.tree_at(
+        lambda st: st.Scalars,
+        tree,
+        jnp.broadcast_to(scalars, (n,) + scalars.shape),
+    )
+
+
 def _pad_state(tree, pad_width):
     """Pads all array leaves of a PyTree along axis 0 by repeating the last entry."""
+    tree = _scalars_per_point(tree)
     dynamic, static = eqx.partition(tree, eqx.is_array)
     padded = jax.tree_util.tree_map(
         lambda leaf: jnp.pad(leaf, ((0, pad_width), (0, 0)), mode="edge"), dynamic
@@ -718,8 +770,43 @@ class StellaratorTransport(MaNTA.TransportSystem):
             self.points
         )
         self.vp_interp = interpax.Akima1DInterpolator(self.points, self.vp, check=False)
+        if self.params.config.SourceScalars:
+            # The scalar constraints read u alone, so IDACalcIC -- which holds
+            # every differential value fixed -- cannot reach them
+            # (IDA_LINESEARCH_FAIL): a steady solve through start_steady only.
+            # And the plain scheme on a fixed grid: ScalarG integrates on the
+            # k+1 basis nodes, and the adjoint's scalar terms take those to be
+            # the physics nodes the spatial parameters live on.
+            if self.params.config.adaptiveGrid or self.doTimeMarch:
+                raise ValueError(
+                    "SourceScalars needs the sliced steady solve: not adaptiveGrid, "
+                    "not SteadyStateSolver = 'TimeMarch'"
+                )
+            if solver_config.get("Superconvergent"):
+                raise ValueError("SourceScalars needs the plain scheme, not Superconvergent")
+            # KINSOL under pseudo-transient damping rejects every step: the
+            # constraints are algebraic and never read their scalars, so the
+            # damping reaches u alone and the heights are free to jump, which
+            # its ||F||-based acceptance refuses at every dt (measured under
+            # TEST_STELLARATOR: 11 of 11 rejected, ||F|| growing as 1/dt). The
+            # NewtonStep loop converges in as many steps as without the
+            # scalars, and undamped KINSOL -- make_objective's gradient solve --
+            # converges too.
+            if (
+                solver_config.get("SteadyStateTest") == "Residual"
+                and solver_config.get("SteadyStateSolver", "PseudoTransient")
+                == "PseudoTransient"
+            ):
+                raise ValueError(
+                    "SourceScalars with SteadyStateTest = 'Residual' needs "
+                    "SteadyStateSolver = 'Newton'; under 'PseudoTransient' use "
+                    "the default NewtonStep test"
+                )
+        # the scalar constraints' targets, by (scalar, abscissae); see ScalarG
+        self._scalar_targets = {}
         objectives = {
             "StoredEnergy": self.StoredEnergy,
+            "HeatingPower": self.HeatingPower,
             "FusionPower": self.FusionPower,
             "tauE": self.tauE,
             "TripleProduct": self.TripleProduct,
@@ -747,6 +834,16 @@ class StellaratorTransport(MaNTA.TransportSystem):
                 "BootstrapObjectives needs evolveDensity: without electrons the "
                 "case carries no bootstrap current"
             )
+        # the physics nodes' quadrature weights: what the adjoint integrates
+        # dg/d(scalars) with, under SourceScalars
+        node_weights = None
+        if self.params.config.SourceScalars:
+            node_weights = np.asarray(
+                MaNTA.getPhysicsWeights(
+                    list(solver_config["GridPoints"]), solver_config["PolynomialDegree"]
+                )
+            ).ravel()
+            assert len(node_weights) == len(self.points)
         if self.pressure_objectives or self.bootstrap_objectives:
             if self.params.config.adaptiveGrid or solver_config.get("Superconvergent"):
                 raise ValueError(
@@ -794,7 +891,7 @@ class StellaratorTransport(MaNTA.TransportSystem):
             solver_config.pop("GridPoints", None)
 
         self.adjointProblem = StellaratorAdjointProblem(
-            self, g, self.yancc_wrapper, self.points
+            self, g, self.yancc_wrapper, self.points, node_weights
         )
 
         self.runner = FFIRunner(
@@ -826,6 +923,8 @@ class StellaratorTransport(MaNTA.TransportSystem):
         # what getAdjointGradients hands the gradient read; only the sliced
         # steady solve below produces one
         self.steady_outcome = None
+        if self.params.config.SourceScalars and tFinal is not None:
+            raise ValueError("SourceScalars runs steady solves only; drop tFinal")
         if tFinal is not None:
             self.runner.Run(tFinal)
             return 0
@@ -985,6 +1084,24 @@ class StellaratorTransport(MaNTA.TransportSystem):
             params.constants.AlphaHeating(n, Ti)
             / params.constants.HeatEquationNormalization()
         )
+
+    def HeatingPower(self, field, vp, vpp, geometry, state, x, params: StellaratorParams):
+        """V' times the auxiliary heating SourceScalar.HeatingPower stands for
+        -- NBI with HeatingChannel = "Ion", ECH with "Electron" -- in MW m^-3
+        times V''s units, so G is its integral: the volume-averaged heating
+        density in MW m^-3 when V' is normalised by the total volume, as the
+        drivers' objective functions do, and so proportional to the total
+        power at a fixed volume. Under
+        SourceScalars its height is the scalar unknown, read off the state, so
+        the adjoint carries dG/d(height) through dg's Scalars entry; without,
+        the config height."""
+        _, shape = source_shape(SourceScalar.HeatingPower, x, params)
+        c = params.config
+        if c.SourceScalars:
+            height = state.Scalars[scalar_index(SourceScalar.HeatingPower, params)]
+        else:
+            height = c.NBIPower if c.HeatingChannel == "Ion" else c.ECHPower
+        return vp * height * shape * params.constants.HeatEquationNormalization() * 1e-6
 
     def tauE(self, field, vp, vpp, geometry, state, x, params: StellaratorParams):
         args = (field, vp, vpp, geometry, state, x, params)
@@ -1158,6 +1275,102 @@ class StellaratorTransport(MaNTA.TransportSystem):
 
     def InitialAuxValue(self, index, x):
         return 0.0
+
+    # ------------------------------------------------------------------ #
+    # Global scalars (SourceScalars)                                     #
+    # ------------------------------------------------------------------ #
+    #
+    # Two algebraic unknowns, the particle source height and the heating
+    # height (sources.SourceScalar), and two constraints:
+    #
+    #     G_s = sum_j w_j (u_c(x_j) - u_c,init(x_j)) = 0,
+    #
+    # c the density for the first and the heated channel's energy for the
+    # second, u_init the initial profile (InitialValue). The variables are V'
+    # times a density, so sum_j w_j u_c is the channel's content -- particles,
+    # or energy in units of n0 T0 -- and the solve finds the source heights
+    # that hold the content of the initial profile. Neither constraint reads
+    # the scalars themselves: they act through the sources alone, and the
+    # scalar block of the bordered Newton system is zero.
+
+    @staticmethod
+    def scalar_channel(s, params):
+        """The solver's variable index scalar s constrains: the density for
+        the particle source height, the heated channel for the heating."""
+        kind = scalar_kinds(params)[s]
+        if kind == SourceScalar.ParticleSourceHeight:
+            return variable_index(Channel.Density, params)
+        return variable_index(heated_channel(params), params)
+
+    def _scalar_target(self, s, abscissae):
+        """u_init of scalar s's channel at the abscissae; fixed for a case
+        (the initial profile and V' do not move), so cached."""
+        key = (int(s), tuple(float(x) for x in abscissae))
+        if key not in self._scalar_targets:
+            self._scalar_targets[key] = np.asarray(
+                self._initial_value_jit(
+                    self.params,
+                    jnp.asarray(int(self.scalar_channel(s, self.params))),
+                    jnp.asarray(abscissae, dtype=float),
+                    self.vp_interp,
+                )
+            )
+        return self._scalar_targets[key]
+
+    def InitialScalarValue(self, s):
+        c = self.params.config
+        if scalar_kinds(self.params)[s] == SourceScalar.ParticleSourceHeight:
+            return float(c.ParticleSourceHeight)
+        return float(c.NBIPower if c.HeatingChannel == "Ion" else c.ECHPower)
+
+    def InitialScalarDerivative(self, s, states, states_dot, weights):
+        # algebraic, and a steady solve never reads it
+        return 0.0
+
+    def ScalarG(self, s, states, states_dot, abscissae, weights, phi_boundary, t):
+        c = self.scalar_channel(s, self.params)
+        u = np.asarray(states["Variable"])[:, c]
+        w = np.asarray(weights).ravel()
+        return float(w @ (u - self._scalar_target(s, abscissae)))
+
+    def ScalarGPrime(self, states, states_dot, abscissae, weights, phi_boundary, t):
+        """dG_s/d(state): the weights in the channel's Variable column, nothing
+        else; no time derivative anywhere. Each dict carries every key of the
+        state's, as the caster reads them all."""
+        w = np.asarray(weights).ravel()
+
+        def zero():
+            return {k: np.zeros_like(np.asarray(v)) for k, v in states.items()}
+
+        dG, dGdot = [], []
+        for s in range(self.nScalars):
+            d = zero()
+            d["Variable"][:, self.scalar_channel(s, self.params)] = w
+            dG.append(d)
+            dGdot.append(zero())
+        return [dG, dGdot]
+
+    def dSources_dScalars(self, i, state, x, t):
+        """d(V' S_i)/d(scalar s) for every scalar s, at x: variable i's row of
+        the coupling, (nScalars,) -- indexed by scalar, the variable fixed.
+        Each scalar is the height of a Gaussian in one channel, so the entry is
+        V' times that unit Gaussian where it feeds variable i and zero
+        elsewhere. V' is the node's own -- what the sources are evaluated
+        with -- where x is a node."""
+        x = float(x)
+        points = np.asarray(self.points)
+        j = int(np.argmin(np.abs(points - x)))
+        vp = (
+            float(self.vp[j])
+            if abs(points[j] - x) < 1e-12
+            else float(self.vp_interp(x))
+        )
+        out = np.zeros(self.nScalars)
+        for s, kind in enumerate(scalar_kinds(self.params)):
+            channel, shape = source_shape(kind, x, self.params)
+            if variable_index(channel, self.params) == i:
+                out[s] = vp * float(shape)
+        return out
 
     # yancc evaluations made by every instance in this process, by hook: what a
     # steady solve costs, counted where it is spent (diagnostics read it)
@@ -1364,7 +1577,7 @@ def _sources_of_tree(tree, states, x, params):
 # function, so a fresh closure compiled on every adjoint solve.
 _sources_field_jac = eqx.filter_jit(
     eqx.filter_vmap(
-        eqx.filter_jacrev(_sources_of_tree), in_axes=(0, State.vmap_axes(), 0, None)
+        eqx.filter_jacrev(_sources_of_tree), in_axes=(0, STATE_AXES, 0, None)
     )
 )
 
@@ -1376,6 +1589,7 @@ class StellaratorAdjointProblem(MaNTA.AdjointProblem):
         g,
         yancc_data: yancc_data,
         points,
+        node_weights=None,
     ):
         MaNTA.AdjointProblem.__init__(self)
 
@@ -1432,6 +1646,15 @@ class StellaratorAdjointProblem(MaNTA.AdjointProblem):
         self.spatialParameters = True
         self.compute_sources = transport_system.compute_sources
 
+        # SourceScalars: the physics nodes' quadrature weights, which dg's
+        # Scalars entry is integrated with, and what dScalarG_dp needs of the
+        # constraints. Values and staticmethods, not the case itself: the case
+        # already holds this object.
+        self.node_weights = (
+            None if node_weights is None else jnp.asarray(node_weights)
+        )
+        self.vp_interp = transport_system.vp_interp
+
         self.params = transport_system.params
         # from the spec: 3 and 2 with evolveDensity, 4 and 1 when Er is
         # diffusive, 1 and 0 without evolveDensity
@@ -1451,7 +1674,7 @@ class StellaratorAdjointProblem(MaNTA.AdjointProblem):
 
     # each g is g(field, vp, vpp, geometry, state, x, params), geometry the ITG
     # signals at the node (None without the ITG term)
-    _g_axes = (0, 0, 0, 0, State.vmap_axes(), 0, None)
+    _g_axes = (0, 0, 0, 0, STATE_AXES, 0, None)
 
     def _g_explicit(self):
         """What g reads besides the state: the parameters its explicit
@@ -1477,7 +1700,7 @@ class StellaratorAdjointProblem(MaNTA.AdjointProblem):
             return g(*explicit, state, x, params)
 
         fgrad_vmap = eqx.filter_vmap(
-            eqx.filter_grad(g_of), in_axes=((0, 0, 0, 0), State.vmap_axes(), 0, None)
+            eqx.filter_grad(g_of), in_axes=((0, 0, 0, 0), STATE_AXES, 0, None)
         )
         grad_out = fgrad_vmap(self._g_explicit(), states, positions, self.params)
 
@@ -1507,7 +1730,39 @@ class StellaratorAdjointProblem(MaNTA.AdjointProblem):
         out = jax.vmap(jax.grad(self.g[i], argnums=4), in_axes=self._g_axes)(
             *self._g_explicit(), states, positions, self.params
         )
-        return _unpad_state(out, self.npoints)
+        out = _unpad_state(out, self.npoints)
+        if self.node_weights is not None and getattr(out, "Scalars", None) is not None:
+            # dG/d(scalars) is one integrated vector, and the vmapped gradient
+            # carries it per node: weight and sum it here, or to_manta keeps
+            # the first node's and drops the rest
+            out = eqx.tree_at(
+                lambda st: st.Scalars, out, self.node_weights @ out.Scalars
+            )
+        return out
+
+    def dScalarG_dp(self, s, states, states_dot, abscissae, weights, phi_boundary, t):
+        """dG_s/dp, (np, nPoints): G_s reads the parameters only through its
+        target, sum_j w_j u_init(x_j), and u_init = V' f(x) with f the initial
+        profile (InitialValue), so the only nonzero row is V''s:
+        dG_s/dV'_m = -w_m f(x_m). Column m is physics node m, which ScalarG's
+        abscissae are on the plain scheme the case insists on."""
+        x = np.asarray(abscissae, dtype=float)
+        if len(x) != self.npoints:
+            raise RuntimeError(
+                f"ScalarG has {len(x)} abscissae against {self.npoints} physics "
+                "nodes; dScalarG_dp takes them to be the same points"
+            )
+        w = np.asarray(weights).ravel()
+        channel = StellaratorTransport.scalar_channel(s, self.params)
+        u_init = StellaratorTransport._initial_value_jit(
+            self.params, jnp.asarray(int(channel)), jnp.asarray(x), self.vp_interp
+        )
+        f = np.asarray(u_init) / np.asarray(self.vp_interp(x))
+        out = np.zeros((self.np, len(x)))
+        # per node the parameters ravel as (field, V', V'', ITG geometry); see
+        # dgFndp. V' follows the field's np_field - 2 entries.
+        out[self.np_field - 2, :] = -w * f
+        return out
 
     @Physics_Decorator
     def ComputePhysicsDerivatives(self, _states, _positions):

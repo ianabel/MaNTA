@@ -93,6 +93,12 @@ def parse_args():
     p.add_argument("--tol", type=float, default=1e-3, help="relative agreement required")
     p.add_argument("--ss-tol", type=float, default=1e-10, help="primal SteadyStateTolerance")
     p.add_argument("--evolve-density", action="store_true")
+    # read by fd_check_objective.make_config
+    p.add_argument("--source-scalars", action="store_true",
+                   help="SourceScalars: source heights as global scalars pinned to "
+                   "the initial profile's content")
+    p.add_argument("--heating-channel", choices=["Ion", "Electron"], default="Ion")
+    p.add_argument("--ss-test", default="Residual", help="SteadyStateTest")
     p.add_argument("--itg-scale", type=float, default=1.0,
                    help="ITGScale. Below 1 the ITG term is a small share of the "
                    "transport, and the proximal JVP's ITG part (0.3%% of it at "

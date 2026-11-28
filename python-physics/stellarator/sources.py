@@ -13,6 +13,7 @@ compiled at every objective evaluation and kept each case alive in the cache.
 A term that needs something a case holds takes it through `params`.
 """
 
+import enum
 from collections.abc import Callable
 
 import jax.numpy as jnp
@@ -65,11 +66,81 @@ def _gaussian(x, height, center, width):
 # ======================================================================= #
 
 
+class SourceScalar(enum.IntEnum):
+    """The kinds of global scalar under SourceScalars: each is the height of a
+    Gaussian source, standing in for its config value. Which of them a run
+    has, and in what order, is `scalar_kinds`."""
+
+    ParticleSourceHeight = 0
+    HeatingPower = 1
+
+
+def scalar_kinds(params: StellaratorParams):
+    """The scalars a run declares, in spec order: the particle source height
+    and the heating height with evolveDensity; without, the density is the
+    fixed initial profile and only the heating height is an unknown."""
+    if not params.config.SourceScalars:
+        return []
+    if params.config.evolveDensity:
+        return [SourceScalar.ParticleSourceHeight, SourceScalar.HeatingPower]
+    return [SourceScalar.HeatingPower]
+
+
+def scalar_index(kind: SourceScalar, params: StellaratorParams):
+    """Where the scalar of this kind sits in the state's Scalars."""
+    return scalar_kinds(params).index(kind)
+
+
+def variable_index(channel: Channel, params: StellaratorParams):
+    """The solver's index of a channel's variable: the Channel itself with
+    evolveDensity, 0 for the ion energy -- the only variable -- without."""
+    if params.config.evolveDensity:
+        return int(channel)
+    if channel != Channel.IonEnergy:
+        raise ValueError(f"{channel!r} is not evolved without evolveDensity")
+    return 0
+
+
+def heated_channel(params: StellaratorParams):
+    """The channel SourceScalar.HeatingPower heats: ions by NBI, electrons by
+    ECH."""
+    if params.config.HeatingChannel == "Ion":
+        return Channel.IonEnergy
+    return Channel.ElectronEnergy
+
+
+def _height(state, params, scalar: SourceScalar, value):
+    """A source height: the scalar unknown under SourceScalars, else `value`.
+    Python branches: SourceScalars and HeatingChannel are static."""
+    if params.config.SourceScalars and scalar in scalar_kinds(params):
+        return state.scalars[scalar_index(scalar, params)]
+    return value
+
+
+def source_shape(scalar: SourceScalar, x, params: StellaratorParams):
+    """(channel, the unit-height Gaussian) that scalar multiplies. Every source
+    is linear in its height, so d(V' S_channel)/d(scalar) is V' times this --
+    which is what dSources_dScalars returns and the heating power integrates."""
+    c = params.config
+    if scalar == SourceScalar.ParticleSourceHeight:
+        return Channel.Density, _gaussian(
+            x, 1.0, c.ParticleSourceCenter, c.ParticleSourceWidth
+        )
+    if c.HeatingChannel == "Ion":
+        return Channel.IonEnergy, _gaussian(x, 1.0, c.NBICenter, c.NBIWidth)
+    return Channel.ElectronEnergy, _gaussian(x, 1.0, c.ECHCenter, c.ECHWidth)
+
+
 @register_source(Channel.Density)
 def ParticleSource(state: StellaratorState, x, t, vp, params: StellaratorParams):
     return _gaussian(
         x,
-        params.config.ParticleSourceHeight,
+        _height(
+            state,
+            params,
+            SourceScalar.ParticleSourceHeight,
+            params.config.ParticleSourceHeight,
+        ),
         params.config.ParticleSourceCenter,
         params.config.ParticleSourceWidth,
     )
@@ -95,16 +166,18 @@ def FusionParticleLosses(state, x, t, vp, params):
 
 @register_source(Channel.IonEnergy)
 def NBIHeating(state, x, t, vp, params):
-    return _gaussian(
-        x, params.config.NBIPower, params.config.NBICenter, params.config.NBIWidth
-    )
+    power = params.config.NBIPower
+    if params.config.HeatingChannel == "Ion":
+        power = _height(state, params, SourceScalar.HeatingPower, power)
+    return _gaussian(x, power, params.config.NBICenter, params.config.NBIWidth)
 
 
 @register_source(Channel.ElectronEnergy)
 def ECHHeating(state, x, t, vp, params):
-    return _gaussian(
-        x, params.config.ECHPower, params.config.ECHCenter, params.config.ECHWidth
-    )
+    power = params.config.ECHPower
+    if params.config.HeatingChannel == "Electron":
+        power = _height(state, params, SourceScalar.HeatingPower, power)
+    return _gaussian(x, power, params.config.ECHCenter, params.config.ECHWidth)
 
 
 @register_source(Channel.IonEnergy)

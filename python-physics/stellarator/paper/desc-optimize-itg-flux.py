@@ -34,6 +34,8 @@ from objective import (
     ObjectiveFromUserWithParams,
     ObjectiveHistory,
     PrimalCache,
+    extend_history,
+    plot_history,
 )
 from itg_wrapper import (
     make_itg_builder,
@@ -53,6 +55,7 @@ from desc.objectives import (
     AspectRatio,
     RotationalTransform,
     FixCurrent,
+    FixPressure,
     FixPsi,
     FixBoundaryR,
     FixBoundaryZ,
@@ -629,8 +632,17 @@ constraints = [
     FixBoundaryR(eq=eqfam[-1], modes=R_modes),
     FixBoundaryZ(eq=eqfam[-1], modes=Z_modes),
     FixPsi(eq=eq),  # fix total magnetic flux
-    LinearObjectiveFromUser(
-        pressure_constraint_fun, eq, target=pressure_constraint_target
+    # with pressure consistency DESC's pressure follows MaNTA's, held only at the
+    # edge; without it the run is at the fixed pressure it started from. Fixing
+    # only the axis and edge left the spline's interior knots free: they drifted
+    # at ~1e-6 Pa, irrelevant to the objective, as flat directions the optimiser
+    # had to learn its way around (eq8_all_equilibria.h5, fmintr-bfgs)
+    (
+        LinearObjectiveFromUser(
+            pressure_constraint_fun, eq, target=pressure_constraint_target
+        )
+        if pressure_consistency
+        else FixPressure(eq=eq)
     ),
 ]
 eq, info_out = eq.optimize(
@@ -653,7 +665,12 @@ stored_energy_history.attach(info_out, key="stored_energy_history")
 _h = np.asarray(info_out["stored_energy_history"])
 info_out["stored_energy_history"] = 1.0 / (_h[:, 0] if _h.ndim > 1 else _h)
 print("stored energy per iteration:", info_out["stored_energy_history"])
-np.save(eq_name + "_stored_energy_history.npy", info_out["stored_energy_history"])
+# appended runs continue the previous runs' history; see extend_history
+W_all, W_runs = extend_history(
+    eq_name + "_stored_energy_history.npy",
+    info_out["stored_energy_history"],
+    append,
+)
 
 eqfam.append(eq.copy())
 eqs.append(eq.copy())
@@ -673,13 +690,7 @@ fig, ax = plot_1d(eq_init, "iota", color="r", label="initial")
 plot_1d(eq, "iota", ax=ax, color="b", label="final")
 fig.savefig("figs/" + eq_name + "iota.pdf", dpi=500)
 
-fig, ax = plt.subplots()
-W = info_out["stored_energy_history"]
-ax.plot(np.arange(len(W)), W, "o-")
-ax.set_xlabel("iteration")
-ax.xaxis.set_major_locator(plt.MaxNLocator(integer=True))
-ax.set_ylabel("stored energy $G$")
-ax.set_title("MaNTA objective over the optimisation")
+fig, ax = plot_history(W_all, W_runs, "stored energy $G$")
 fig.savefig("figs/" + eq_name + "stored_energy_history.png", dpi=200)
 
 
