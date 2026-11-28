@@ -67,6 +67,23 @@ class StellaratorConfig(eqx.Module):
     ErModel: str = eqx.field(static=True)
     ErDiffusion: float
     ErInertia: float
+    # SourceScalars: source heights become global scalar unknowns of the
+    # solve instead of inputs, each pinned by a constraint that holds a
+    # channel's content at that of the initial profile (n0, T0 on the axis,
+    # EdgeDensity / EdgeTemperature at rhoUpper, exponent alpha). With
+    # evolveDensity there are two: the particle source height, holding the
+    # particle content, and one heating height, holding the heated channel's
+    # energy content. Without it the density is that fixed profile, and the
+    # heating height (ions only) is the one unknown. The axis values
+    # themselves cannot be constrained: the variables are V' times a density
+    # and V'(0) = 0. HeatingChannel says which heating height is the unknown:
+    # "Ion" is NBIPower, "Electron" is ECHPower; the other heating term stays
+    # at its config value. The config heights are the scalars' initial values.
+    # Steady solves only (start_steady): the constraints read u alone, so to
+    # IDACalcIC they are rows it cannot reach. Static: they change the shape
+    # of the system.
+    SourceScalars: bool = eqx.field(static=True)
+    HeatingChannel: str = eqx.field(static=True)
 
     def __init__(
         self,
@@ -104,6 +121,8 @@ class StellaratorConfig(eqx.Module):
         ErModel="Algebraic",
         ErDiffusion=0.0,
         ErInertia=1.0,
+        SourceScalars=False,
+        HeatingChannel="Ion",
     ):
         self.ParticleSourceCenter = ParticleSourceCenter
         self.ParticleSourceWidth = ParticleSourceWidth
@@ -167,6 +186,19 @@ class StellaratorConfig(eqx.Module):
         # DiffusiveErFlux), so keep it small.
         self.ErDiffusion = ErDiffusion
         self.ErInertia = ErInertia
+
+        if HeatingChannel not in ("Ion", "Electron"):
+            raise ValueError(
+                f"unknown HeatingChannel {HeatingChannel!r}; expected 'Ion' (NBI) "
+                "or 'Electron' (ECH)"
+            )
+        if SourceScalars and not evolveDensity and HeatingChannel != "Ion":
+            raise ValueError(
+                "SourceScalars without evolveDensity has the ion energy as its "
+                "only channel, so HeatingChannel must be 'Ion'"
+            )
+        self.SourceScalars = bool(SourceScalars)
+        self.HeatingChannel = HeatingChannel
 
     @property
     def diffusiveEr(self):

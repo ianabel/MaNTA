@@ -108,6 +108,23 @@ def parse_args():
     p.add_argument("--tol", type=float, default=1e-3, help="relative agreement required")
     p.add_argument("--ss-tol", type=float, default=1e-10, help="primal SteadyStateTolerance")
     p.add_argument("--evolve-density", action="store_true")
+    p.add_argument(
+        "--source-scalars",
+        action="store_true",
+        help="SourceScalars: the particle and heating heights as global scalars "
+        "pinned to the initial profile's content",
+    )
+    p.add_argument("--heating-channel", choices=["Ion", "Electron"], default="Ion")
+    p.add_argument(
+        "--objective",
+        default="StoredEnergy",
+        help="the case's Objective: StoredEnergy, HeatingPower, ...",
+    )
+    p.add_argument(
+        "--ss-test",
+        default="Residual",
+        help="SteadyStateTest: Residual (KINSOL) or NewtonStep (the default loop)",
+    )
     p.add_argument("--layout-only", action="store_true")
     p.add_argument(
         "--mode",
@@ -144,6 +161,8 @@ def make_config(args):
         "T0": 1.0,
         "FusionFactor": 0.01,
         "evolveDensity": args.evolve_density,
+        "SourceScalars": args.source_scalars,
+        "HeatingChannel": args.heating_channel,
         "useBatching": True,
         "adaptiveGrid": False,
     }
@@ -161,14 +180,17 @@ def make_config(args):
         "initialTimestep": 1e-2,
         "MinStepSize": 1e-12,
         "SteadyStateSolver": "PseudoTransient",
-        "SteadyStateTest": "Residual",
+        "SteadyStateTest": args.ss_test,
         "SteadyStateTolerance": args.ss_tol,
         "MaxRejectedSteps": 10,
         "restart": False,
         "zeroFlux": True,
         "solveAdjoint": False,
     }
-    return {"Stellarator": st_config, "Solver": solver_config}, nodes
+    return (
+        {"Stellarator": st_config, "Solver": solver_config, "Objective": args.objective},
+        nodes,
+    )
 
 
 YANCC_RES = {"nx": 3, "na": 9}  # unused by the test flux; kept small

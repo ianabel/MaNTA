@@ -81,6 +81,9 @@ class StellaratorState(eqx.Module):
     rho: Float[ArrayLike, "..."]
     vp: Float[ArrayLike, "..."]
     vpp: Float[ArrayLike, "..."]
+    # the global scalars, (nScalars,), or None without any: with SourceScalars
+    # the particle source height and the heating height (sources.SourceScalar)
+    scalars: Float[ArrayLike, "..."] | None
 
     def __init__(
         self,
@@ -101,6 +104,7 @@ class StellaratorState(eqx.Module):
         rho: Float[ArrayLike, "..."],
         vp: Float[ArrayLike, "..."],
         vpp: Float[ArrayLike, "..."],
+        scalars=None,
     ):
         self.n = n
         self.pi = pi
@@ -119,6 +123,7 @@ class StellaratorState(eqx.Module):
         self.rho = rho
         self.vp = vp
         self.vpp = vpp
+        self.scalars = scalars
 
     @classmethod
     def from_state(cls, state: State, x, vp, vpp, params: StellaratorParams):
@@ -162,6 +167,7 @@ class StellaratorState(eqx.Module):
                 rho=x,
                 vp=vp,
                 vpp=vpp,
+                scalars=state.Scalars,
             )
 
         def ambipolar(state, x, vp, vpp, params: StellaratorParams):
@@ -217,6 +223,7 @@ class StellaratorState(eqx.Module):
                 rho=x,
                 vp=vp,
                 vpp=vpp,
+                scalars=state.Scalars,
             )
 
         return jax.lax.cond(
