@@ -35,7 +35,7 @@ def load_and_rescale(name):
 
 # Magnetic field on a flux surface (here from a BOOZ_XFORM file).
 
-eqs_high = desc.io.load("eq_itg_flux_all_equilibria.h5")
+eqs_high = desc.io.load("eq9_all_equilibria.h5")
 eqs_low = desc.io.load("eq8_all_equilibria.h5")
 
 # The MaNTA run behind each optimisation: desc-optimize-stored-energy.py's

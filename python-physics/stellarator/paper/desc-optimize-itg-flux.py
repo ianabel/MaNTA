@@ -43,7 +43,7 @@ from itg_wrapper import (
     with_itg,
     itg_rho_at_nodes,
     itg_field_lines,
-    ITG_N_ALPHA,
+    # ITG_N_ALPHA,
 )
 from config import rescale_config, field_norm_from_eq
 from yancc_wrapper import yancc_data
@@ -77,11 +77,12 @@ import jax
 import manta as MaNTA
 
 
-eq_in = "eq_itg"  # initial equilibrium: the first of this family
-eq_name = "eq_itg_flux2"  # what this run writes
+eq_name = "eq_itg_flux"  # what this run writes
 fname = "stellarator_opt" + eq_name
 append = False
 use_default = True
+
+ITG_N_ALPHA = 4
 
 # --- pressure self-consistency with MaNTA, inside the one eq.optimize call ----
 # DESC's pressure becomes an even power series to rho^16 (smooth -- a spline's
@@ -92,7 +93,7 @@ use_default = True
 # the optimiser deepened the dip. MaNTA's pressure carries its derivative
 # (PressureObjectives in objective.py), so DESC's model sees how a boundary step
 # moves it. See desc-optimize-stored-energy.py for the bootstrap current too.
-pressure_consistency = True
+pressure_consistency = False
 # relative to stored_energy_weight, on the mismatch normalised as below
 pressure_weight = 1.0
 # How the pressure mismatch is measured, as in desc-optimize-stored-energy.py.
@@ -108,7 +109,7 @@ beta_error_tol = 1e-2
 # L = M = N for DESC. At 4 the interior was poorly determined: a boundary change
 # of 7e-6 moved it by 1.4% and G by 4%, which stalled the trust region. None
 # keeps the resolution of the loaded equilibrium.
-desc_resolution = 8
+desc_resolution = 4
 # desc_resolution = 8 if pressure_consistency else None
 # every equilibrium solve, including each trial point's inside the proximal
 # projection, converged to this: at DESC's default tolerance the interior
@@ -149,7 +150,7 @@ st_config = {
     "useITGProxy": True,  # NN ITG heat flux (itg_wrapper.py); needs ITG_NN_DIR
     "useShardMap": True,
     "ITGScale": 1.0,
-    "useBatching": False,
+    "useBatching": True,
     "batch_size": 24,
     "nchunks": 2,
 }
@@ -247,14 +248,15 @@ solver_config = {
 points = MaNTA.getNodes(nodes, degree)
 
 yancc_rho = jnp.array(points)
-yancc_ntheta = 17
-yancc_nzeta = 25
+yancc_ntheta = 21
+yancc_nzeta = 33
 yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
 
 pressure_rho = jnp.concatenate([jnp.zeros(1), yancc_rho, jnp.ones(1)])
 desc_pressure = SplineProfile(jnp.zeros_like(pressure_rho), pressure_rho)
 
-eqs = desc.io.load(eq_in + "_all_equilibria.h5")
+if append:
+    eqs = desc.io.load(eq_in + "_all_equilibria.h5")
 
 
 def make_initial_eq():
@@ -570,7 +572,7 @@ manta_objective_rows = 1 + len(points_np) + len(RHO_EDGE) if pressure_consistenc
 
 # as in desc-optimize-stored-energy.py
 stored_energy_weight = 10.0
-max_it = 40
+max_it = 20
 
 eqfam = EquilibriaFamily(eq)
 
@@ -582,7 +584,7 @@ objectives = [
     Volume(eq=eq, target=V0, weight=100.0, jac_chunk_size=jac_chunk_size),
     RotationalTransform(
         eq=eq,
-        bounds=(0.1, np.inf),
+        bounds=(0.2, np.inf),
         weight=100.0,
         grid=yancc_desc_grid,
         jac_chunk_size=jac_chunk_size,
@@ -601,7 +603,11 @@ objectives = [
         # pass inside, minutes per iteration (plus writing it to the
         # persistent compilation cache). One chunk is one eager vmapped
         # pullback, at the price of every row's cotangent at once.
-        **(dict(jac_chunk_size=manta_objective_rows) if pressure_consistency else {}),
+        **(
+            dict(jac_chunk_size=int(0.5 * manta_objective_rows))
+            if pressure_consistency
+            else {}
+        ),
     ),
 ]
 
@@ -615,7 +621,7 @@ stored_energy_history = ObjectiveHistory(objectives[-1])
 # accepted; return that value instead of running MaNTA a second time
 manta_primal_cache = PrimalCache(objectives[-1])
 
-k = 10
+k = desc_resolution
 # #
 R_modes = np.vstack(
     (
@@ -645,6 +651,8 @@ constraints = [
         else FixPressure(eq=eq)
     ),
 ]
+
+# with jax.log_compiles(True):
 eq, info_out = eq.optimize(
     objective=objective,
     constraints=constraints,
@@ -654,6 +662,7 @@ eq, info_out = eq.optimize(
     ftol=1e-4,
     xtol=1e-6,
     gtol=1e-6,
+    # options={"perturb_options": {"verbose": 2}, "solve_options": {"verbose": 2}},
     # Trucwe **({"options": {"solve_options": tight_solve}} if pressure_consistency else {}),
     verbose=3,
     copy=True,

@@ -26,6 +26,8 @@ class StellaratorConfig(eqx.Module):
     rhoUpper: float
     n0: float
     T0: float
+    nTarget: float
+    TTarget: float
     alpha: float
     FusionFactor: float
     evolveDensity: bool
@@ -105,6 +107,8 @@ class StellaratorConfig(eqx.Module):
         rhoUpper=1.0,
         T0=None,
         n0=None,
+        nTarget=None,
+        TTarget=None,
         alpha=2.0,
         FusionFactor=1.0,
         evolveDensity=False,
@@ -149,6 +153,10 @@ class StellaratorConfig(eqx.Module):
             self.n0 = self.EdgeDensity
         else:
             self.n0 = n0
+        if nTarget is None:
+            self.nTarget = self.n0
+        if TTarget is None:
+            self.TTarget = self.T0
         self.alpha = alpha
         self.FusionFactor = FusionFactor
         self.evolveDensity = evolveDensity

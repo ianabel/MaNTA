@@ -159,5 +159,5 @@ for a in axs:
     a.legend(fontsize=7)
 fig.tight_layout()
 os.makedirs(os.path.join(outdir, "figs"), exist_ok=True)
-fig.savefig(os.path.join(outdir, "figs", "compute_itg_gb_no_nc.pdf"), dpi=500)
+fig.savefig(os.path.join(outdir, "figs", "compute_itg_gb.pdf"), dpi=500)
 # print("\nwrote", os.path.join(outdir, "figs", "marginal.png"))

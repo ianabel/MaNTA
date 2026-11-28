@@ -307,7 +307,7 @@ def build_itg_proxy(
     n_ensemble=10,
     target_flux_tube_length=75.4,
     npoints=96,
-    nz_internal=201,
+    nz_internal=101,
     solve_length_at_compute=False,
     use_jit=True,
     verbose=0,

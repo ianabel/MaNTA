@@ -783,7 +783,9 @@ class StellaratorTransport(MaNTA.TransportSystem):
                     "not SteadyStateSolver = 'TimeMarch'"
                 )
             if solver_config.get("Superconvergent"):
-                raise ValueError("SourceScalars needs the plain scheme, not Superconvergent")
+                raise ValueError(
+                    "SourceScalars needs the plain scheme, not Superconvergent"
+                )
             # KINSOL under pseudo-transient damping rejects every step: the
             # constraints are algebraic and never read their scalars, so the
             # damping reaches u alone and the heights are free to jump, which
@@ -1085,7 +1087,9 @@ class StellaratorTransport(MaNTA.TransportSystem):
             / params.constants.HeatEquationNormalization()
         )
 
-    def HeatingPower(self, field, vp, vpp, geometry, state, x, params: StellaratorParams):
+    def HeatingPower(
+        self, field, vp, vpp, geometry, state, x, params: StellaratorParams
+    ):
         """V' times the auxiliary heating SourceScalar.HeatingPower stands for
         -- NBI with HeatingChannel = "Ion", ECH with "Electron" -- in MW m^-3
         times V''s units, so G is its integral: the volume-averaged heating
@@ -1307,9 +1311,14 @@ class StellaratorTransport(MaNTA.TransportSystem):
         (the initial profile and V' do not move), so cached."""
         key = (int(s), tuple(float(x) for x in abscissae))
         if key not in self._scalar_targets:
+            params = eqx.tree_at(
+                lambda p: (params.config.n0, params.config.T0),
+                self.params,
+                (self.params.config.nTarget, self.params.config.TTarget),
+            )
             self._scalar_targets[key] = np.asarray(
                 self._initial_value_jit(
-                    self.params,
+                    params,
                     jnp.asarray(int(self.scalar_channel(s, self.params))),
                     jnp.asarray(abscissae, dtype=float),
                     self.vp_interp,
@@ -1650,9 +1659,7 @@ class StellaratorAdjointProblem(MaNTA.AdjointProblem):
         # Scalars entry is integrated with, and what dScalarG_dp needs of the
         # constraints. Values and staticmethods, not the case itself: the case
         # already holds this object.
-        self.node_weights = (
-            None if node_weights is None else jnp.asarray(node_weights)
-        )
+        self.node_weights = None if node_weights is None else jnp.asarray(node_weights)
         self.vp_interp = transport_system.vp_interp
 
         self.params = transport_system.params

@@ -87,9 +87,11 @@ eq_in = None
 # Axis values of the initial profile whose content the solve holds fixed
 TARGET_DENSITY = 3e20  # m^-3
 TARGET_TEMPERATURE = 15e3  # eV
-evolve_density = False  # False: one scalar, the ion heating; density is fixed
-heating_channel = "Ion"  # "Ion" heats with NBI, "Electron" with ECH (needs evolve_density)
-use_itg = True  # the NN ITG heat flux beside the neoclassical one
+evolve_density = True  # False: one scalar, the ion heating; density is fixed
+heating_channel = (
+    "Ion"  # "Ion" heats with NBI, "Electron" with ECH (needs evolve_density)
+)
+use_itg = False  # the NN ITG heat flux beside the neoclassical one
 
 # --- self-consistency with MaNTA, inside the one eq.optimize call ---------
 # DESC's pressure becomes an even power series pulled to MaNTA's pressure at
@@ -103,7 +105,7 @@ beta_error_tol = 1e-4
 # L = M = N for DESC. 8, not the stored-energy driver's 4 without consistency:
 # a fmintr-bfgs run at 6 (eq8_all_equilibria.h5) ended at a 7% volume-averaged
 # force error the interior could not reduce, 1.7% re-solved at 8.
-desc_resolution = 8
+desc_resolution = 4
 tight_solve = dict(ftol=1e-8, xtol=1e-8, gtol=1e-8, maxiter=100)
 # boundary modes with max(|m|, |n|) above this are fixed
 free_modes = 4
@@ -155,8 +157,10 @@ def make_config():
         "EdgeDensity": 1.0,
         "ADCoefficient": 0.0,
         # the axis values of the initial profile, which sets the targets
-        "n0": TARGET_DENSITY / N0_NORM,
-        "T0": TARGET_TEMPERATURE / T0_NORM_EV,
+        "n0": 3.0,
+        "T0": 3.0,
+        "nTarget": TARGET_DENSITY / N0_NORM,
+        "TTarget": TARGET_TEMPERATURE / T0_NORM_EV,
         "FusionFactor": 1.0,
         "evolveDensity": evolve_density,
         "SourceScalars": True,
@@ -166,8 +170,8 @@ def make_config():
         "useITGProxy": use_itg,
         "ITGScale": 1.0,
         "useBatching": True,
-        "batch_size": 24,
-        "nchunks": 2,
+        "batch_size": 16,
+        "nchunks": 3,
     }
 
 
@@ -202,9 +206,9 @@ points = MaNTA.getNodes(nodes, degree)
 points_np = np.asarray(points)
 
 yancc_rho = jnp.array(points)
-yancc_ntheta = 27
+yancc_ntheta = 21
 yancc_nzeta = 33
-yancc_res = {"na": 65, "nx": 7}
+yancc_res = {"na": 45, "nx": 7}
 
 pressure_rho = jnp.concatenate([jnp.zeros(1), yancc_rho, jnp.ones(1)])
 desc_pressure = SplineProfile(jnp.zeros_like(pressure_rho), pressure_rho)
@@ -247,7 +251,10 @@ if desc_resolution is not None:
         N_grid=2 * desc_resolution,
     )
     eq.solve(
-        objective="force", optimizer="lsq-exact", verbose=1, **{**tight_solve, "maxiter": 500}
+        objective="force",
+        optimizer="lsq-exact",
+        verbose=1,
+        **{**tight_solve, "maxiter": 500},
     )
 eq_init = eq.copy()
 V0 = eqs[0].compute("V")["V"]
@@ -265,7 +272,9 @@ def normalized(config):
     return {**config, "Normalization": normalization, "Objective": "HeatingPower"}
 
 
-itg_builder = make_itg_builder(st_config, eq_init, rho_upper, rho=itg_rho_at_nodes(points))
+itg_builder = make_itg_builder(
+    st_config, eq_init, rho_upper, rho=itg_rho_at_nodes(points)
+)
 
 # --- the initial MaNTA solve, and the objective's scale -------------------
 config = normalized({"Stellarator": st_config, "Solver": initial_solver_config})
@@ -282,7 +291,9 @@ if initial_run:
 elif os.path.exists(history_file):
     P0 = float(np.load(history_file)[-1])
 else:
-    raise ValueError(f"append without an initial run needs {history_file} for the scale")
+    raise ValueError(
+        f"append without an initial run needs {history_file} for the scale"
+    )
 print(f"auxiliary heating at the start: G = {P0:.6e}")
 
 # the scale: the objective is about 1 at the start, so the weight below sets
@@ -299,7 +310,9 @@ if pressure_consistency:
         p_ref = float(
             np.max(
                 np.asarray(
-                    desc_pressure(Grid(np.stack([points_np, 0 * points_np, 0 * points_np], 1)))
+                    desc_pressure(
+                        Grid(np.stack([points_np, 0 * points_np, 0 * points_np], 1))
+                    )
                 )
             )
         )
@@ -316,10 +329,15 @@ if pressure_consistency:
         _A = np.stack([points_np**m for m in P_MODES], 1)
         _B = _A[:, 1:] - _A[:, :1]  # c_0 = -sum c_k: p(1) = 0
         _c = np.linalg.lstsq(_B, pm0, rcond=None)[0]
-        desc_pressure = PowerSeriesProfile(np.concatenate([[-_c.sum()], _c]), modes=P_MODES)
+        desc_pressure = PowerSeriesProfile(
+            np.concatenate([[-_c.sum()], _c]), modes=P_MODES
+        )
         eq.pressure = desc_pressure
         eq.solve(
-            objective="force", optimizer="lsq-exact", verbose=1, **{**tight_solve, "maxiter": 500}
+            objective="force",
+            optimizer="lsq-exact",
+            verbose=1,
+            **{**tight_solve, "maxiter": 500},
         )
         # the ITG proxy holds the profile layout of the equilibrium it was built on
         itg_builder = make_itg_builder(
@@ -369,7 +387,10 @@ config = normalized(
     }
 )
 manta_objective = make_objective(
-    config, yancc_res=yancc_res, normalization=normalization, failure_value=failure_value
+    config,
+    yancc_res=yancc_res,
+    normalization=normalization,
+    failure_value=failure_value,
 )
 
 
@@ -386,8 +407,12 @@ def objective_from_user_fun(grid, data, params=None):
         "dBdz": data["|B|_z"],
         "sqrtg": data["sqrt(g)"],
     }
-    yancc_dat = {key: grid.meshgrid_reshape(val, "rtz") for key, val in yancc_dat.items()}
-    yancc_dat["Psi"] = grid.compress(data["Psi"] / grid.nodes[:, 0] ** 2, surface_label="rho")
+    yancc_dat = {
+        key: grid.meshgrid_reshape(val, "rtz") for key, val in yancc_dat.items()
+    }
+    yancc_dat["Psi"] = grid.compress(
+        data["Psi"] / grid.nodes[:, 0] ** 2, surface_label="rho"
+    )
     yancc_dat["a_minor"] = jnp.full(grid.num_rho, data["a"])
     yancc_dat["R_major"] = jnp.full(grid.num_rho, data["R0"])
     yancc_dat["iota"] = grid.compress(data["iota"], surface_label="rho")
@@ -428,7 +453,9 @@ def pressure_constraint_fun(params):
     # p(1) = 0; dp/dr = 0 at the axis is built into the even power series
     p_l = params["p_l"]
     return jnp.atleast_1d(
-        desc_pressure(Grid(jnp.zeros((1, 3)).at[0, 0].set(1.0), jitable=True), p_l).squeeze()
+        desc_pressure(
+            Grid(jnp.zeros((1, 3)).at[0, 0].set(1.0), jitable=True), p_l
+        ).squeeze()
     )
 
 
@@ -471,10 +498,14 @@ manta_primal_cache = PrimalCache(objectives[-1])
 R_modes = np.vstack(
     (
         [0, 0, 0],
-        eq.surface.R_basis.modes[np.max(np.abs(eq.surface.R_basis.modes), 1) > free_modes, :],
+        eq.surface.R_basis.modes[
+            np.max(np.abs(eq.surface.R_basis.modes), 1) > free_modes, :
+        ],
     )
 )
-Z_modes = eq.surface.Z_basis.modes[np.max(np.abs(eq.surface.Z_basis.modes), 1) > free_modes, :]
+Z_modes = eq.surface.Z_basis.modes[
+    np.max(np.abs(eq.surface.Z_basis.modes), 1) > free_modes, :
+]
 
 constraints = [
     ForceBalance(eq=eq),

@@ -29,6 +29,7 @@ from desc.objectives import (
     FixCurrent,
     FixPressure,
     FixPsi,
+    FixPressure,
     ForceBalance,
     LinearObjectiveFromUser,
     ObjectiveFunction,
@@ -51,7 +52,7 @@ import manta as MaNTA
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
 
-eq_name = "eq8"
+eq_name = "eq9"
 fname = "stellarator_opt" + eq_name
 
 #
@@ -89,8 +90,8 @@ def make_config(Spi=300.0, Sn=1.2):
         "EdgeTemperature": 1.0,
         "EdgeDensity": 1.0,
         "ADCoefficient": 0.0,
-        "n0": 3.0,
-        "T0": 3.0,
+        "n0": 1.5,
+        "T0": 1.5,
         "FusionFactor": 1.0,
         "evolveDensity": True,
         # Er by current balance with a small diffusion rather than ambipolarity
@@ -110,8 +111,8 @@ def make_config(Spi=300.0, Sn=1.2):
         "useITGProxy": False,  # NN ITG heat flux (itg_wrapper.py); needs torch + ITG_MODEL_DIR
         "ITGScale": 1.0,  # 1 is the network's prediction, as transported
         "useBatching": True,
-        "batch_size": 24,
-        "nchunks": 2,
+        "batch_size": 16,
+        "nchunks": 3,
     }
 
 
@@ -162,8 +163,8 @@ beta_error_tol = 1e-2
 # of 7e-6 moved it by 1.4% and G by 4%, which stalled the trust region, and
 # <J.B> at zero current was numerical noise the size of the bootstrap current.
 # 8 fixes both; None keeps the M = N = 4 below.
-desc_resolution = 8
-# desc_resolution = 8 if consistency else None
+# desc_resolution = 6
+desc_resolution = 8 if consistency else None
 # every equilibrium solve, including each trial point's inside the proximal
 # projection, converged to this: at DESC's default tolerance the interior
 # depended on the path taken to a point, and G with it
@@ -227,7 +228,7 @@ solver_config = {
 }
 
 
-st_config = make_config(600, 1.2)
+st_config = make_config(300, 1.2)
 config = {
     "Stellarator": st_config,
     "Solver": solver_config,
@@ -239,8 +240,8 @@ points = MaNTA.getNodes(
 
 
 yancc_rho = jnp.array(points)
-yancc_ntheta = 33
-yancc_nzeta = 43
+yancc_ntheta = 23
+yancc_nzeta = 33
 
 yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
 
@@ -269,34 +270,38 @@ if not append:
     eq = desc.compat.rescale(
         eq, L=("a", 1.7), B=("<B>", 5.86), scale_pressure=False, copy=True, verbose=1
     )
-    # # #
-    # # # # # # #
-    # # # # # eq.pressure = desc_pressure
+    # # # #
+    # # # # # # # #
+    # # # # # # eq.pressure = desc_pressure
     eq = eq.solve(x_scale="ess")[0]
     eqs = EquilibriaFamily(eq)
-# # desc_pressure = eq.get_profile('p')
-#
-# surf = FourierRZToroidalSurface.from_qp_model(
-#     major_radius=1,
-#     aspect_ratio=8,
-#     elongation=3,
-#     mirror_ratio=0.2,
-#     torsion=0.1,
-#     NFP=2,
-#     sym=True,
-# )
-# # this value of Psi gives an average |B| on axis of about 1 T
-# # the Equilibrium class defaults to vacuum pressure and current profiles
-# eq = Equilibrium(Psi=3e-2, M=4, N=4, surface=surf, pressure=desc_pressure)
-#
-# # eq = desc.compat.rescale(eq, L=("R0", 10), B=("B0", 5.0))
-# eq = desc.compat.rescale(
-#     eq, L=("a", 1.7), B=("<B>", 5.86), scale_pressure=False, copy=True, verbose=1
-# )
-#
-# eq = eq.solve(x_scale="ess")[0]
-# eqs = EquilibriaFamily(eq)
-#
+    # # desc_pressure = eq.get_profile('p')
+    #
+    # surf = FourierRZToroidalSurface.from_qp_model(
+    #     major_radius=1,
+    #     aspect_ratio=8,
+    #     elongation=3,
+    #     mirror_ratio=0.2,
+    #     torsion=0.1,
+    #     NFP=2,
+    #     sym=True,
+    # )
+    # # this value of Psi gives an average |B| on axis of about 1 T
+    # # the Equilibrium class defaults to vacuum pressure and current profiles
+    # eq = Equilibrium(Psi=3e-2, M=4, N=4, surface=surf, pressure=desc_pressure)
+    #
+    # # eq = desc.compat.rescale(eq, L=("R0", 10), B=("B0", 5.0))
+    # eq = desc.compat.rescale(
+    #     eq, L=("a", 1.7), B=("<B>", 5.86), scale_pressure=False, copy=True, verbose=1
+    # )
+    #
+    # eq = eq.solve(x_scale="ess")[0]
+    # eqs = EquilibriaFamily(eq)
+    #
+    # eqs = desc.io.load("eq8" + "_all_equilibria.h5")
+    # eq = eqs[-1].copy()
+    # eqs = EquilibriaFamily(eqs[0])
+    # eqs.append(eq)
 else:
     eqs = desc.io.load(eq_name + "_all_equilibria.h5")
     eq = eqs[-1].copy()
@@ -377,8 +382,8 @@ itg_builder = make_itg_builder(
 st = StellaratorTransport(
     config, yancc_wrapper=yancc_wrapper, itg=itg_at(itg_builder, eq_init.params_dict)
 )
-# if initial_run:
-st.run()
+if initial_run:
+    st.run()
 
 
 def current_from_JdotB(e, jb, rho):
@@ -791,7 +796,7 @@ stored_energy_weight = 20.0
 # jnp.append(stored_energy_weight)
 objective_from_user_weight = stored_energy_weight
 fig, ax = plt.subplots()
-max_it = 10
+max_it = 20
 
 eqfam = EquilibriaFamily(eq)
 # ks = [1, 2, eq.M + 1]
@@ -837,7 +842,7 @@ stored_energy_history = ObjectiveHistory(objectives[-1])
 # accepted; return that value instead of running MaNTA a second time
 manta_primal_cache = PrimalCache(objectives[-1])
 
-k = 6
+k = 4
 # #
 R_modes = np.vstack(
     (
@@ -865,6 +870,13 @@ constraints = [
     FixCurrent(eq=eq, indices=[0, 1]) if bootstrap_consistency else FixCurrent(eq=eq),
     FixBoundaryR(eq=eqfam[-1], modes=R_modes),
     FixBoundaryZ(eq=eqfam[-1], modes=Z_modes),
+    (
+        LinearObjectiveFromUser(
+            pressure_constraint_fun, eq, target=pressure_constraint_target
+        )
+        if pressure_consistency
+        else FixPressure(eq=eq)
+    ),
     FixPsi(eq=eq),  # fix total magnetic flux
     # with pressure consistency DESC's pressure follows MaNTA's, held only at the
     # edge; without it the run is at the fixed pressure it started from. Fixing
@@ -883,7 +895,7 @@ constraints = [
 eq, info_out = eq.optimize(
     objective=objective,
     constraints=constraints,
-    optimizer="proximal-lsq-exact",
+    optimizer="proximal-fmintr-bfgs",
     x_scale="ess",
     maxiter=max_it,
     ftol=1e-4,  # stopping tolerance on the function value

@@ -28,11 +28,11 @@ fname = "W7-X"
 
 fac = 1.0
 st_config = {
-    "ParticleSourceCenter": 0.4,
+    "ParticleSourceCenter": 0.6,
     "ParticleSourceHeight": fac * 1.2,
-    "ParticleSourceWidth": 0.5,
+    "ParticleSourceWidth": 0.6,
     "NBICenter": 0.0,
-    "NBIPower": fac * 500.0,
+    "NBIPower": fac * 300.0,
     "NBIWidth": 0.15,
     "ECHCenter": 0.0,
     "ECHPower": fac * 0.0,
@@ -59,6 +59,7 @@ st_config = {
     "useITGProxy": False,  # NN ITG heat flux (itg_wrapper.py); needs torch + ITG_MODEL_DIR
     "ITGScale": 1.0,  # 1 is the network's prediction, as transported
     "useBatching": True,
+    "batch_size": 16,
     "nchunks": 3,
 }
 
@@ -73,9 +74,12 @@ tau = 0.5
 #
 nodes = rho_upper - 1.0 / np.logspace(1, npoints - 1, base=base, num=npoints - 4)
 
-nodes = np.concatenate(([0, 0.05, 0.1, 0.2], nodes, [rho_upper]))
-nodes = np.linspace(0, 0.99 * rho_upper, npoints)
-nodes = np.concatenate((nodes, [rho_upper]))
+# nodes = np.concatenate(([0, 0.05, 0.1, 0.2], nodes, [rho_upper]))
+# nodes = np.linspace(0, 0.99 * rho_upper, npoints)
+# nodes = np.concatenate((nodes, [rho_upper]))
+
+nodes = np.linspace(0.05, 0.95 * rho_upper, npoints - 1)
+nodes = np.concatenate(([0.0], nodes, [rho_upper]))
 solver_config = {
     "OutputFilename": fname,
     "PolynomialDegree": degree,
@@ -130,8 +134,8 @@ points = MaNTA.getNodes(
 
 
 yancc_rho = jnp.array(points)
-yancc_ntheta = 17
-yancc_nzeta = 25
+yancc_ntheta = 21
+yancc_nzeta = 33
 
 yancc_res = {"na": 45, "nx": 7}
 
@@ -150,7 +154,7 @@ eq = desc.compat.rescale(eq, L=("a", 1.7), B=("<B>", 5.86), copy=True, verbose=1
 # # # #
 # # #
 # # # eq = desc.examples.get("reactor_QA")
-eq.change_resolution(M=4, N=4, L_grid=len(points), M_grid=8, N_grid=8)
+# eq.change_resolution(M=4, N=4, L_grid=len(points), M_grid=8, N_grid=8)
 eq.solve(x_scale="ess")[0]
 
 
