@@ -1312,7 +1312,7 @@ class StellaratorTransport(MaNTA.TransportSystem):
         key = (int(s), tuple(float(x) for x in abscissae))
         if key not in self._scalar_targets:
             params = eqx.tree_at(
-                lambda p: (params.config.n0, params.config.T0),
+                lambda p: (p.config.n0, p.config.T0),
                 self.params,
                 (self.params.config.nTarget, self.params.config.TTarget),
             )

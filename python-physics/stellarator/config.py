@@ -153,10 +153,10 @@ class StellaratorConfig(eqx.Module):
             self.n0 = self.EdgeDensity
         else:
             self.n0 = n0
-        if nTarget is None:
-            self.nTarget = self.n0
-        if TTarget is None:
-            self.TTarget = self.T0
+        # the axis values the SourceScalars constraints hold the content of;
+        # the initial profile's own, n0 and T0, unless given separately
+        self.nTarget = self.n0 if nTarget is None else nTarget
+        self.TTarget = self.T0 if TTarget is None else TTarget
         self.alpha = alpha
         self.FusionFactor = FusionFactor
         self.evolveDensity = evolveDensity
