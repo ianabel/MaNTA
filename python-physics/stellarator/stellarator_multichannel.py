@@ -379,18 +379,7 @@ Computes sources and neoclassical fluxes (returned from yancc) as required by Ma
 
 def buildSpec(params: StellaratorParams) -> MaNTA.SystemSpec:
 
-    # Density and energies are V' times a positive profile. Positive: a steady
-    # step that would take one below zero is rejected and damped (dt / 4)
-    # rather than taken, so the neoclassical fluxes are never evaluated at
-    # n < 0 or T < 0; the far-from-target initial solve reached negative
-    # densities without it. Checked at the Chebyshev-Gauss nodes, all inside
-    # the cell, so V'(0) = 0 at the axis does not trip it. Er (own spec below)
-    # changes sign and is not bounded.
-    bcs = {
-        "lower": MaNTA.Neumann,
-        "upper": MaNTA.Dirichlet,
-        "bound": MaNTA.Bound.Positive,
-    }
+    bcs = {"lower": MaNTA.Neumann, "upper": MaNTA.Dirichlet}
 
     # SourceScalars: the source heights as algebraic global scalars, in
     # sources.scalar_kinds's order
