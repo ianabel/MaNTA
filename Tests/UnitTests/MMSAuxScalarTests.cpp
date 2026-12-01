@@ -2,8 +2,8 @@
 // scalars, with the superconvergent flag off and on.
 //
 // The flag-on Jacobian assembles star blocks for both -- Sigma_phi, Sphi and the
-// aux constraint rows at SystemSolver.cpp:688-734, dSources_dScalars_StarMat at
-// :783 -- and until this file existed nothing measured whether the observed
+// aux constraint rows at SystemSolver.cpp:688-734, dSources_dScalars_Mat on the
+// star nodes -- and until this file existed nothing measured whether the observed
 // order survived either. That gap mattered because the Jacobian is never
 // assembled: an error in those blocks costs Newton iterations rather than
 // accuracy, so the regression suite cannot see it and an order study is the only

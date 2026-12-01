@@ -122,9 +122,10 @@ public:
 
     /// The equilibrium for this transport state.
     ///
-    /// `states` are the transport variables at the basis nodes, `points` those
-    /// nodes and `weights` the quadrature weights that integrate a nodal
-    /// function over the domain. `warm` is this model's own last answer in the
+    /// `states` are the transport variables at the basis nodes -- every
+    /// component, and no global scalars: geometry is a function of the
+    /// transport state alone -- `points` those nodes and `weights` the
+    /// quadrature weights that integrate a nodal function over the domain. `warm` is this model's own last answer in the
     /// current run, or null on the run's first Solve.
     ///
     /// A failure to converge should throw: inside a residual it is a recoverable

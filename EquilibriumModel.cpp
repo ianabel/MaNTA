@@ -7,9 +7,9 @@
 namespace
 {
 // Every component the input carries, as one sum of squares: the four nodal
-// matrices Solve can read. Scalars are not in a model's input (the solver
-// refuses a geometry source on a scalar system), and geometry rows are what
-// comes out, not what goes in.
+// matrices Solve can read. Global scalars are not in a model's input (the
+// solver hands it none: SystemSolver::geometryInputAt), and geometry rows are
+// what comes out, not what goes in.
 double sumOfSquares(GlobalState const &s)
 {
     return s.Variable().squaredNorm() + s.Derivative().squaredNorm() + s.Flux().squaredNorm() +

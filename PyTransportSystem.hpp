@@ -714,13 +714,15 @@ public:
     throw std::runtime_error("Control reached beyond PYBIND11_OVERRIDE_PURE. This should never happen");
   }
 
-  Value InitialScalarDerivative(Index s, const DGSoln &y,
-                                const DGSoln &dydt) const override {
+  // The four-argument overload, so that the state carries the geometry at the
+  // basis nodes, as ScalarG's does; the Python hook's signature is unchanged.
+  Value InitialScalarDerivative(Index s, const DGSoln &y, const DGSoln &dydt,
+                                Time t) const override {
 
     py::gil_scoped_acquire gil;
     py::function _override = py::get_override(this, "InitialScalarDerivative");
 
-    GlobalState state = y.evalOnNodes();
+    GlobalState state = nodalStates(y, t);
     GlobalState state_dot = dydt.evalOnNodes();
 
     Value out =
@@ -755,7 +757,13 @@ public:
                     .cast<std::array<std::vector<py::dict>, 2>>();
 
     for (Index i = 0; i < nScalars; i++) {
-      dG[i] = temp[0][i].cast<GlobalState>();
+      // A dict with no "Geometry" key reports no dG_s/d(geometry): zeros of
+      // the shape the solver handed over, rather than an empty block that
+      // assignment would put in place of the solver's rows.
+      GlobalState d = temp[0][i].cast<GlobalState>();
+      if (d.GeometryMatrix().rows() == 0)
+        d.GeometryMatrix().setZero(dG[i].GeometryMatrix().rows(), d.Variable().cols());
+      dG[i] = d;
       dGdot[i] = temp[1][i].cast<GlobalState>();
     }
   }
