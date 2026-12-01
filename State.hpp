@@ -403,8 +403,10 @@ public:
   /*
       Geometry -- see Geometry(Index)/setGeometry/GeometryMatrix() above,
       beside the constructor. Unlike Variable/Derivative/Flux/Aux, geometry is
-      derived rather than solved for, so there is no cellwise accessor: nothing
-      assembles a Jacobian block against it yet.
+      derived rather than solved for, so there is no cellwise accessor: the one
+      Jacobian block read out of it -- the scalar rows' dG_s/d(geometry), which
+      ScalarGPrime reports in its dG's geometry rows -- is read whole, through
+      GeometryMatrix().
   */
 
   /*
@@ -534,8 +536,12 @@ public:
   GlobalStateMatrix &operator=(const GlobalStateMatrix &other) = default;
   GlobalStateMatrix &operator=(GlobalStateMatrix &&other) noexcept = default;
 
-  void add(Index nCells, Index k, Index nVars, Index nScalars, Index nAux) {
-    m_data.emplace_back(nCells, k, nVars, nScalars, nAux);
+  /// `nGeom` gives each row geometry slots, for a derivative hook that reports
+  /// d(row)/d(geometry) beside d(row)/d(state): the scalar constraints'
+  /// ScalarGPrime, when a field or equilibrium model is attached.
+  void add(Index nCells, Index k, Index nVars, Index nScalars, Index nAux,
+           Index nGeom = 0) {
+    m_data.emplace_back(nCells, k, nVars, nScalars, nAux, nGeom);
   }
 
   GlobalStateMatrix &operator=(const std::vector<GlobalState> &other) {

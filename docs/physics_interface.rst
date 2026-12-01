@@ -646,6 +646,21 @@ costs Newton iterations in a forward run and is a silently wrong gradient in an
 adjoint, whose operator *is* the transpose. Declaring derivatives without
 ``readsGeometry`` is refused by the spec itself.
 
+**Global scalars see the geometry too.** ``dSources_dScalars`` is handed it at
+the physics nodes, as the source is; ``ScalarG``, ``ScalarGPrime``,
+``dScalarG_dt`` at the basis nodes, in the ``GlobalState``'s geometry rows; and
+an ``InitialScalarDerivative`` that overrides the overload taking ``t`` reads
+the same state through ``nodalStates(y, t)``. A constraint integrating over the
+device — a mirror's :math:`V'` — reads it there. ``ScalarGPrime``'s ``dG`` then
+has geometry rows of its own, and a case reports
+:math:`\partial G_s/\partial g` at each basis node in them: that is the scalar
+rows' coupling to the field, which a coupled Jacobian needs whatever
+``geometryDerivatives`` says, since ``ScalarG`` is the case's own function and
+is never differenced. A ``manta.jax`` case's ``scalar`` gets it from the same
+gradient as the rest. A case whose constraints read no geometry leaves the rows
+at zero. A source of geometry is never handed the scalars: the field is a
+function of the transport state alone.
+
 There is deliberately no hook for :math:`\partial q/\partial g` or for the trace
 rows. :math:`q = \partial_x u` is a definition rather than a physical relation,
 and a geometry-dependent boundary condition is out of scope.

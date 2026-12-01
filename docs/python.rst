@@ -489,6 +489,14 @@ scalars declared that way.
 
 Note that ``dSources_dScalars`` is indexed by **scalar**, not by variable.
 
+With a field or equilibrium model attached, ``states`` carries the geometry at
+the nodes (``"Geometry"``, ``(nPoints, nGeometry)``) in
+``InitialScalarDerivative``, ``ScalarG`` and ``ScalarGPrime``, ``state.geom``
+in ``dSources_dScalars`` has it at the point, and each ``d G_s / d state`` dict may carry a ``"Geometry"``
+entry of the same shape: :math:`\partial G_s/\partial g`, the scalar rows'
+coupling to the field. A dict without one reports none. A ``manta.jax``
+``scalar`` that reads ``states.Geometry`` has it in its gradient already.
+
 JAX
 ---
 

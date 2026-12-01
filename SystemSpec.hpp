@@ -228,7 +228,8 @@ struct SystemSpec
     // every existing `{.variables = ...}` initialiser keeps its meaning.
     RegridPolicy regrid = RegridPolicy::Fixed;
 
-    // Whether the flux, sources or aux rows may read State::geom -- the only
+    // Whether the flux, sources, aux rows or scalar constraints may read the
+    // geometry (State::geom, GlobalState::GeometryMatrix) -- the only
     // channel by which a field model reaches the transport physics. A field
     // model can be attached only to a case that sets it (SystemSolver::
     // setFieldModel refuses any other), since its field could not reach the

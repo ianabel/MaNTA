@@ -589,6 +589,15 @@ public:
     return 0.0;
   }
 
+  // The overload the solver calls, at the initial time t: the three-argument
+  // form above unless a case overrides this one, which it does to read the
+  // geometry -- nodalStates(y, t) is the state on the basis nodes with it
+  // filled, as ScalarG is handed it -- or the time itself.
+  virtual Value InitialScalarDerivative(Index s, const DGSoln &y, const DGSoln &dydt, Time) const
+  {
+    return InitialScalarDerivative(s, y, dydt);
+  }
+
   /*
       The global (non-spatial) scalar constraints, G_s( mu, y, dy/dt, t ) = 0.
 
@@ -604,8 +613,17 @@ public:
           multiplies.
 
         * `abscissae` gives the position of each node, for a constraint whose
-          integrand depends on x itself -- a mirror plasma's needs the magnetic
-          geometry at each point. Same vector the flux and source hooks get.
+          integrand depends on x itself.
+
+        * With a field or equilibrium model attached, `y` carries the geometry
+          at those nodes (y.GeometryMatrix(), State::geom of y[j]) -- a mirror
+          plasma's constraints integrate over V' -- the geometry the physics
+          hooks see at the same points. ScalarGPrime is then handed a dG with
+          geometry rows, and reports dG_s/d(geometry) there: that is the scalar
+          rows' coupling through the field, which a coupled Jacobian (tiers 1
+          and 2) needs whatever the case's geometryDerivatives says, since
+          ScalarG is the case's own function. A case whose constraints read no
+          geometry leaves the rows zero.
 
         * `weights` holds one quadrature weight per node, so an integral over
           the whole domain is `weights.dot(y.Variable().row(i))`. Using the
@@ -838,6 +856,26 @@ protected:
     Vector g = Vector::Zero(nGeometryProvided);
     geometryProvider(g, y, x, t);
     s.geom() = g;
+  }
+
+  /// y on its k+1 basis nodes with the geometry there filled at time t: the
+  /// state the scalar constraints are handed, for InitialScalarDerivative to
+  /// read the same. No geometry rows with no model attached.
+  GlobalState nodalStates(DGSoln const &y, Time t) const
+  {
+    GlobalState states = y.evalOnNodes();
+    if (!geometryProvider)
+      return states;
+    states.setGeometrySlots(nGeometryProvided);
+    std::vector<Position> const points = y.getPoints();
+    Vector g(nGeometryProvided);
+    for (size_t j = 0; j < points.size(); ++j)
+    {
+      g.setZero();
+      geometryProvider(g, y, points[j], t);
+      states.setGeometry(static_cast<Index>(j), g);
+    }
+    return states;
   }
 
 public:

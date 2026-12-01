@@ -104,6 +104,15 @@ void SystemSolver::initialize()
 				equilibriumModel->getSpec().name, 1e-3 * rtol, absolute);
 	}
 
+	// No adjoint through a source of geometry with global scalars. The forward
+	// Jacobian carries the scalar rows' coupling through the geometry, but the
+	// coupled adjoint solves border nothing and the bordered one couples
+	// nothing: solved either way, the gradient would drop a share with G itself
+	// right. Refused before anything runs; assembleAdjointOperator refuses the
+	// on-demand paths.
+	if (nScalars > 0 && (fieldModel || equilibriumModel) && solveAdjoint)
+		throw std::invalid_argument(scalarGeometryAdjointRefusal());
+
 	// The case's route to geometry outside the residual (its diagnostics),
 	// installed by the solver that runs it and cleared by one with no field
 	// model, so a case reused under a different solver never keeps a stale one.

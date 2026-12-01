@@ -1449,6 +1449,12 @@ class SystemSolver
         // Equilibrium solves this run: one per distinct transport input.
         long getEquilibriumSolves() const { return equilibriumSolves; };
 
+        // Why no adjoint is solved for a system with global scalars and a
+        // source of geometry. geometrySourceFor refuses a configured run with
+        // it, initialize() a solver configured through the API, and
+        // assembleAdjointOperator every on-demand path.
+        static std::string scalarGeometryAdjointRefusal();
+
         // The geometry slots at x for the state Y, from whichever of the field
         // model and the equilibrium is attached; empty with neither. What the
         // case's diagnostics and the netCDF field group read.
@@ -1793,13 +1799,24 @@ class SystemSolver
             std::vector<Position> inputPoints;
             Vector weights;
             std::vector<Position> physicsPoints;
+            // Where the coupling variable c carries the geometry: the physics
+            // nodes, and after them the basis nodes when the scalar rows read
+            // the geometry there and the two differ (Superconvergent = true).
+            // physicsPoints exactly otherwise.
+            std::vector<Position> couplingPoints;
             // Error weights for the geometry increment, node by node and slot
-            // by slot: the AlgebraicMax rule, 1 / (rtol (|g| + max |g_slot|)),
-            // at the build's geometry. A geometry slot has units of its own, so
-            // there is no atol to floor it with.
+            // by slot over couplingPoints: the AlgebraicMax rule,
+            // 1 / (rtol (|g| + max |g_slot|)), at the build's geometry. A
+            // geometry slot has units of its own, so there is no atol to floor
+            // it with.
             Vector geometryWeights;
             Time t = 0.0;
             std::vector<Matrix> Ag;
+            // The scalar rows' A_g: dG_s/d(geometry) at the basis nodes,
+            // (nScalars, nGeom N(k+1)), from ScalarGPrime. Empty without
+            // scalars, and when no constraint reads the geometry. It acts on
+            // the last nGeom N(k+1) entries of c.
+            Matrix scalarAg;
             Index nPerCell() const
             {
                 return Ag.empty() ? 0 : static_cast<Index>(Ag.front().cols());
@@ -1893,6 +1910,11 @@ class SystemSolver
         // of these vectors -- becomes known. Null with no model attached.
         std::vector<Matrix> A1_cellwise;
         N_Vector *a2 = nullptr;
+        //   A1_scalar       (nScalars, nField): A1's global-scalar rows,
+        //                   d G_s / d psi through the geometry the constraints
+        //                   read. Empty without scalars, so the scalar entries of
+        //                   every vector A1 is applied to stay untouched.
+        Matrix A1_scalar;
 
         // Scratch for the coupled Jacobian solves, which run once per Newton
         // iteration -- nField + 1 times that under the exact solve -- and used
@@ -2308,6 +2330,10 @@ class SystemSolver
             GlobalStateMatrix dR{0}, dRdot{0};
             Matrix dRdpsi, dRddpsidt;
             std::vector<Matrix> A1;
+            // A1's scalar rows, (nScalars, nField): dG_s/d(geometry) at the
+            // basis nodes, chained through the model's dGeometry/dpsi there.
+            // Empty without global scalars.
+            Matrix A1scalar;
         };
 
         // The global scalars' coupling as the case reports it, before alpha is
@@ -2315,10 +2341,17 @@ class SystemSolver
         // dG_s/d(state) and dG_s/d(state_dot). v does not depend on alpha; w
         // and N do, through dGdot, which is why the forward Jacobian and the
         // adjoint (at alpha = 0) apply one evaluation differently.
+        //
+        // dGdGeometry is the scalar rows' coupling through the geometry,
+        // dG_s/d(geometry) at the k+1 basis nodes as ScalarGPrime reports it
+        // in dG's geometry rows: (nScalars, nGeom N(k+1)), column
+        // p nGeom + slot for basis node p. Filled only where the Jacobian
+        // carries the coupling, tiers 1 and 2; empty otherwise.
         struct ScalarCouplingDerivatives
         {
             std::vector<Matrix> v;
             GlobalStateMatrix dG{0}, dGdot{0};
+            Matrix dGdGeometry;
         };
 
         // The physics derivatives at one state and time: everything
@@ -2402,8 +2435,12 @@ class SystemSolver
         // The physics and field-model half of the field coupling, and the half
         // that writes it into A1_cellwise, a2 and the model's B at a given alpha.
         // assembleFieldCoupling is the two in sequence.
+        //
+        // `scalar` is the same state's scalar coupling (evaluateScalarCoupling),
+        // from which A1's scalar rows are chained: unread without scalars.
         FieldCouplingDerivatives evaluateFieldCoupling(DGSoln const &Y, DGSoln const &Ydot,
-                                                       PhysicsNodes const &nodes, Time tEval);
+                                                       PhysicsNodes const &nodes, Time tEval,
+                                                       ScalarCouplingDerivatives const &scalar);
         void applyFieldCoupling(FieldCouplingDerivatives const &d, double alphaValue);
 
         // True once an adjoint operator has written its alpha = 0 field blocks
@@ -2437,6 +2474,25 @@ class SystemSolver
         // Every call into the model goes through this, so the value, its
         // derivative and the adjoint's dR/dp all see the same state.
         GlobalState fieldStatesAt(DGSoln const &Y, DGSoln const &Ydot) const;
+
+        // What a source of geometry is handed as its input -- the field model's
+        // rows above, an equilibrium's Solve and its response: the transport
+        // state on the k+1 basis nodes, every component, and no global
+        // scalars. Geometry is a function of the transport state alone; that
+        // is what lets the equilibrium cache key on the cell prefix of the
+        // solution vector, and the coupled Jacobian route the geometry's
+        // response through dx alone. A model that read a scalar would get an
+        // empty vector rather than a value nothing differentiates.
+        GlobalState geometryInputAt(DGSoln const &Y) const;
+
+        // The state the scalar constraints are handed -- ScalarG, ScalarGPrime
+        // and dScalarG_dt: Y on the k+1 basis nodes, unclamped, with the
+        // geometry there filled when a field or equilibrium model is attached.
+        // `nodes` is the same Y's physicsNodesAt, whose geometry this reuses
+        // when the physics nodes are the basis nodes; under the
+        // superconvergent scheme they are the star nodes, and the basis nodes'
+        // geometry is a second evaluation at the same equilibrium.
+        GlobalState scalarStatesAt(DGSoln const &Y, PhysicsNodes const &nodes, Time tEval);
 
         // Size and fill the derivative blocks at the state Y and time tEval, and
         // report the nodes they were evaluated on.
@@ -2517,9 +2573,10 @@ class SystemSolver
                                    double alphaValue);
 
         // Column m of A1, scattered into a full-length solution vector: each
-        // cell's block at its own offset, zero everywhere else -- including the
-        // field block, so that the transport solve it is fed to cannot mistake
-        // it for a right-hand side for psi.
+        // cell's block at its own offset, the scalar rows' (A1_scalar) in the
+        // scalar entries, zero everywhere else -- including the field block, so
+        // that the transport solve it is fed to cannot mistake it for a
+        // right-hand side for psi.
         void scatterA1Column(Index m, N_Vector out) const;
 
         // Apply A^-T: the transpose of the uncoupled transport operator, by the
@@ -2552,7 +2609,8 @@ class SystemSolver
         // Gauss-Seidel sweep in solveCoupledJacIterative. A1_cellwise already
         // carries d(res)/d(psi) with its own sign baked in (see
         // dPhysics_dField_Mat), so this is a plain subtraction with no sign of
-        // its own; the lambda, scalar and field segments of work are untouched.
+        // its own. The scalar entries get A1_scalar dpsi subtracted the same
+        // way; the lambda and field segments of work are untouched.
         void subtractA1Times(Vector const &dpsi, N_Vector work) const;
 
         // ---- The coupled solves, written once for both tiers.
@@ -2564,8 +2622,12 @@ class SystemSolver
         //
         // with c = dpsi at tier 2 (C = A1, c0 + L dx = B^-1 (r2 - A2 dx)) and
         // c = dg, the geometry increment at the physics nodes, at tier 1
-        // (C = A_g, c0 = 0, L = G' P). `subtractRows` does work -= C c on the
-        // cellwise rows; `affine` is c0 + L dx and `linear` L dx alone, each for
+        // (C = A_g, c0 = 0, L = G' P). With global scalars C has scalar rows
+        // too -- their dG_s/dpsi or dG_s/d(geometry) -- and at tier 1 c then
+        // also carries the geometry at the basis nodes where those differ from
+        // the physics nodes (ReducedBlocks::couplingPoints). `subtractRows`
+        // does work -= C c on the cellwise and scalar rows; `affine` is
+        // c0 + L dx and `linear` L dx alone, each for
         // a full-length dx, and `constant` c0; `writeField` puts c into an increment's own entries
         // (the field block at tier 2, nothing at tier 1). The transposed solve
         // step 5 needs is the same shape with C^T, L^T and A^T.
@@ -2713,18 +2775,14 @@ class SystemSolver
                                   Matrix const &chain, Index nX, Index nZ,
                                   Index intervalIndex) const;
 
-        // Takes the evaluation time rather than reading `jt`: this is now called
-        // from the algebraic-derivative solve as well, which is not a Jacobian
-        // evaluation and so does not set it.
-        void dSources_dScalars_Mat(Matrix &, DGSoln const &, Index, Time );
-
-        // Superconvergent counterpart. The scalars do not enter the
-        // postprocessing, so there is no chain matrix -- only the star nodes and
-        // A9 in place of the mass matrix. Takes the states and positions the
-        // caller already has rather than re-deriving them from a DGSoln, which it
-        // could not do for the star nodes anyway.
-        void dSources_dScalars_StarMat(Matrix &, GlobalState const &,
-                                       std::vector<Position> const &, Index, Time);
+        // v's cell block, nVars (k+1) by nScalars: dSources_dScalars at the
+        // physics nodes the residual evaluated the source at -- `nodes` is
+        // physicsNodesAt's, so geometry filled and the clamp applied -- and
+        // projected as the residual projects it (projectOntoTestSpace). One
+        // function for both schemes: the scalars do not enter the
+        // postprocessing, so the superconvergent case needs no chain matrix,
+        // only the star nodes and A9.
+        void dSources_dScalars_Mat(Matrix &, PhysicsNodes const &nodes, Index, Time);
 
         // d(sigma_hat_i, S_i, G_a)/d(geometry) at every physics node of the
         // grid: one (nGeom, nNodes) matrix per variable in `sigma` and
@@ -2887,12 +2945,18 @@ class SystemSolver
         // G' P dx: the response to an increment, (nGeom x physics nodes)
         // flattened node by node. One applyResponse.
         Vector reducedResponse(N_Vector dx);
+        // The same at any points: the coupling operator's L, at
+        // ReducedBlocks::couplingPoints.
+        Vector reducedResponseAt(N_Vector dx, std::vector<Position> const &points);
 
         // Tier 1's blocks at Y, whose physics nodes and geometry are `nodes`:
         // the equilibrium (equilibriumAt), the geometry response and A_g, and
         // the geometry's error weights. The case's coupling evaluation
         // (geometryResponse), so a physics call at the FieldCoupling site.
-        ReducedBlocks buildReducedBlocks(DGSoln const &Y, PhysicsNodes const &nodes, Time tEval);
+        // `scalar` is the same state's scalar coupling, whose dGdGeometry is
+        // the scalar rows' A_g.
+        ReducedBlocks buildReducedBlocks(DGSoln const &Y, PhysicsNodes const &nodes, Time tEval,
+                                         ScalarCouplingDerivatives const &scalar);
 
         // The equilibrium for the transport state last asked about. `input` is
         // that state's cell DOF -- sigma, q, u and aux, the prefix of the
@@ -2911,9 +2975,10 @@ class SystemSolver
         // a new one -- solved, cached and returned -- if not.
         Equilibrium const &equilibriumAt(DGSoln const &Y, Time t);
 
-        // The refusals setFieldModel and setEquilibriumModel share: scalars,
-        // a case that reads no geometry, an output group colliding with a name
-        // the file already holds, and a second source of geometry.
+        // The refusals setFieldModel and setEquilibriumModel share: a case that
+        // reads no geometry, an output group colliding with a name the file
+        // already holds (a scalar's among them), and a second source of
+        // geometry.
         void checkGeometrySource(std::string const &modelName, bool otherSourceAttached) const;
 
         // Iterative to match the FieldSolve default, so there is one default
