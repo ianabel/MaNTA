@@ -74,6 +74,7 @@ set(MANTA_TEST_SOURCES
   PostprocessingTests.cpp
   PyIntegratorTests.cpp
   ResidualTests.cpp
+  ScalarGeometryTests.cpp
   ScalarJacobianTests.cpp
   SmoothnessSensorTests.cpp
   SpectrumTests.cpp
