@@ -492,7 +492,9 @@ carries no information whatever about the equations.
   order.
 * **`nAux > 0` with a field.** Measured separately: `FieldJacobianTests.cpp`'s
   `GeometricAuxDiffusion` has both, but that is a Jacobian check, not an order
-  study. `nScalars > 0` with a field is refused by `setFieldModel` outright.
+  study. So is `nScalars > 0` with a field: `ScalarGeometryTests.cpp` checks
+  its Jacobian, the geometry each hook sees and a run's scalar against the
+  closed-form geometry, but measures no order.
 * **A geometry that is not a smooth function of `x` within a cell.**
   `ManufacturedFieldVector`'s hat interpolant is only piecewise linear, so `g'`
   jumps at 0, 0.25, 0.5, 0.75, 1 and the manufactured source jumps with it. Every

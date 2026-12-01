@@ -414,7 +414,7 @@ touching it:
 * **The clamp lives in `physicsNodesAt`, with its derivative beside every
   `ComputePhysicsDerivatives` on those nodes.** `zeroClampedDerivatives` runs in
   `evaluatePhysicsDerivatives` and `adjointDerivativesAt`; `dSources_dScalars_Mat`
-  builds its `State` from `evalOnNode` and clamps it itself. A new derivative
+  reads those nodes' states, so it sees the clamp, and nothing to zero. A new derivative
   site on physics nodes needs the same call, or its Jacobian is that of an
   unclamped residual -- `the_clamp_jacobian_matches_a_finite_difference_of_its_residual`
   goes from 1.7e-10 to 3e-2 without it. The objective's two evaluations pass

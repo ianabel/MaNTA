@@ -63,8 +63,9 @@ side at every resolution measured, 12x faster than exact at `nField = 132`. See
     by overriding `updateFieldJacobian`, `applyB`/`applyBTranspose` and
     `solveB`/`solveBTranspose` so MaNTA never forms the model's Jacobian, as the
     theta pinch does with a sparse LU.
-  * **`nScalars > 0` alongside a field model**, refused today for a reason
-    recorded at `setFieldModel`.
+  * **An adjoint with global scalars beside a field.** The forward coupling is
+    complete at every tier; the adjoint is refused, since neither the coupled
+    nor the bordered adjoint solve carries both (`docs/dev/field-coupling.md`).
   * **A Python or JAX tier-2 field model.** `FieldModel` has no pybind11
     class, so a field with unknowns of its own is C++ only. Tiers 0 and 1, a
     field as a black box (`manta.EquilibriumModel`), can be written in Python.
