@@ -81,12 +81,12 @@ fname = "stellarator_opt" + eq_name
 # with append, start from the last equilibrium of eq_name's family; without,
 # from eq_in's last, or from the default surface below when eq_in is None
 append = False
-eq_in = None
+eq_in = "eq9_all_equilibria.h5"
 
 # --- the operating point --------------------------------------------------
 # Axis values of the initial profile whose content the solve holds fixed
-TARGET_DENSITY = 3e20  # m^-3
-TARGET_TEMPERATURE = 15e3  # eV
+TARGET_DENSITY = 10e19  # m^-3
+TARGET_TEMPERATURE = 5e3  # eV
 evolve_density = True  # False: one scalar, the ion heating; density is fixed
 heating_channel = (
     "Ion"  # "Ion" heats with NBI, "Electron" with ECH (needs evolve_density)
@@ -105,7 +105,7 @@ beta_error_tol = 1e-4
 # L = M = N for DESC. 8, not the stored-energy driver's 4 without consistency:
 # a fmintr-bfgs run at 6 (eq8_all_equilibria.h5) ended at a 7% volume-averaged
 # force error the interior could not reduce, 1.7% re-solved at 8.
-desc_resolution = 4
+desc_resolution = 8
 tight_solve = dict(ftol=1e-8, xtol=1e-8, gtol=1e-8, maxiter=100)
 # boundary modes with max(|m|, |n|) above this are fixed
 free_modes = 4
@@ -141,7 +141,7 @@ def make_config():
     if heating_channel == "Electron" and not evolve_density:
         raise ValueError("ECH heats the electrons, which need evolve_density")
     return {
-        "ParticleSourceCenter": 0.2,
+        "ParticleSourceCenter": 0.6,
         # with evolve_density, the initial guess of a scalar unknown
         "ParticleSourceHeight": 1.2,
         "ParticleSourceWidth": 0.6,
@@ -157,8 +157,10 @@ def make_config():
         "EdgeDensity": 1.0,
         "ADCoefficient": 0.0,
         # the axis values of the initial profile, which sets the targets
-        "n0": 3.0,
-        "T0": 3.0,
+        # "n0": 5.0,
+        # "T0": 1.0,
+        "n0": 0.5 * TARGET_DENSITY / N0_NORM,
+        "T0": 0.5 * TARGET_TEMPERATURE / T0_NORM_EV,
         "nTarget": TARGET_DENSITY / N0_NORM,
         "TTarget": TARGET_TEMPERATURE / T0_NORM_EV,
         "FusionFactor": 1.0,
@@ -167,6 +169,7 @@ def make_config():
         "HeatingChannel": heating_channel,
         "reuseF1": False,
         "useShardMap": True,
+        "alpha": 4.0,
         "useITGProxy": use_itg,
         "ITGScale": 1.0,
         "useBatching": True,
@@ -207,8 +210,8 @@ points_np = np.asarray(points)
 
 yancc_rho = jnp.array(points)
 yancc_ntheta = 21
-yancc_nzeta = 33
-yancc_res = {"na": 45, "nx": 7}
+yancc_nzeta = 27
+yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
 
 pressure_rho = jnp.concatenate([jnp.zeros(1), yancc_rho, jnp.ones(1)])
 desc_pressure = SplineProfile(jnp.zeros_like(pressure_rho), pressure_rho)
@@ -285,7 +288,7 @@ itg_builder = make_itg_builder(
 # geometrically from the initial profile's own n0, T0 -- where the constraints
 # hold at the start -- to nTarget, TTarget, each rung restarting from the last.
 # The last rung writes the _acc restart the objective starts from.
-target_ramp_steps = 4
+target_ramp_steps = 2
 
 
 def ramp_rung(k):
@@ -304,7 +307,10 @@ if initial_run:
     for k in range(1, target_ramp_steps + 1):
         rung = ramp_rung(k)
         out = fname + ("_acc" if k == target_ramp_steps else f"_ramp{k}")
-        solver = {**initial_solver_config, "OutputFilename": out}
+        solver = {
+            **initial_solver_config,
+            "OutputFilename": out,
+        }
         if previous_restart is not None:
             solver.update(restart=True, RestartFile=previous_restart)
         print(

@@ -30,19 +30,20 @@ plt.rcParams.update({"font.family": "serif", "font.size": 8})
 
 # The runs to plot; several are overlaid, one colour each.
 FILES = [
+    "./paper/stellarator_opteq9.nc",
     "./paper/stellarator_opteq8.nc",
 ]
 # Legend labels, one per file; None uses the file names.
 LABELS = None
 
 # The equilibrium the runs were made on, and which member of the family.
-EQ_FILE = "./paper/eq8_all_equilibria.h5"
+EQ_FILE = "./paper/eq_itg_flux_no_nc_all_equilibria.h5"
 EQ_INDEX = -1
 
 # The prescribed density of a single-channel run, as in its config:
 # (EdgeDensity, n0, rhoUpper, alpha). Ignored for multi-channel runs. These
 # are paper/desc-optimize-itg-flux.py's.
-DENSITY_PROFILE = (0.4, 4.0, 0.9, 4.0)
+DENSITY_PROFILE = (1.0, 4.0, 0.9, 8.0)
 
 # DENSITY_PROFILE = (0.1, 0.4, 0.9, 4.0)
 # -----------------------------------------------------------------------------

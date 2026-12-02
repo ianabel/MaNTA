@@ -52,7 +52,7 @@ import manta as MaNTA
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
 
-eq_name = "eq9"
+eq_name = "eq10"
 fname = "stellarator_opt" + eq_name
 
 #
@@ -87,10 +87,10 @@ def make_config(Spi=300.0, Sn=1.2):
         "ECHCenter": 0.0,
         "ECHPower": 0.0,
         "ECHWidth": 0.1,
-        "EdgeTemperature": 1.0,
+        "EdgeTemperature": 1.5,
         "EdgeDensity": 1.0,
         "ADCoefficient": 0.0,
-        "n0": 1.5,
+        "n0": 10.0,
         "T0": 1.5,
         "FusionFactor": 1.0,
         "evolveDensity": True,
@@ -111,8 +111,8 @@ def make_config(Spi=300.0, Sn=1.2):
         "useITGProxy": False,  # NN ITG heat flux (itg_wrapper.py); needs torch + ITG_MODEL_DIR
         "ITGScale": 1.0,  # 1 is the network's prediction, as transported
         "useBatching": True,
-        "batch_size": 16,
-        "nchunks": 3,
+        "batch_size": 24,
+        "nchunks": 2,
     }
 
 
@@ -121,7 +121,7 @@ def make_config(Spi=300.0, Sn=1.2):
 # False reads them as numbers in the new units. keep_physics = False
 
 keep_physics = False
-append = True
+append = False
 # the cold MaNTA solve before optimising. Appending usually skips it; then the
 # consistency options need the loaded equilibrium to come from a consistency
 # run, whose profiles they continue (see below)
@@ -164,7 +164,9 @@ beta_error_tol = 1e-2
 # <J.B> at zero current was numerical noise the size of the bootstrap current.
 # 8 fixes both; None keeps the M = N = 4 below.
 # desc_resolution = 6
-desc_resolution = 8 if consistency else None
+# desc_resolution = 8 if consistency else None
+desc_resolution = 4
+#
 # every equilibrium solve, including each trial point's inside the proximal
 # projection, converged to this: at DESC's default tolerance the interior
 # depended on the path taken to a point, and G with it
@@ -172,7 +174,7 @@ tight_solve = dict(ftol=1e-8, xtol=1e-8, gtol=1e-8, maxiter=100)
 
 rho_upper = 0.9
 rtol = 1e-2
-atol = 1e-5
+atol = 1e-4
 # nodes = [0.0, 0.4, 0.6, 0.75, 0.95, 1.0]
 npoints = 9
 degree = 4
@@ -207,7 +209,7 @@ solver_config = {
     "RelativeTolerance": rtol,
     "AbsoluteTolerance": atol,
     "delta_t": 1.0,
-    "initialTimestep": 0.1,
+    "initialTimestep": 0.01,
     "MinStepSize": 1e-9,
     "SteadyStateTolerance": 1e-5,
     # "SteadyStateTest": "Residual",  # its tolerance is in ||F||; unverified under NewtonStep
@@ -228,7 +230,7 @@ solver_config = {
 }
 
 
-st_config = make_config(300, 1.2)
+st_config = make_config(400, 1.2)
 config = {
     "Stellarator": st_config,
     "Solver": solver_config,
@@ -240,8 +242,8 @@ points = MaNTA.getNodes(
 
 
 yancc_rho = jnp.array(points)
-yancc_ntheta = 23
-yancc_nzeta = 33
+yancc_ntheta = 17
+yancc_nzeta = 17
 
 yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
 
@@ -298,7 +300,7 @@ if not append:
     # eq = eq.solve(x_scale="ess")[0]
     # eqs = EquilibriaFamily(eq)
     #
-    # eqs = desc.io.load("eq8" + "_all_equilibria.h5")
+    # eqs = desc.io.load("eq9" + "_all_equilibria.h5")
     # eq = eqs[-1].copy()
     # eqs = EquilibriaFamily(eqs[0])
     # eqs.append(eq)
@@ -359,7 +361,7 @@ yancc_wrapper = yancc_data.from_eq(
 
 # Normalise lengths and fields to the initial equilibrium's a and <|B|>_rms,
 # fixed from here on: every run below, and the objective, use these numbers
-normalization = {"n0": 1e19, **field_norm_from_eq(eq_init)}
+normalization = {"n0": 1e19, **field_norm_from_eq(eqs[0])}
 print(f"Normalization from the initial equilibrium: {normalization}")
 
 
@@ -731,11 +733,13 @@ def objective_from_user_fun_bootstrap(grid, data, params=None):
 # M = N = 4 equilibrium against 27 x 33: a different, cheaper objective. With
 # point counts, LinearGrid places its nodes exactly where Field.from_desc does
 # (theta on [0, 2 pi), zeta on [0, 2 pi / NFP), no endpoint).
-yancc_desc_grid = desc.grid.LinearGrid(
-    rho=yancc_rho, theta=yancc_ntheta, zeta=yancc_nzeta, NFP=eq.NFP
-)
+# yancc_desc_grid = desc.grid.LinearGrid(
+#     rho=yancc_rho, theta=yancc_ntheta, zeta=yancc_nzeta, NFP=eq.NFP
+# )
 # yancc_desc_grid = yancc_wrapper.grid
-
+yancc_desc_grid = desc.grid.LinearGrid(
+    rho=yancc_rho, theta=eq.M_grid, zeta=eq.N_grid, NFP=eq.NFP
+)
 # domainBoundary_rho = rho_from_normalized_volume(0.9)
 domainBoundary_rho = 1.0
 
@@ -778,7 +782,7 @@ obj_mirror_ratio = ObjectiveFromUser(
     thing=eq,
     grid=yancc_desc_grid,
     bounds=(0.0, 0.2),
-    weight=50.0,
+    weight=10.0,
     name="my mirror ratio",
 )
 
@@ -796,7 +800,7 @@ stored_energy_weight = 20.0
 # jnp.append(stored_energy_weight)
 objective_from_user_weight = stored_energy_weight
 fig, ax = plt.subplots()
-max_it = 20
+max_it = 10
 
 eqfam = EquilibriaFamily(eq)
 # ks = [1, 2, eq.M + 1]
@@ -895,7 +899,7 @@ constraints = [
 eq, info_out = eq.optimize(
     objective=objective,
     constraints=constraints,
-    optimizer="proximal-fmintr-bfgs",
+    optimizer="proximal-lsq-exact",
     x_scale="ess",
     maxiter=max_it,
     ftol=1e-4,  # stopping tolerance on the function value
@@ -903,6 +907,7 @@ eq, info_out = eq.optimize(
     gtol=1e-6,  # stopping tolerance on the gradient
     options={
         # "max_trust_radius": 1.0,
+        "min_trust_radius": 1e-6,
         "initial_trust_radius": 0.1,
         # "perturb_options": {"order": 2, "verbose": 3},  # use 2nd-order perturbations
         #     # "solve_options": {

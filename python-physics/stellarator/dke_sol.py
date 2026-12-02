@@ -287,7 +287,7 @@ def dke_field_jac(
 Linear diffusion with the same signature as above for testing purposes
 """
 
-_TEST_D = 0.2
+_TEST_D = 0.25
 
 
 def test_flux(

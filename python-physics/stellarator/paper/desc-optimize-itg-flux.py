@@ -93,9 +93,9 @@ ITG_N_ALPHA = 4
 # the optimiser deepened the dip. MaNTA's pressure carries its derivative
 # (PressureObjectives in objective.py), so DESC's model sees how a boundary step
 # moves it. See desc-optimize-stored-energy.py for the bootstrap current too.
-pressure_consistency = False
+pressure_consistency = True
 # relative to stored_energy_weight, on the mismatch normalised as below
-pressure_weight = 1.0
+pressure_weight = 0.1
 # How the pressure mismatch is measured, as in desc-optimize-stored-energy.py.
 # "relative": (p_MaNTA - p_DESC) / peak p, so a 10% error costs the same at any
 # beta. "beta": the mismatch in units of beta, 2 mu_0 dp / B0^2 (B0 the fixed
@@ -109,7 +109,7 @@ beta_error_tol = 1e-2
 # L = M = N for DESC. At 4 the interior was poorly determined: a boundary change
 # of 7e-6 moved it by 1.4% and G by 4%, which stalled the trust region. None
 # keeps the resolution of the loaded equilibrium.
-desc_resolution = 4
+desc_resolution = 6
 # desc_resolution = 8 if pressure_consistency else None
 # every equilibrium solve, including each trial point's inside the proximal
 # projection, converged to this: at DESC's default tolerance the interior
@@ -134,7 +134,7 @@ st_config = {
     "ParticleSourceHeight": 0.02,
     "ParticleSourceWidth": 0.6,
     "NBICenter": 0.0,
-    "NBIPower": 120.0,
+    "NBIPower": 400.0,
     "NBIWidth": 0.1,
     "ECHCenter": 0.0,
     "ECHPower": 0.0,
@@ -151,7 +151,7 @@ st_config = {
     "useShardMap": True,
     "ITGScale": 1.0,
     "useBatching": True,
-    "batch_size": 24,
+    "batch_size": 16,
     "nchunks": 2,
 }
 
@@ -163,7 +163,7 @@ keep_physics = True
 rho_upper = 0.9
 rtol = 1e-2
 atol = 1e-5
-npoints = 6
+npoints = 5
 degree = 4
 base = 1.9
 tau = 0.2
@@ -178,7 +178,7 @@ tau = 0.2
 # GPU memory per field line (39 radii, nz_internal 201, extrapolated from
 # small sizes), which beside ~30 GB of neoclassical fits ~5 lines on 80 GB.
 # 4 per full circle is 2 per half: +-alpha pairs, coarser than the 5% of 8.
-itg_alpha = itg_field_lines(4)
+itg_alpha = itg_field_lines(ITG_N_ALPHA)
 
 nodes = rho_upper - 1.0 / np.logspace(1, npoints - 1, base=base, num=npoints - 4)
 nodes = np.concatenate(([0, 0.05, 0.15, 0.3], nodes, [rho_upper]))
@@ -554,14 +554,14 @@ def fun_mirror_ratio(grid, data):
 # instead -- one backward pass, not a forward one per tangent. Forward mode over
 # the optimiser's 126 tangents peaked at 18.6 GB; reverse, 7.0 GB, agreeing
 # with forward-mode JVPs to 4e-8
-jac_chunk_size = 8
+jac_chunk_size = 16
 
 obj_mirror_ratio = ObjectiveFromUser(
     fun=fun_mirror_ratio,
     thing=eq,
     grid=yancc_desc_grid,
     bounds=(0.0, 0.2),
-    weight=50.0,
+    weight=10.0,
     name="my mirror ratio",
     jac_chunk_size=jac_chunk_size,
 )
@@ -571,7 +571,7 @@ obj_mirror_ratio = ObjectiveFromUser(
 manta_objective_rows = 1 + len(points_np) + len(RHO_EDGE) if pressure_consistency else 1
 
 # as in desc-optimize-stored-energy.py
-stored_energy_weight = 10.0
+stored_energy_weight = 30.0
 max_it = 20
 
 eqfam = EquilibriaFamily(eq)
@@ -584,8 +584,8 @@ objectives = [
     Volume(eq=eq, target=V0, weight=100.0, jac_chunk_size=jac_chunk_size),
     RotationalTransform(
         eq=eq,
-        bounds=(0.2, np.inf),
-        weight=100.0,
+        bounds=(0.3, np.inf),
+        weight=20.0,
         grid=yancc_desc_grid,
         jac_chunk_size=jac_chunk_size,
     ),
@@ -662,6 +662,7 @@ eq, info_out = eq.optimize(
     ftol=1e-4,
     xtol=1e-6,
     gtol=1e-6,
+    options={"min_trust_radius": 1e-6},
     # options={"perturb_options": {"verbose": 2}, "solve_options": {"verbose": 2}},
     # Trucwe **({"options": {"solve_options": tight_solve}} if pressure_consistency else {}),
     verbose=3,
