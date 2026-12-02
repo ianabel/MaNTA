@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import netCDF4
 from yancc import Field, UniformPitchAngleGrid, solve_mdke
-from yancc.species import Electron, _nustar, _Estar, LocalMaxwellian
+from yancc.species import Electron, Species, _nustar, _Estar, LocalMaxwellian
 import desc.io
 from desc.grid import LinearGrid
 import manta
@@ -49,14 +49,17 @@ eqs_low = desc.io.load("eq8_all_equilibria.h5")
 manta_runs = {}
 plot_single_row = True
 
+# MaNTA's ion species, DeuteriumTritium in ion_species.py: mass 2.5, charge 1
+Ion = Species(2.5, 1)
+
 
 def manta_local_state(nc_file, eq, rho, normalization):
-    """Electron density [m^-3], temperature [eV] and E_rho [V] at rho, last
-    time slice.
+    """Density [m^-3], electron and ion temperatures [eV] and E_rho [V] at
+    rho, last time slice.
 
-    The transported variables are V' n and (3/2) V' n T_e, with
+    The transported variables are V' n and (3/2) V' n T_s, with
     V' = V_r(rho) / V(rho_last) and rho_last the last MaNTA node, as the
-    drivers build it (objective_from_user_fun), so T_e needs no V' and n
+    drivers build it (objective_from_user_fun), so T_s needs no V' and n
     takes it from `eq`. Er is in T0/e per unit rho: under ErModel = Diffusive
     the variable V' Er (an "Er" group), otherwise the auxiliary Er itself (a
     top-level variable). It reaches yancc as Er * T0, as in dke_sol.py.
@@ -65,6 +68,7 @@ def manta_local_state(nc_file, eq, rho, normalization):
         x = d["x"][:]
         Vn = np.interp(rho, x, d["Density/u"][-1, :])
         Vue = np.interp(rho, x, d["ElectronEnergy/u"][-1, :])
+        Vui = np.interp(rho, x, d["IonEnergy/u"][-1, :])
         if "Er" in d.groups:
             Er, Er_has_Vp = np.interp(rho, x, d["Er/u"][-1, :]), True
         else:
@@ -80,8 +84,9 @@ def manta_local_state(nc_file, eq, rho, normalization):
     Vp = at(rho, "V_r(r)") / at(nodes[-1], "V(r)")
     n = Vn / Vp * normalization["n0"]
     Te = 2.0 / 3.0 * Vue / Vn * normalization["T0"]
+    Ti = 2.0 / 3.0 * Vui / Vn * normalization["T0"]
     Erho = (Er / Vp if Er_has_Vp else Er) * normalization["T0"]
-    return n, Te, Erho
+    return n, Te, Ti, Erho
 
 
 # example_equilibria = ["precise_QH", "W7-X"]
@@ -170,17 +175,17 @@ for rho, i in zip(rhos, range(0, len(rhos))):
         nuhats = nustars_dev * jnp.abs(field.iota) / field.R_major
         local = None
         if n in manta_runs:
-            # the electrons MaNTA reached at this rho: their Er drives the
-            # mdke, and their nu* places the line. Neither reads the
-            # gradients
+            # the plasma MaNTA reached at this rho: its Er drives the mdke
+            # (normalised with the electrons), and the electron and ion nu*
+            # place the dashed and dotted lines. Neither reads the gradients
             nc_file, run_eq, normalization = manta_runs[n]
-            ne, Te, Erho = manta_local_state(nc_file, run_eq, rho, normalization)
-            print(
-                f"{n}: n_e = {ne:.3e} m^-3, T_e = {Te:.1f} eV, "
-                f"E_rho = {Erho:.3e} V at rho={rho}"
-            )
+            ne, Te, Ti, Erho = manta_local_state(nc_file, run_eq, rho, normalization)
             local = LocalMaxwellian(
                 Electron, temperature=Te, density=ne, dTdrho=0.0, dndrho=0.0
+            )
+            # quasineutral with Z = 1
+            local_i = LocalMaxwellian(
+                Ion, temperature=Ti, density=ne, dTdrho=0.0, dndrho=0.0
             )
             d11, d31 = fun(nuhats, field, [local], Erho)
         else:
@@ -191,12 +196,21 @@ for rho, i in zip(rhos, range(0, len(rhos))):
             axs[0].loglog(nustars, d11, label=n, color=c)
             axs[1].loglog(nustars, jnp.abs(d31), label=n, color=c)
         if local is not None:
-            nustar = _nustar(local, field, 1.0)
-            if plot_single_row:
-                axs[i].axvline(nustar, color=c, linestyle="--")
-            else:
-                axs[0].axvline(nustar, color=c, linestyle="--")
-                axs[1].axvline(nustar, color=c, linestyle="--")
+            # each species' pitch-angle scattering off both species, at its
+            # thermal speed
+            nustar_e = float(_nustar(local, field, 1.0, local_i))
+            nustar_i = float(_nustar(local_i, field, 1.0, local))
+            print(
+                f"{n}: n = {ne:.3e} m^-3, T_e = {Te:.1f} eV, T_i = {Ti:.1f} eV, "
+                f"E_rho = {Erho:.3e} V, nu*_e = {nustar_e:.3g}, "
+                f"nu*_i = {nustar_i:.3g} at rho={rho}"
+            )
+            for nustar, ls in ((nustar_e, "--"), (nustar_i, ":")):
+                if plot_single_row:
+                    axs[i].axvline(nustar, color=c, linestyle=ls)
+                else:
+                    axs[0].axvline(nustar, color=c, linestyle=ls)
+                    axs[1].axvline(nustar, color=c, linestyle=ls)
 
     if plot_single_row:
         axs[i].set_xlabel(r"$\nu^*$")
