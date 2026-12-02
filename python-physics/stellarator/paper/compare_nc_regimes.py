@@ -133,7 +133,12 @@ def compute_Dij(nu, field, species, Er=-1e3):
     return Dij[0, 0], Dij[2, 0]
 
 
-nuhats = jax.device_put(jnp.logspace(-5, 0, 20), data_sharding)
+# The scan is in the monoenergetic nu* = nu R0 / (iota v); solve_mdke takes
+# nuhat = nu / v [1/m], so each field converts with its own R0 / iota and every
+# equilibrium and surface covers the same nu*. (This used to pass logspace(-5, 0)
+# as nuhat and label it nu*, which put each curve off by R0 / iota, ~25 here.)
+nustars = jnp.logspace(-4, 1, 20)
+nustars_dev = jax.device_put(nustars, data_sharding)
 
 fun = eqx.filter_jit(
     eqx.filter_vmap(compute_Dij, in_axes=(0, None, None, None), out_axes=(0, 0))
@@ -162,6 +167,7 @@ for rho, i in zip(rhos, range(0, len(rhos))):
     for e, n, c in zip(eqs, names, colors):
         print(f"Solving mdke for {n}")
         field = Field.from_desc(e, rho, 43, 71)
+        nuhats = nustars_dev * jnp.abs(field.iota) / field.R_major
         local = None
         if n in manta_runs:
             # the electrons MaNTA reached at this rho: their Er drives the
@@ -180,10 +186,10 @@ for rho, i in zip(rhos, range(0, len(rhos))):
         else:
             d11, d31 = fun(nuhats, field, species, -1e3)
         if plot_single_row:
-            axs[i].loglog(nuhats, d11, label=n, color=c)
+            axs[i].loglog(nustars, d11, label=n, color=c)
         else:
-            axs[0].loglog(nuhats, d11, label=n, color=c)
-            axs[1].loglog(nuhats, jnp.abs(d31), label=n, color=c)
+            axs[0].loglog(nustars, d11, label=n, color=c)
+            axs[1].loglog(nustars, jnp.abs(d31), label=n, color=c)
         if local is not None:
             nustar = _nustar(local, field, 1.0)
             if plot_single_row:
