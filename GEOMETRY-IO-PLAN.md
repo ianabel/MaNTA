@@ -1,0 +1,1235 @@
+# Geometry in the initial, boundary and output hooks — design
+
+A plan, not a description of the code: nothing here is built. Written
+2026-12-01 against `main` at b3f4ba8 (PR #102, scalars beside geometry, just
+merged), from reading the code only. No build, test or run was made for it, so
+**nothing below is measured**. Every "costs N calls" is arithmetic from the
+code. Every claim that something changes or does not change a run is a
+prediction that its step's tests must confirm before it is trusted.
+
+Ian's request, 2026-12-01:
+
+> MaNTA should pass geometry into those hooks [the initial-value and
+> boundary-value hooks]. Output -- we should design a better system. Ideally
+> the Geometry object has an API for asking for output from a solved state (we
+> can also add an API to warn MEQ what the output points are going to be in
+> advance, as a performance win over post-hoc); MaNTA has hooks for physics
+> modules to add other outputs etc (maybe we want to write out some derived
+> quantity rather than post-process), and they should have access to geometry.
+
+The driving case is GridFire's mirror case
+(`~/projects/manta/mirror-physics`, branch `feat/meq-coupling`, pure
+`manta.jax`) coupled to MEQ through a Python `manta.EquilibriumModel`
+(`~/projects/meq/source/python/meq/manta.py`). The design is general: every
+piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
+
+## Status
+
+| step | what | state |
+|---|---|---|
+| 0 | steady-state output time; output failures masking solver failures | design |
+| 1 | the geometry plan: every point set announced to the source in advance | design |
+| 2 | geometry output: one batched call per write, off the run's cache, slots selectable | design |
+| 3 | a geometry source's own output group | design |
+| 4 | declared case outputs, handed geometry | design |
+| 5 | initial state with geometry (two-stage) | design |
+| 6 | boundary values with geometry: Dirichlet, every tier forward | design |
+| 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | design |
+| 8 | the transposed boundary coupling, for adjoints | design |
+
+Steps 0-2 fix the immediate failure: a coupled run with output on fails at its
+first write. Steps 5 and 6 are what the mirror case needs for its physics.
+
+---
+
+## 1. The problem
+
+### 1.1 Output fails, and is expensive when it does not
+
+`initialiseFieldOutput` and `writeFieldTimeslice` (`NetCDFIO.cpp:244-300`)
+write each geometry slot as a variable on the output grid, `OutputPoints`
+(default 301) uniform points. They go through `geometryAt`
+(`SystemSolver.cpp:357-366`), which asks for **one point and every slot**, and
+keeps one slot:
+
+```cpp
+for (Index g = 0; g < nGeom; ++g)
+    file.AppendToGroup(name, tIndex, geometry[g].name, [this, g, tEval](Position x) {
+        Vector slots = Vector::Zero(nGeom);
+        geometryAt(slots, y, x, tEval);   // Geometry(g, eq, {x}): all nGeom slots at one point
+        return slots(g);
+    });
+```
+
+That is `nGeom x nOut` single-point `Geometry` calls per write, each computing
+`nGeom` slots. MEQ serves 343 slots a point, so a write is 343 x 301 = 103,243
+Python calls. The writes are the t0 slice, every output slice, and the restart
+file (`NetCDFIO.cpp:476`). In practice the first of those calls is refused:
+MEQ serves geometry only at the points it froze at its first `Solve` (faces,
+basis nodes, star nodes), and the output grid is none of them. **So a coupled
+run with `WriteOutput = true` fails at its t0 slice.** There is no switch to
+turn the geometry output off short of `WriteOutput = false`, which turns off
+everything.
+
+Three more defects sit on the same path (section 9 has the file:line for each):
+
+* **On a steady solve, the slice is written at the label `STEADY_STATE_TIME =
+  1.0`, not at `t0`**. The geometry and the diagnostics are evaluated at
+  `t = 1`, which is not when the solve evaluated anything. The restart file
+  writes at `tret = t0`, so the `.nc` and the `.restart.nc` disagree for any
+  geometry with explicit time dependence. And because the equilibrium cache
+  keys on `t`, an equilibrium run makes one extra `Solve` at `t = 1`.
+* **Writing output can move an equilibrium run.** `equilibriumAt` holds one
+  equilibrium. Output asks for one at the output state, IDA's interpolant at
+  `tout`, which no residual was evaluated at. That replaces the cached
+  equilibrium, and so replaces the warm start of the next residual's `Solve`.
+  A model whose answer depends on its warm start within its tolerance (any
+  iterative code; MEQ) therefore gives different trajectories with
+  `WriteOutput` on and off. This has not been measured. Step 2's first test
+  shows it red, or the claim goes.
+* **On the failure paths, the output can mask the failure.** The time loop
+  writes a slice before throwing "IDASolve could not complete", and the steady
+  solve's `catch (...)` writes one before rethrowing. In both, a `Solve` that
+  fails at the failing state throws first, and that exception replaces the
+  solver's.
+
+### 1.2 The initial and boundary hooks see no geometry
+
+`InitialValue(i, x)`, `InitialDerivative(i, x)` and `InitialAuxValue(i, x)` are
+pointwise, take no geometry, and are evaluated at **30 Gauss points a cell**
+(the L2 projection, `SystemSolver.cpp:787`, `NodalBasis::abscissae()` being 15
+long). `LowerBoundary(i, t)` and `UpperBoundary(i, t)` take no geometry either.
+
+The mirror case evolves contents per unit x, `u = v <n>` with
+`v = V'(x)/V_u`. Its initial values and its boundary data are therefore
+functions of `V'`. Without geometry they fall back to the vacuum field. So:
+
+* the initial contents are built on the vacuum `V'`, which the first
+  equilibrium contradicts;
+* **a Dirichlet condition on a content pins the wall content**, so the wall
+  density `u/v` drifts as the equilibrium's `V'` moves. That is the wrong
+  boundary condition, not a less accurate one.
+
+The comment beside the geometry derivative hooks, "a geometry-dependent
+boundary condition is out of scope" (`TransportSystem.hpp:709`), states the
+present limit.
+
+### 1.3 There is a chicken-and-egg at t0
+
+For an `EquilibriumModel` the geometry is a function of the transport state:
+`G = Solve(u, q, sigma, aux)`. Once the initial-value hooks read geometry, the
+initial state is a function of the geometry. Neither exists first.
+
+For a `FieldModel`, `psi` has its own initial value (`InitialFieldValue`), so
+`Geometry(psi0, x, t0)` is known before the transport state is. That holds
+exactly only if `psi` is differential. **For an algebraic `psi`, `IDACalcIC`
+recomputes `psi` from the transport state while holding `u` fixed**, so the
+same mismatch appears there, at the size of `psi0`'s error.
+
+### 1.4 Python cases cannot write output at all
+
+`initialiseDiagnostics`, `writeDiagnostics` and `finaliseDiagnostics` are not in
+`PyTransportSystem.hpp` or `Python.cpp`. A Python or `manta.jax` case has no
+way to add a derived quantity to the file, with or without geometry.
+
+---
+
+## 2. Rules carried from the tree
+
+These rules shape every decision below. Each has cost real time here.
+
+* **The evaluation plan is complete** (CLAUDE.md, `docs/dev/physics-cases.md`):
+  a physics call at a point the plan does not list is a bug. A plan is a
+  function of the configuration, never of the run.
+* **A reused solver equals a fresh one, bit for bit.** State a run changes is
+  reset in `initialize()`'s unconditional part (the `RF_cellwise` trap).
+* **Inert when unused, checked by `cmp`.** Build `main`, run both binaries over
+  every `Tests/RegressionTests/*.conf`, and compare the `.nc` and `.restart.nc`
+  byte for byte.
+* **The adjoint is the forward Jacobian's transpose, block for block.** Add a
+  coupling to both, or refuse the adjoint.
+* **Pin a value against a closed form, not only a rate.** A sign error in a
+  boundary datum converges at the right rate to the wrong function. A
+  manufactured solution consistent with an unchecked boundary condition reaches
+  design order with the defect in place. Each end is pinned separately.
+* **Declared as data, not inferred from an override** (`geometryDerivatives`,
+  `EquilibriumResponse`). The plan and the refusals need to know which hooks
+  read geometry before anything runs.
+
+---
+
+## 3. Decisions
+
+### D1. Announce every geometry point set in advance: a geometry plan
+
+**Recommendation.** Add `GeometryPlan`, the geometry source's counterpart of
+`EvaluationPlan`. It lists every point set at which `Geometry`, `OutputGeometry`
+and `applyResponse` will be asked, each set tagged with its use and its cadence:
+
+* **`EverySolve`**: physics nodes, basis nodes, faces, boundary faces, and the
+  tier-1 coupling points.
+* **`AtOutput`**: the output grid.
+
+`initialize()` delivers the plan, in its unconditional part, before the first
+`Solve`, through `prepareGeometry(plan)` on whichever source is attached. It is
+told only when the plan differs from the last one that model was handed, the
+`deliverEvaluationPlan` pattern. `SystemSolver::geometryPlan()` builds it from
+`evaluationPlan()` plus the boundary faces and the output points, so it is a
+function of the configuration alone. **MaNTA then never asks for geometry at an
+unannounced point**, and a test enforces that (step 1). A model may refuse
+any other point.
+
+This is Ian's "warn MEQ what the output points are going to be in advance",
+generalised. It also replaces two pieces of MEQ guesswork:
+
+* MEQ infers the transport degree from the first `Solve`'s point count;
+* MEQ re-derives the star nodes with a copy of `Postprocessor::starPointsOn`'s
+  arithmetic (`manta.py:75-84`), which must match bit for bit or every star
+  node is refused.
+
+The cadence tag is what makes announcing the output points a win rather than a
+cost. If MEQ froze the output points as lines extracted on every `Solve`, it
+would add 301 extractions to every residual's equilibrium. Tagged `AtOutput`,
+MEQ can set those lines up once and extract them only in `OutputGeometry`.
+
+**Rejected:**
+
+* *`announceOutputPoints(points)` alone.* It solves the output case and leaves
+  the residual points to inference, which is the fragile half.
+* *Putting geometry points in the case's `EvaluationPlan`.* The case and the
+  geometry source are different parties. The model is never handed the case's
+  plan, and should not have to filter it.
+* *Interpolating geometry from served points to the output grid.* Geometry is
+  not a polynomial on the mesh. A spline through 1e5 slot values per write is a
+  quantity nobody asked for, written as if it were the model's.
+
+### D2. Geometry output: one call per write, its own equilibrium, selectable slots
+
+**Recommendation:**
+
+* **One call per write.** `writeFieldTimeslice` and `initialiseFieldOutput` make
+  one `OutputGeometry(g, eq, outputPoints, slots)` call (a `FieldModel`:
+  `OutputGeometry(g, psi, outputPoints, slots, t)`) and write the rows they get
+  back. The defaults call `Geometry` and select rows: a `FieldModel` point by
+  point, exactly as now, so its output stays bit for bit; an `EquilibriumModel`
+  once over all the points.
+  * `OutputGeometry` is distinct from `Geometry` because it may be expensive
+    and may extract at points the residual never uses. A model that can serve
+    new points after the fact (MEQ, from its session snapshot) overrides it.
+* **The output's equilibrium is never the run's.** The output uses
+  `outputEquilibriumAt(Y, t)`:
+  * if the run's cache holds `(Y, t)` (as it does whenever the last residual
+    was evaluated at the written state), reuse it;
+  * otherwise `Solve` once, warm-started from the run's cached equilibrium, and
+    keep the result in a separate one-slot `outputCache`.
+
+  Nothing on the output path writes `equilibriumCache`, so the run's
+  trajectory cannot depend on `WriteOutput` through MaNTA's state. The restart
+  file is written at the same `(Y, t)` as the last slice, so it reuses
+  `outputCache`. Both caches are reset in `initialize()`'s unconditional part.
+* **Choosing the slots.** `FieldSlot` gains `bool output = true`: the model's
+  default choice, as data in its spec. MEQ marks its 325 per-node slots
+  (`R_j_<i>`, `B_j_<i>`, `phi_j_<i>`, `n_j_<s>_<i>` at 65 nodes)
+  `output = false`. The new configuration key
+  `GeometryOutputSlots` overrides it:
+  * absent: the spec's choice;
+  * an array of slot names: exactly those;
+  * an empty array: none, which is the switch that was missing.
+
+  An unknown name is refused with the nearest one suggested, as any key is.
+  Presence, not value, is the signal, as for `t_final`.
+* **Physical time, not the label.** A steady solve writes its geometry, and
+  hands its diagnostics, `t0`. `STEADY_STATE_TIME` stays the slice's label in
+  `t`, which is what it is for. This is step 0.
+* **A failure to produce output never fails the run.** If `OutputGeometry` or a
+  model's output hook throws:
+  * the slice's geometry is written as the netCDF fill value;
+  * a warning names the model, the time and the message;
+  * the run goes on.
+
+  On the two failure paths, the output is attempted inside a guard and the
+  solver's own exception is the one that propagates. This is the same bargain
+  `finishRun` already makes for the adjoint: the solution is not optional.
+
+**Rejected:**
+
+* *Use the last residual's equilibrium for the output state.* It is free, and
+  it is the wrong geometry for the written state, off by IDA's interpolation
+  between steps. A written slice whose `u` and geometry belong to different
+  states is worse than no geometry.
+* *Write geometry at the solver's nodes instead of the output grid.* It costs
+  MEQ nothing, since those points are served anyway, and it puts geometry on a
+  different axis from every transport profile. Section 8 lists it as an
+  option (Q1), not the default.
+* *Let the model choose its slots only in code, with no key.* A user turning off
+  a 343-slot dump should not need to edit the model.
+
+### D3. A geometry source's own output
+
+**Recommendation.** Both model types gain `initialiseOutput(out, eq_or_psi, t)`,
+`writeOutput(out, eq_or_psi, t, tIndex)` and `finaliseOutput(out)`. The model
+writes into **its own group**: the one named by `spec.name`, which already
+holds `label`, `psi` and the slots. It writes through a `ModelOutput` writer
+restricted to that group:
+
+* time series and profiles on the run's `t` and output grid;
+* arrays on dimensions of the model's own (`R`, `Z`, a flux label), with or
+  without `t`;
+* attributes.
+
+MEQ's `psi(R, Z)` at each slice is `add_dimension("R", R)`,
+`add_dimension("Z", Z)`, `add_variable("psi_RZ", ["t", "R", "Z"])` and
+`put("psi_RZ", values, tIndex)`.
+
+The writer is bound to Python as `manta.OutputGroup`, so a Python model writes
+through MaNTA's open file rather than opening one of its own. A name that
+collides with a slot, a DOF, `label` or another of the model's own variables is
+refused at setup, naming both. The four naming refusals in `setFieldModel` and
+`FieldModelSpec::validate` set the precedent: left to netCDF, the error names
+`ncGroup.cpp` and neither the model nor MaNTA. The hooks run after MaNTA's own
+writes to the group, on the same equilibrium (`outputCache`), at every slice,
+and are bracketed by `finaliseOutput` before `closeOutputFiles()`.
+
+**Rejected:**
+
+* *The model writes its own file.* This needs no API, and MEQ can do it today.
+  But it gives two files whose time axes must be kept in step by hand, a
+  steady solve's `t = 1` label to reproduce, and a restart that knows nothing
+  of the second file. It stays the fallback for a model that wants a format
+  netCDF cannot hold.
+* *Hand the model a raw `NcGroup` / `netCDF4.Group`.* No `netCDF4.Group` can be
+  made from a C++ `NcFile` handle, and a raw C++ group lets a model write
+  outside its group.
+
+### D4. Case outputs, handed geometry
+
+**Recommendation.** A case **declares** derived outputs as spec data and
+**returns** their values. MaNTA does the writing. Two kinds:
+
+* **`Profile`**: a value at each output point.
+  `ComputeOutputs(out, states, points, t)`, where `states` is the state at the
+  output points, with geometry rows. That is the state the physics would see
+  there:
+  * `u*` under `Superconvergent`, since the flux reads `u*`;
+  * the `NonNegative` clamp applied, as in `physicsNodesAt`;
+  * `VariableDot` when the case reads `du/dt`, and zero on a steady solve.
+
+  Q6 asks whether that is the right `u`.
+* **`Total`**: one number per slice, a time series.
+  `ComputeOutputTotals(out, states, points, weights, phiBoundary, t)` on the
+  `k + 1` basis nodes with their geometry. This is `ScalarG`'s signature, so
+  an integral uses the run's own quadrature weights, which is a correctness
+  matter here: `ScalarTestLD3`'s private rule was 8% off its own Jacobian.
+
+The outputs go into one group, `Outputs` (renamable in the spec). Profiles are
+on `(t, x)` and totals on `(t)`. They are written at every slice: the t0 slice,
+each output time, the steady slice at physical time `t0`, and the failure
+paths, under D2's failure rule. They are not written into the restart file:
+they are functions of the state, which the restart file carries. A restarted
+run's first slice is computed from the file's state.
+
+The plan entry is two sites in the case's `EvaluationPlan`:
+
+* `Output` (entry `ComputeOutputs`, cadence `PerOutput`, the output points);
+* `OutputTotals` (entry `ComputeOutputTotals`, cadence `PerOutput`, the basis
+  nodes).
+
+Both are listed only when the spec declares outputs, so every existing case's
+plan is unchanged. Two consequences are deliberate:
+
+* **`Output` sites count for `==` but not for `evaluatesAtTheSamePointsAs`.**
+  The case is told when the output points change. A `Fixed` case is not
+  refused a reconfigure that only changes `OutputPoints`: output points change
+  nothing the case compiled for the residual.
+* **`PerOutput` is not a recurring cadence**, so `MaxPhysicsBatch` does not bound
+  an output batch. The batch is `OutputPoints` points and is announced, so a
+  JAX case can compile for it.
+
+The C++ diagnostics hooks stay, unchanged, for C++ cases that want raw
+`NetCDFIO` access. They gain an accessor, `outputSlice()`: the slice's output
+points and their states with geometry, computed once per write. `fillGeometry`
+at an output point is served from that table rather than by a single-point
+`Geometry` call. That is what moves `AutodiffTransportSystem::writeDiagnostics`
+off per-point calls (`AutodiffTransportSystem.cpp:598, 641`) with no change to
+the case.
+
+**Rejected:**
+
+* *Bind `initialiseDiagnostics` / `writeDiagnostics` to Python with a netCDF
+  handle.* That runs into D3's problem, and it makes a JAX case write files from
+  inside what should be a pure function.
+* *Let the case call its own physics at the output points with no plan entry.*
+  That breaks the plan rule. A JAX case compiled per shape would meet a
+  301-point batch at the first write.
+* *Write the outputs into the restart file.* It doubles the cost of the final
+  write for data that is derivable.
+
+### D5. The initial state with geometry: two stages, through the model
+
+**Recommendation: the two-stage IC MEQ asked for, with the first stage
+optional.**
+
+1. **Profiles.** The case states its *physical* initial profiles (densities,
+   temperatures, a Mach number: whatever it is natural to prescribe), by name,
+   at the `k + 1` basis nodes: `InitialProfilesAt(points, t0)`.
+2. **Initial equilibrium.** The source solves from those profiles:
+   `EquilibriumModel::InitialEquilibrium(profiles, points, weights, t0)` returns
+   an `Equilibrium`, or null if the model has none. A `FieldModel` gets
+   `InitialFieldValue(psi0, profiles, points, weights, t0)`, which forwards to
+   today's `InitialFieldValue(psi0)` by default.
+3. **State.** The case forms its transport state from that geometry:
+   `InitialState(out, at, points, t0)`, batched at the basis nodes, where `at`
+   carries the geometry there. MaNTA sets the nodal coefficients from it. The
+   basis is nodal, so that is interpolation, not the L2 projection at Gauss
+   points.
+4. **First solve.** The equilibrium from stage 2 becomes the **warm start** of
+   the first `Solve`. It is stored as `equilibriumCache.eq` with an empty key,
+   so it can never satisfy a cache lookup. It is not the equilibrium of the
+   state just formed, so it must not be served as one. Everything after, from
+   `assignSigmaFromFlux` on, sees `Solve(u0)`'s geometry, exactly as now.
+
+The case declares this path as data (`SystemSpec::initialStateReadsGeometry`).
+Without it, the solver calls `InitialValue` / `InitialDerivative` /
+`InitialAuxValue` at the Gauss points, as today. **With it and no geometry
+source**, `InitialState` is still called, with empty geometry rows, so a case
+has one initial-condition path whatever it is coupled to.
+
+The order inside `setInitialConditions` changes on this path only, and the
+`RF_cellwise` rule is why:
+
+* The `updateBoundaryConditions(t0)` call at the top (`SystemSolver.cpp:818`)
+  still runs. Today it is what fills the boundary data for a case whose data
+  reads no state.
+* For a case whose boundary data reads geometry (D6), it runs again once
+  `y` is formed, at `y`'s geometry, before `ApplyDirichletBCs` and the
+  `du/dt` solve read it.
+* All of this is in `setInitialConditions`, which every `initialize()` runs, so
+  a reused solver repeats it from the same inputs.
+
+**Why this answers the chicken-and-egg.** The model solves from the
+*profiles*, which do not depend on the geometry. A table-driven solve from
+profiles is the path MEQ offers for this. The stage-3 note in mirror-physics
+records its content-driven `resolve` from the case's GF1 initial state
+stalling at 0.18 of its first residual. The model's delivered contents are, by construction, `V'(eq0)` times
+the profiles. So the state formed in stage 3 is the content-driven input whose
+equilibrium is `eq0`, up to MaNTA's representation of it. The first
+`Solve(u0)` therefore starts from `eq0` and moves by about the interpolation
+error of the contents on the basis. Two qualifications:
+
+* That is a prediction. Step 5 measures it on a fixture, and logs it on every
+  run (one `info` line: the WRMS change of the geometry between `eq0` and
+  `Solve(u0)` at the basis nodes).
+* For a model that does not implement stage 2, the hooks see empty geometry:
+  today's behaviour, unchanged.
+
+**Initial derivatives.** `q` is algebraic: `IDACalcIC` corrects it on a time
+march and the steady Newton solves it. So `q0` is a guess, and its quality
+costs iterations, not accuracy.
+
+* `InitialState` may fill `Derivative`. If it does not, MaNTA takes `q0` from
+  the derivative of the interpolated `u0`, cell by cell.
+* That has to be the default on this path. The `manta.jax` default,
+  `jax.grad(InitialValue, x)` (`transport_system.py:181`,
+  `vectorized.py:244`), cannot differentiate through geometry handed in as
+  slot data. A content `V' n` would lose its `n dV'/dx` term silently.
+* A case that has `dVprime_dx` as a slot, as the mirror case does, can fill
+  `Derivative` exactly.
+
+**Initial scalar values** get the same treatment, an overload carrying the
+nodal states with geometry, `ScalarG`'s signature. A controller's initial
+integral reads `V'` too.
+
+**Restarts.** The file holds the state. No profile, initial-equilibrium or
+initial-state hook is called, as `InitialFieldValue` is not called today, and
+the plan lists those sites as `OncePerRun` upper bounds, so a restart is not a
+change of plan. The first `Solve` is therefore cold (`warm = nullptr`). For
+MEQ that is the content-driven cold solve the stage-3 note saw stall. Q3 asks
+whether the model should persist its warm start in the restart file.
+
+**Reuse.** `resetForRun()` and the cache reset precede `setInitialConditions`,
+which calls `InitialEquilibrium` afresh. So a reused solver repeats stages 1-4
+from the same inputs and is bit for bit a fresh one, provided the model's
+`InitialEquilibrium` is a function of its arguments. That is part of the model
+contract (section 6).
+
+**FieldModel.** `psi0` comes from the profiles overload when the model
+implements it, otherwise from `InitialFieldValue(psi0)`. The geometry at the
+basis nodes is then `Geometry(psi0, x, t0)`, known before the transport state,
+as section 1.3 says. That initial state is exact for a differential `psi`.
+For an algebraic `psi` it is as good as `psi0`, because `IDACalcIC` holds
+`u0` while it re-solves `psi`. The profiles overload is how a model makes
+`psi0` good.
+
+**Rejected:**
+
+* *A model-supplied initial equilibrium from the model's own configuration,
+  with no profiles.* This is the same as the recommendation with empty
+  profiles, which remains allowed. As the only path it would make the case's
+  initial profiles live in two places (the case's config and the model's
+  tables) that must agree by hand.
+* *A fixed-point iteration at t0 as the mechanism.* Iterate
+  `u^{m+1} = U(G(u^m))` from the vacuum geometry, `G` a content-driven
+  `Solve`, and stop when `||u^{m+1} - u^m||` in the run's WRMS norm is at most
+  0.1, or the ratio of successive increments reaches 1 (no contraction: stop
+  and warn), or after `InitialGeometryIterations` passes. It has three
+  problems:
+  * it costs one equilibrium solve a pass;
+  * contraction is not guaranteed;
+  * each pass is exactly the cold content-driven solve that MEQ could not
+    converge.
+
+  It is a cheap *addition* on top of D5 (iterate from `eq0` rather than from
+  vacuum, default 0 passes). Q4 asks whether to build it.
+* *Geometry in the pointwise hooks at the Gauss points.* That is 30 points a
+  cell, which MEQ refuses, and it costs `3 nVars x 30 nCells x (k + 1)` Python
+  calls. Interpolating geometry onto them is the same objection as in D1.
+* *Interpolation instead of projection for every case.* It changes every
+  existing case's initial condition, which the `cmp` rule forbids. It is opt-in
+  through the spec flag.
+
+### D6. Boundary values with geometry
+
+**The primitive is "the datum gets the geometry at its face", not "a State at
+the face".** Handing the hook a `State` would invite a datum that reads `u`, `q`
+or `sigma` at the face:
+
+* At a Dirichlet face, `u` *is* the datum, so a datum reading it is circular.
+* A datum reading `q` or `sigma` is a nonlinear Robin condition. The trace
+  machinery carries only `a u + b q + d sigma = c` with constant coefficients,
+  and a Dirichlet end is an identically zero trace row and column.
+
+Geometry is exactly what the mirror case needs: `g_D = V'(x_wall) n_wall`.
+Global scalars stay out of scope too, since a controller-set wall value would
+need its own Jacobian column.
+
+**Recommendation.** One new hook replaces the pair for a case that wants
+geometry:
+
+```cpp
+virtual Value BoundaryValue(Index i, BoundarySide side, Time t, GeometryView g) const;
+virtual Value dBoundaryValue_dt(Index i, BoundarySide side, Time t, GeometryView g) const;
+virtual void  dBoundaryValue_dGeometry(Index i, BoundarySide side, VectorRef out, Time t,
+                                       GeometryView g) const;   // out arrives zeroed
+```
+
+The defaults forward to `LowerBoundary` / `UpperBoundary` /
+`dLowerBoundary_dt` / `dUpperBoundary_dt`, so every existing case is untouched.
+A new name rather than a third argument on the old one:
+
+* A Python override cannot be told apart by arity without `inspect`, which
+  `manta.jax`'s decorated, jitted methods defeat.
+* One hook with a side halves the surface the trampolines and stubs carry.
+
+The case declares it as data, `SystemSpec::boundaryReadsGeometry`, which puts
+the two boundary faces into the geometry plan, extends tier 1's coupling
+points, and arms the refusals.
+
+**Where it is evaluated.**
+
+* `assembleBoundaryData` gains the state, as `assembleBoundaryData(Y, t, dt)`,
+  and fetches the geometry at the two boundary faces once:
+  * tiers 0 and 1: `Geometry(equilibriumAt(Y, t), {x_L, x_R})`, a cache hit
+    inside a residual or a Jacobian build;
+  * tier 2: `Geometry(psi, x, t)` at the two faces.
+* It stores `gLower` / `gUpper` for the other readers at the same `(Y, t)`:
+  `faceStates` (whose geometry must now be filled before the datum is read),
+  `faceJumps`, and the `IDACalcIC` and steady entry points.
+* `ApplyDirichletBCs(Y, t)` computes its own at the state it reports, since it
+  runs where no assembly has.
+* `JacSetup` already has `yy` and passes it.
+
+**What it does to each part of the solve:**
+
+* **Residual.** A Dirichlet datum enters `RF_cellwise` of the two boundary
+  cells, in the `q` and `u` rows. A Neumann or Mixed datum enters `L_global`'s
+  trace row. With geometry, both now depend on the state through the geometry
+  at the face. The trace rows stay unwritten for Dirichlet ends, and the
+  reported trace still takes the datum, now at the reported state's geometry.
+* **Jacobian, tier 0.** Nothing. The tier-0 Jacobian holds geometry fixed, and
+  the datum is part of that geometry dependence. Newton converges linearly in
+  the coupling, which is tier 0's stated price. All three boundary kinds are
+  allowed.
+* **Jacobian, tier 2.** For a Dirichlet end, the new term is
+  `-(dRF/dg_D)(dg_D/dg)(dGeometry/dpsi at the face)`. It is a rank-one column
+  block in the `q` and `u` rows of `A1_cellwise[0]` and `A1_cellwise[N-1]`, so
+  every tier-2 solve (sweep, Krylov, exact) carries it with no structural
+  change. `dg_D/dg` is `dBoundaryValue_dGeometry`, or a difference per slot
+  under `GeometryDerivatives::Differenced`: two faces, so cheap.
+  * A Neumann or Mixed datum would need a **trace-row** block. `A1` has none
+    today ("neither do the trace rows", `TransportSystem.hpp:709`), so that is
+    new structure in the condensation. **Step 6 refuses Neumann and Mixed
+    geometry data at tiers 1 and 2**; step 7 adds the trace block.
+* **Jacobian, tier 1.** The same Dirichlet term through `A_g`. When
+  `boundaryReadsGeometry`, the coupling variable carries the geometry at the
+  two boundary faces as well: `couplingPoints` gains them, and
+  `applyResponse`'s `geometryPoints` with it. MEQ serves faces already.
+  `geometryWeights` covers them by the same AlgebraicMax rule.
+* **`dBoundaryValue_dt` and `consistentAlgebraicDerivatives`.**
+  `explicitTimeDerivative` is `dF/dt` **at fixed state**, so the hook means
+  "at fixed geometry". At tier 2 that is exact (`psi` is state). At tiers 0
+  and 1, a model whose `Solve` depends explicitly on `t` moves the geometry at
+  fixed state, and no hook says by how much. That is the same gap every
+  physics hook has with geometry today. The existing forward-difference check
+  (`Solver.cpp:968`) catches it and warns, at the cost of one equilibrium
+  solve at `t0 + 1e-7`.
+* **`IDACalcIC`.** At tiers 0 and 1, `IDACalcIC` moves `q`, `sigma` and `aux`,
+  which the equilibrium reads. The datum therefore moves within `IDACalcIC`,
+  with nothing in the tier-0 Jacobian for it. The line search is already off at
+  tier 0 for the same reason. No new mechanism; step 6's runs are the evidence.
+* **Adjoint.** Refused for `boundaryReadsGeometry` at tiers 1 and 2 until step 8
+  transposes the new blocks (`A1^T` boundary entries, `A_g^T` face columns), at
+  the three refusal points the scalar-geometry refusal uses: `geometrySourceFor`,
+  `initialize()`, and `assembleAdjointOperator` on demand. Tier 0 has no adjoint
+  anyway. Running a forward-only coupling under an adjoint would give a gradient
+  silently wrong by the boundary's share beside a correct `G`: the asymmetry
+  `docs/dev/field-coupling.md` describes.
+
+**Rejected:**
+
+* *A `State` at the face.* See the opening of this decision.
+* *A Mixed condition with a geometry-dependent coefficient* (`a = 1/V'`,
+  `c = n_wall`). `BoundaryCondition`'s coefficients are data, and `a`-type
+  conditions are imposed weakly. That is a different boundary condition, not a
+  re-expression of this one.
+* *Geometry in the pointwise physics at the face, via `faceStates`.* That only
+  runs under a Diffusive tau. The datum has to be right on every run.
+
+---
+
+## 4. The APIs
+
+### 4.1 C++
+
+`GeometryPlan.hpp` (new; pybind-free, installed with the headers):
+
+```cpp
+enum class GeometryUse {
+    PhysicsNodes,   // residual, Jacobian, tier-1 A_g: the basis nodes, or the star nodes
+    BasisNodes,     // every Solve's input points; scalar constraints; the initial state
+    Faces,          // both faces of every cell: the Diffusive tau's face kappa
+    Boundary,       // the two boundary faces: BoundaryValue, when boundaryReadsGeometry
+    Coupling,       // tier 1's coupling points (applyResponse's geometryPoints)
+    Output,         // the output grid: OutputGeometry, and the case's declared outputs
+};
+enum class GeometryCadence { EverySolve, AtOutput };
+
+struct GeometryPointSet {
+    GeometryUse use;
+    GeometryCadence cadence;
+    std::vector<Position> points;   // in the order the calls will hand them over
+    bool operator==(GeometryPointSet const &) const = default;
+};
+
+struct GeometryPlan {
+    Grid grid;
+    Index k = 0;
+    bool superconvergent = false;
+    std::vector<GeometryPointSet> sets;
+
+    std::vector<Position> pointsAt(GeometryCadence) const;   // sorted, unique union
+    bool announces(std::vector<Position> const &points) const;
+    bool operator==(GeometryPlan const &) const = default;
+};
+```
+
+`FieldModelSpec.hpp`:
+
+```cpp
+struct FieldSlot {
+    std::string name, description, units;
+    bool output = true;   // written to the netCDF group unless GeometryOutputSlots says otherwise
+};
+```
+
+`EquilibriumModel.hpp`. All are new virtuals with defaults, so every existing
+model compiles and behaves as before:
+
+```cpp
+virtual void prepareGeometry(GeometryPlan const &) {}
+
+virtual std::unique_ptr<Equilibrium> InitialEquilibrium(InitialProfiles const &profiles,
+                                                        std::vector<Position> const &points,
+                                                        Vector const &weights, Time t0)
+{ return nullptr; }   // null: the initial state sees no geometry, as today
+
+// (slots.size(), points.size()). Default: Geometry over all the points, rows selected.
+virtual void OutputGeometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points,
+                            std::vector<Index> const &slots);
+
+virtual void initialiseOutput(ModelOutput &, Equilibrium const &, Time) {}
+virtual void writeOutput(ModelOutput &, Equilibrium const &, Time, size_t tIndex) {}
+virtual void finaliseOutput(ModelOutput &) {}
+```
+
+`FieldModel.hpp`, the same shape with `psi` in place of the equilibrium:
+
+```cpp
+virtual void prepareGeometry(GeometryPlan const &) {}
+virtual void InitialFieldValue(VectorRef out, InitialProfiles const &, std::vector<Position> const &,
+                               Vector const &, Time) { InitialFieldValue(out); }
+// Default: Geometry point by point -- bit for bit today's output.
+virtual void OutputGeometry(MatrixRef g, Vector const &psi, std::vector<Position> const &points,
+                            std::vector<Index> const &slots, Time t);
+virtual void initialiseOutput(ModelOutput &, Vector const &psi, Time) {}
+virtual void writeOutput(ModelOutput &, Vector const &psi, Time, size_t tIndex) {}
+virtual void finaliseOutput(ModelOutput &) {}
+```
+
+`FieldModelEquilibrium` forwards every one of these to its `FieldModel`.
+
+`ModelOutput.hpp` (new). A writer over one netCDF group, which it cannot
+leave:
+
+```cpp
+class ModelOutput {
+public:
+    void addDimension(std::string const &name, std::vector<double> const &coordinate);
+    void addVariable(std::string const &name, std::vector<std::string> const &dims,
+                     std::string const &description, std::string const &units,
+                     bool timeDependent);           // "t" and "x" are the run's own
+    void put(std::string const &name, Eigen::Ref<const Matrix> values,
+             std::optional<size_t> tIndex = {});    // up to two non-time dims
+    void putTensor(std::string const &name, std::vector<double> const &values,
+                   std::vector<size_t> const &shape, std::optional<size_t> tIndex = {});
+    void addAttribute(std::string const &name, std::string const &value);
+};
+```
+
+`SystemSpec.hpp`:
+
+```cpp
+enum class OutputKind { Profile, Total };
+struct OutputSpec { std::string name, description, units; OutputKind kind = OutputKind::Profile; };
+
+// in SystemSpec
+bool initialStateReadsGeometry = false;
+bool boundaryReadsGeometry = false;
+std::vector<OutputSpec> outputs;
+std::string outputGroup = "Outputs";
+```
+
+`State.hpp` / `TransportSystem.hpp`:
+
+```cpp
+enum class BoundarySide { Lower, Upper };
+
+// The geometry at one point, read-only: by slot index or by the source's slot name.
+// Empty with no source attached.
+struct GeometryView {
+    Eigen::Ref<const Vector> values;
+    std::vector<std::string> const *names;
+    Index size() const;
+    bool empty() const;
+    Value operator()(Index s) const;
+    Value operator[](std::string_view name) const;   // throws naming the slot and the source
+};
+
+// The case's physical profiles, by name, at the points handed over.
+struct InitialProfiles {
+    std::vector<std::string> names;
+    Matrix values;   // (names.size(), points.size())
+};
+
+// TransportSystem, new virtuals:
+virtual Value BoundaryValue(Index i, BoundarySide, Time t, GeometryView) const;      // -> Lower/UpperBoundary
+virtual Value dBoundaryValue_dt(Index i, BoundarySide, Time t, GeometryView) const;  // -> d*Boundary_dt
+virtual void  dBoundaryValue_dGeometry(Index i, BoundarySide, VectorRef out, Time t, GeometryView) const {}
+
+virtual InitialProfiles InitialProfilesAt(std::vector<Position> const &points, Time t0) const { return {}; }
+// Fill out.Variable() and out.Aux(); out.Derivative() optionally (returns true if it did).
+// `at` carries the Geometry rows at `points` (none without a source).
+virtual bool InitialState(GlobalState &out, GlobalState const &at,
+                          std::vector<Position> const &points, Time t0) const;   // default throws
+virtual Value InitialScalarValue(Index s, GlobalState const &states, std::vector<Position> const &points,
+                                 Values const &weights, Matrix const &phiBoundary, Time t0) const
+{ return InitialScalarValue(s); }
+
+// out: (number of Profile outputs, points.size()), in declaration order
+virtual void ComputeOutputs(Matrix &out, GlobalState const &states,
+                            std::vector<Position> const &points, Time t) {}
+// out: one entry per Total output, in declaration order
+virtual void ComputeOutputTotals(Vector &out, GlobalState const &states, std::vector<Position> const &points,
+                                 Values const &weights, Matrix const &phiBoundary, Time t) {}
+
+// For the C++ diagnostics hooks, during a write: the output points and their states with geometry.
+struct OutputSlice { std::vector<Position> const &points; GlobalState const &states; Time t; };
+OutputSlice const *outputSlice() const;
+```
+
+`GeometryProvider` becomes batched,
+`(MatrixRef out, DGSoln const &y, std::vector<Position> const &points, Time t)`,
+and is served from `outputSlice()` during a write. That makes `nodalStates`
+one `Geometry` call, not `k + 1` per cell
+(`TransportSystem.hpp:869-877`).
+
+`EvaluationPlan.hpp` gains the kinds `InitialProfiles`, `InitialState`, `Output`
+and `OutputTotals`, the entries `InitialProfiles`, `InitialState`,
+`ComputeOutputs` and `ComputeOutputTotals`, and the cadence `PerOutput`.
+`evaluatesAtTheSamePointsAs` skips sites of kind `Output`.
+
+`SystemSolver` (private): `geometryPlan()`; `outputEquilibriumAt(Y, t)` and
+`outputCache`; `geometryForOutput(Y, t)` (one call, cached per `(Y, t)` for
+the restart file); `assembleBoundaryData(Y, t, timeDerivative)`; and
+`boundaryGeometry(Y, t)`.
+
+`ConfigSchema.cpp`: `GeometryOutputSlots`, an array of strings, optional, read
+by presence. Q4's `InitialGeometryIterations` only if Ian wants it.
+
+### 4.2 pybind (`manta`)
+
+```python
+manta.GeometrySlot(name, description="", units="", output=True)
+manta.GeometryPlan          # .grid, .k, .superconvergent, .sets -> [manta.GeometryPointSet]
+manta.GeometryPointSet      # .use: manta.GeometryUse, .cadence: manta.GeometryCadence, .points: ndarray
+manta.BoundarySide          # Lower, Upper  (py::native_enum, as SteadyOutcome)
+manta.Output(name, description="", units="", kind=manta.OutputKind.Profile)
+manta.OutputGroup           # add_dimension(name, coordinate), add_variable(name, dims, description,
+                            #   units, time_dependent=True), put(name, values, t_index=None),
+                            #   add_attribute(name, value)
+
+class Case(manta.TransportSystem):
+    initial_state_reads_geometry = True       # class attributes, read into the spec
+    boundary_reads_geometry = True
+    outputs = [manta.Output("n_D", "deuteron density", "m^-3"),
+               manta.Output("N_D", "deuteron inventory", "", kind=manta.OutputKind.Total)]
+
+    def InitialProfiles(self, points, t0) -> dict[str, np.ndarray]: ...
+    # `at` is the GlobalState dict with only "Geometry" (nPoints, nGeometry);
+    # return {"Variable": (nPoints, nVars), "Aux": (nPoints, nAux)[, "Derivative": ...]}
+    def InitialState(self, at, points, t0) -> dict: ...
+    def BoundaryValue(self, index, side, t, geometry) -> float: ...
+    # geometry: a read-only view, g["Vprime"] or g[3] or np.asarray(g)
+    def dBoundaryValue_dt(self, index, side, t, geometry) -> float: ...
+    def dBoundaryValue_dGeometry(self, index, side, t, geometry) -> np.ndarray: ...
+    def ComputeOutputs(self, states, points, t) -> dict[str, np.ndarray]: ...   # by output name
+    def ComputeOutputTotals(self, states, points, weights, phi_boundary, t) -> dict[str, float]: ...
+
+class Model(manta.EquilibriumModel):
+    def prepareGeometry(self, plan): ...
+    def InitialEquilibrium(self, profiles, points, weights, t0): ...   # -> object or None
+    def OutputGeometry(self, equilibrium, points, slots): ...          # -> (len(slots), len(points))
+    def initialiseOutput(self, out, equilibrium, t): ...
+    def writeOutput(self, out, equilibrium, t, t_index): ...
+    def finaliseOutput(self, out): ...
+```
+
+Each is optional and probed once (`initializeOverrides`, `py::get_override`
+with a stable name pointer). A Python dict return is checked for exactly the
+declared names, so a missing or misspelt output is an error naming it, not a
+column of zeros. `PyEquilibrium` already holds the GIL to drop a returned
+object. An `OutputGroup` must not outlive the call it is handed to, and the
+binding enforces that the way `StateView` does (valid only inside the call).
+The stubs are regenerated (`stubs-update`). `__init__.pyi` gains the hook
+signatures with the usual `# type: ignore[override]`.
+
+### 4.3 `manta.jax`
+
+Pure functions beside `sigma`, `source`, `aux` and `scalar`. The base classes
+derive the trampoline methods from them:
+
+```python
+def initial_profiles(self, x, t0, params) -> dict[str, Array]     # vmapped over the basis nodes
+def initial_state(self, x, geometry, t0, params) -> State          # Variable, Aux; Derivative None => derived
+def boundary_value(self, index, side, t, geometry, params) -> Array
+#   -> BoundaryValue; jax.grad in geometry gives dBoundaryValue_dGeometry,
+#      and in t gives dBoundaryValue_dt
+def output(self, index, state, x, t, params) -> Array               # vmapped over the output points
+def output_total(self, index, states, integrator, t, params) -> Array   # as `scalar`
+```
+
+`initial_state` returning `Derivative = None` gives MaNTA's derived `q0`. On
+this path the `jax.grad(InitialValue, x)` default is not used, for the reason
+in D5. Geometry slot names reach a JAX case through
+`TransportSystem.geometrySlotNames()` before the first call, as the mirror
+case's `SlotLayout` reads them now.
+
+---
+
+## 5. Implementation order and tests
+
+Each step is one reviewable PR, inert when unused, with the `cmp` check over
+every `Tests/RegressionTests/*.conf` (`.nc` and `.restart.nc`) against `main`
+stated in its body. A test written to catch a defect is shown red against the
+code before the fix and green after. Each step says what its tests do **not**
+cover.
+
+### Step 0. Steady output at `t0`; failure paths keep their own error
+
+* `WriteTimeslice(label, tPhysical)`. Steady calls pass `(STEADY_STATE_TIME,
+  t0)`; geometry and `writeDiagnostics` take `tPhysical`.
+* The two failure-path writes are guarded, so the solver's exception
+  propagates and the files are closed.
+* Tests:
+  * `a_steady_solve_writes_geometry_at_t0`. A `FieldModel` fixture with
+    explicit time dependence, `g = 1 + psi cos(pi x) + t`, at `t0 = 0.25`. The
+    steady slice's `g` must equal the closed form at `t0`, and differ from it
+    at `t = 1` by 0.75. Red on `main`.
+  * `a_steady_solve_hands_its_diagnostics_t0`.
+  * `a_failed_step_reports_the_integrator_not_the_output`. An equilibrium
+    fixture whose `Solve` throws at the state IDA fails on, with output on. The
+    exception that reaches the caller must be the IDA failure, and the `.nc` is
+    closed and readable.
+* Does not cover: a steady run whose geometry has no explicit `t` (correct
+  before and after).
+* `cmp`: every regression config is a time march or a steady solve with no
+  geometry. All byte identical.
+
+### Step 1. The geometry plan
+
+* `GeometryPlan`, `SystemSolver::geometryPlan()`, delivery in `initialize()`'s
+  unconditional part before `setInitialConditions`, and `prepareGeometry` on
+  both models and the Python trampoline.
+* Tests:
+  * `every_geometry_call_is_announced` (new `GeometryPlanTests.cpp`). Recording
+    `FieldModel` and `EquilibriumModel` fixtures log every `Geometry`,
+    `OutputGeometry` and `applyResponse` point across a matrix:
+    `Superconvergent` on and off; tiers 0, 1, 2; tau Constant, face and
+    nodal; scalars on and off; steady and march; output on and off. Fail on any
+    point outside the plan, and on an `EverySolve` set never used. This is
+    `EvaluationPlanTests.cpp`'s method, and must be red when one site is
+    deleted from `geometryPlan()`.
+  * `the_geometry_plan_is_delivered_before_the_first_solve_and_once_per_change`.
+  * `a_geometry_plan_does_not_depend_on_the_run`: equal across reuse, restart,
+    and steady versus march.
+  * `test_geometry_plan.py`: a Python model receives it, numpy point sets.
+* Does not cover: whether a model uses the plan correctly. MEQ's own tests own
+  that.
+* `cmp`: no source, no code path. The theta-pinch configs byte identical: the
+  plan reaches no equation.
+
+### Step 2. Geometry output
+
+* `OutputGeometry` on both models, the default implementations,
+  `outputEquilibriumAt` / `outputCache` (reset in `initialize()`),
+  `geometryForOutput` reused for the restart file, `FieldSlot::output`,
+  `GeometryOutputSlots`, and fill values plus a warning on failure.
+* Tests:
+  * `geometry_output_is_one_call_per_write`. A counting model: exactly one
+    `OutputGeometry` per slice, all points, the selected slots, and no
+    `Geometry` call from the output path.
+  * `writing_output_does_not_change_the_run`. An equilibrium fixture whose
+    answer depends on its warm start at about 1e-8 (a fixed number of
+    fixed-point passes from `warm`), run twice with `WriteOutput` true and
+    false. The final `yJac` must agree bit for bit. **Must be red on `main`**;
+    if it is green there, section 1.1's second claim is withdrawn, and the
+    separate cache is justified by cost alone.
+  * `the_geometry_output_slots_follow_the_spec_and_the_key`: spec default, an
+    explicit list, `[]`, and an unknown name refused with a suggestion.
+  * `a_refused_output_point_writes_fill_values_and_the_run_completes`.
+  * `a_coupled_run_writes_the_field_group` (`SolverLifecycleTests.cpp:3155`),
+    unchanged and green.
+  * Python: the same three on a `manta.EquilibriumModel`.
+* Does not cover: the geometry's correctness at the output points. That is the
+  model's.
+* `cmp`: no-geometry configs byte identical. Tier-2 `FieldModel` runs byte
+  identical: the default is today's per-point call. **Tier-0 and tier-1
+  equilibrium runs are expected to change**, run and output both; record by how
+  much on the theta pinch, rather than call it noise.
+
+### Step 3. A model's own output group
+
+* `ModelOutput`, `manta.OutputGroup`, the three hooks on both models, and the
+  name-collision refusal.
+* Tests:
+  * a C++ fixture writing a `(t, R, Z)` array and a time series, read back
+    against what it wrote at every slice and at the steady label;
+  * a collision with a slot name refused at setup, naming both;
+  * an `OutputGroup` held past its call raises;
+  * a Python model doing the same (`test_model_output.py`).
+* Does not cover: netCDF limits on the model's dimension sizes.
+
+### Step 4. Declared case outputs
+
+* `SystemSpec::outputs`, `ComputeOutputs`, `ComputeOutputTotals`, the
+  `Output` / `OutputTotals` plan sites, `outputSlice()` and the batched
+  provider, the trampolines, and `manta.jax`'s `output` / `output_total`.
+* Tests:
+  * `declared_outputs_match_their_closed_form`. A manufactured diffusion with
+    a known `u(x, t)` on a fixture geometry `g(x) = 1 + x^2`; the output is
+    `n = u/g` at each slice, and the total is `Int u dx`. The profile must
+    match the closed form to the discretisation error, which the test also
+    checks falls with `h` at the expected rate. The total must match the
+    quadrature of the closed form. Run at a time march's slices and at a steady
+    solve's slice (physical `t0`).
+  * `a_restarted_run_writes_the_outputs_of_its_file_state`.
+  * The `EvaluationPlanTests.cpp` matrix gains `Output` and `OutputTotals`:
+    every call announced, never outside.
+  * `changing_only_output_points_is_not_a_regrid` for a `Fixed` case.
+  * Python and `manta.jax` versions in `test_outputs.py`, the latter checking
+    a vmapped output's orientation from inside the call (the caster
+    transposes).
+* Does not cover: whether a case's output formula is right. The closed form
+  checks the plumbing.
+* `cmp`: inert. No existing case declares outputs.
+
+### Step 5. The initial state with geometry
+
+* `InitialProfilesAt`, `InitialEquilibrium`, the profiles overload of
+  `InitialFieldValue`, `InitialState`, and the geometry overload of
+  `InitialScalarValue`.
+* The cache warm-start seed, the second `updateBoundaryConditions` once `y` is
+  formed, the derived `q0`, the plan sites (`OncePerRun`, basis nodes), the
+  info line measuring `eq0` against `Solve(u0)`, the trampolines, and
+  `manta.jax`.
+* Tests:
+  * `the_initial_state_is_formed_on_the_initial_equilibrium`. A fixture model
+    whose `InitialEquilibrium` from a profile `p(x)` gives `V'(x)` in closed
+    form; the case sets `u0 = V' p`. The nodal coefficients of `u0` must equal
+    the closed form at the nodes to 1e-14 (interpolation is exact there).
+  * `the_first_solve_is_warm_started_from_the_initial_equilibrium`: the
+    `warm` pointer, and a lookup that never hits the seed.
+  * `a_restart_makes_no_initial_profile_or_equilibrium_call`: call counts.
+  * `a_reused_solver_with_an_initial_equilibrium_matches_a_fresh_one_bit_for_bit`:
+    zero tolerance, with a `resetForRun` that a test can disable to see it fail.
+  * `the_initial_state_reaches_t0_not_zero` (`t0 = 0.25`).
+  * `a_field_model_forms_psi0_from_the_profiles`: tier 2, differential and
+    algebraic `psi`. The algebraic case records the post-`IDACalcIC` change in
+    `psi` rather than asserting it is zero.
+  * `the_initial_state_is_listed_in_the_plan` (the `EvaluationPlanTests.cpp`
+    matrix).
+  * Python and `manta.jax`: the same closed form, and `Derivative = None` gives
+    the cellwise derivative of `u0`.
+* Does not cover: how far `Solve(u0)` lands from `eq0` on a real model. It is
+  logged, not asserted, because only the fixture has a closed form for it.
+* `cmp`: inert (opt-in flag).
+
+### Step 6. Dirichlet boundary values with geometry, every tier forward
+
+* `BoundaryValue`, `dBoundaryValue_dt` and `dBoundaryValue_dGeometry`;
+  `assembleBoundaryData(Y, t, dt)` and its readers; the tier-2 `A1` boundary
+  entries; the tier-1 face columns in `A_g` with the faces in `couplingPoints`;
+  the refusals (Neumann and Mixed geometry data at tiers 1 and 2; any adjoint
+  with `boundaryReadsGeometry`); and the trampolines and `manta.jax`'s
+  `boundary_value`.
+* Tests. The family's history says a boundary datum checked only by rate is
+  not checked, so each test fixes **each end separately**, by closed form,
+  before any rate:
+  * `a_geometry_dirichlet_datum_reaches_the_closed_form_at_each_end`. A
+    manufactured case `u = g(x) n(x, t)`: `g` from a fixture source at tiers 0,
+    1 and 2, `n` known, Dirichlet `g_D = g(x_wall) n(x_wall, t)`, run once with
+    geometry on the lower end only and once on the upper. Three checks:
+    * the reported trace at the Dirichlet face equals `g(x_wall) n(x_wall, t)`
+      to round-off;
+    * the interior `u` matches the closed form to the discretisation error;
+    * the error falls with `h` at design order.
+
+    Plus a negative control where the datum ignores geometry (today's
+    behaviour), which must miss the closed form by O(`g - 1`).
+  * `the_boundary_geometry_coupling_matches_a_finite_difference`
+    (`FieldJacobianTests.cpp` style). At tier 2, finite-difference the residual
+    in `psi` and require `J dy = g`; zeroing the new `A1` boundary entries must
+    fail it by orders. The same at tier 1 against `A_g`.
+  * `tier_one_equals_tier_two_eliminated_with_boundary_geometry`.
+  * `a_geometry_datum_with_explicit_t_gives_consistent_algebraic_derivatives`:
+    `dBoundaryValue_dt` declared gives no warning; omitted, the warning fires
+    and the difference is used.
+  * The refusals, each at its earliest point, naming the case and the boundary.
+  * `the_initial_condition_uses_boundary_data_at_t0_with_geometry`: the `t0`
+    half of the `RF_cellwise` trap, with a geometry-dependent datum.
+  * Python and `manta.jax`: the closed form at tier 0, and
+    `dBoundaryValue_dGeometry` from `jax.grad` against a finite difference.
+* Does not cover: Neumann and Mixed geometry data at tiers 1 and 2 (refused);
+  adjoints (refused).
+* `cmp`: inert. The defaults forward, and `assembleBoundaryData` asks for no
+  geometry unless the flag is set.
+
+### Step 7. Neumann and Mixed data with geometry at tiers 1 and 2
+
+* A trace-row coupling block, carried through the condensation and every
+  coupled solve.
+* Tests: the step-6 tests with a Neumann end, and a Mixed end with `a != 0`, at
+  each end; the finite-difference Jacobian check with the trace block zeroed as
+  the negative control.
+
+### Step 8. The transposed boundary coupling
+
+* `A1^T` boundary entries and `A_g^T` face columns in
+  `assembleAdjointOperator`, materialised so a test can zero them. The step-6
+  refusal is then lifted.
+* Tests: `FieldAdjointTests.cpp`'s pattern. The gradient against a
+  finite difference of `G` through a geometry-dependent datum; zeroing the
+  transposed entries must leave `G` exact and the gradient wrong by the
+  boundary's share.
+
+---
+
+## 6. What MEQ implements
+
+Against `meq.manta` (`~/projects/meq/source/python/meq/manta.py`).
+
+**By step 2 (output works):**
+
+1. **`prepareGeometry(plan)`.** Freeze the session's lines from
+   `plan.pointsAt(EverySolve)`. This replaces inferring the degree from the
+   first `Solve` and the private `star_points()` copy (`manta.py:75-84`); keep
+   the inference only as a cross-check. Set up the `AtOutput` points so that
+   `OutputGeometry` can extract them without a re-solve. Whether they are
+   extracted on every `Solve` is MEQ's call (Q2), and the plan's cadence is
+   there to make it.
+2. **`OutputGeometry(eq, points, slots)`** on the `Answer`'s snapshot: one
+   extraction pass for all the points, returning only the requested rows.
+3. **Mark the per-node slots `output=False`**:
+   `manta.GeometrySlot(name, output=False)` for `R_j_*`, `B_j_*`, `phi_j_*`
+   and `n_j_*`, unless they are wanted in the file.
+4. **`Solve` must be a function of its arguments**, `(states, points, weights,
+   t, warm)`, and not of the session's history. The output path now calls
+   `Solve` at states the run never visits. MaNTA no longer lets that move its
+   own warm start, but MEQ's session moves. `response()` already re-poses when
+   the session's sequence moved; `Solve` with an explicit `warm` must be as
+   clean.
+5. **`resetForRun()`.** `meq.manta` does not override it, so a `Session`
+   persists across runs on a reused solver. The reuse rule (bit for bit) rests
+   on item 4, or on resetting the session here.
+
+**By step 3 (optional):** `initialiseOutput` / `writeOutput` to write
+`psi(R, Z)`, the flux-surface quantities and anything else of MEQ's into its
+own group, through `manta.OutputGroup`.
+
+**By step 5 (initial state):**
+
+6. **`InitialEquilibrium(profiles, points, weights, t0)`**: MEQ's table-driven
+   solve from named profiles at the basis nodes. A `[MEQEquilibrium]` key maps
+   the case's profile names to MEQ's species tables, beside `Contents` (for
+   example `InitialProfiles = { D = "n_D", e = "n_e", T_i = "T_i", T_e = "T_e",
+   omega = "omega" }`). It returns an `Answer`, which MaNTA hands back as `warm`
+   for the first content-driven `Solve`.
+   * It is the first call of a cold run, so the session opens here, from the
+     plan's points.
+   * It must be deterministic (item 4).
+
+**By step 6 (boundary):** nothing new. The two boundary faces are among the
+frozen lines, and at tier 1 `applyResponse` is asked at them, as at the
+other coupling points.
+
+**Open on MEQ's side:** a restart's first `Solve` is cold and content-driven
+(Q3).
+
+What the mirror case then does:
+
+* sets `initial_state_reads_geometry` and `boundary_reads_geometry`;
+* moves its `InitialProfiles` into `initial_profiles`;
+* forms contents in `initial_state` from `Vprime`, filling `Derivative` from
+  `dVprime_dx`;
+* writes `boundary_value` as `V'(x_wall) n_wall / V_u`;
+* declares as outputs the tube averages it now post-processes.
+
+---
+
+## 7. Byte-identity: how "inert when unused" is checked
+
+For every step:
+
+* build `main` and the branch;
+* run both binaries over every `Tests/RegressionTests/*.conf` from the same
+  directory;
+* `cmp` the `.nc` and `.restart.nc`.
+
+The `docs/dev/field-coupling.md` procedure adds the theta-pinch variants: the
+regression config, a `Superconvergent` one and a `Newton` one. Expected:
+
+* Steps 0, 1 and 3 through 8: byte identical everywhere.
+* Step 2: byte identical except tier-0 and tier-1 equilibrium runs, which
+  change by design (a separate output equilibrium). Record the difference.
+
+None of this has been run for this document. The machine is reserved for MEQ's
+timing race.
+
+---
+
+## 8. Open questions for Ian
+
+1. **Where is geometry written: on the output grid (the default here), or on
+   the solver's nodes?** The nodes cost MEQ nothing, since those lines are
+   served anyway. The output grid matches every transport profile's axis, and
+   costs one extraction pass per slice. Or both, behind a key.
+2. **Should `AtOutput` points be extracted on every `Solve`** (cheap output,
+   costlier residuals) **or only at output?** That is MEQ's choice. The plan
+   carries the information either way; say if MaNTA should have a preference.
+3. **Restart warm start.** Should an equilibrium model persist its warm start in
+   the restart file (`saveWarmStart(ModelOutput&)` /
+   `loadWarmStart(NcGroup)`), so a restart's first `Solve` is not a cold
+   content-driven one? The stage-3 note is the reason to suspect MEQ needs it.
+4. **The fixed-point option at t0** (`InitialGeometryIterations`, default 0,
+   iterating from `eq0`): build it in step 5, or leave it until a case needs it?
+5. **Is a Dirichlet datum enough for the mirror case** at tiers 1 and 2, or are
+   step 7's Neumann and Mixed data needed soon? Its inner boundary's condition
+   decides.
+6. **Which `u` do declared outputs see under `Superconvergent`?** The proposal
+   is `u*` with the clamp, as the physics does, so a derived flux in the file
+   is the flux the run used. The alternative is `u_h`, as the `u` profile is
+   written.
+7. **Names.** `BoundaryValue`, `InitialState`, `InitialProfiles`,
+   `OutputGeometry`, `GeometryOutputSlots`, the group `Outputs`. All follow the
+   UpperCamelCase rule; change them before step 1 if any reads wrong.
+8. **Should the equilibrium cache key on the inputs a model reads?** See
+   section 9, item 10. It is not part of this design, but MEQ pays for it on
+   every `IDACalcIC` iteration.
+
+---
+
+## 9. Found while reading
+
+Broken or inconsistent now, independent of this design:
+
+1. **Steady output evaluates geometry and diagnostics at `t = 1`.**
+   * `WriteTimeslice(STEADY_STATE_TIME)` (`Solver.cpp:1186, 1375`) passes the
+     label (`SystemSolver.hpp:124`) as the evaluation time to
+     `writeFieldTimeslice` and `writeDiagnostics` (`NetCDFIO.cpp:326, 328`).
+   * The restart file uses `tret = t0` (`NetCDFIO.cpp:476`).
+   * The cache keys on `t` (`SystemSolver.cpp:342`), so an equilibrium run
+     makes an extra `Solve` at `t = 1`.
+
+   Step 0.
+2. **Output can perturb an equilibrium run.** The output's `geometryAt` →
+   `equilibriumAt` (`SystemSolver.cpp:357-366`, `336-355`) replaces the
+   single-slot cache at IDA's interpolated output state. The next residual's
+   `Solve` then warm-starts from it. Predicted, not measured; step 2's test
+   decides.
+3. **`nGeom x nOut` single-point `Geometry` calls per write**, each computing
+   every slot (`NetCDFIO.cpp:268-277, 291-299`), at the t0 slice, at every
+   slice, and in the restart file. 103,243 calls a write for MEQ's 343 slots,
+   the first of which is refused.
+4. **An output failure masks the solver's failure.**
+   * `Solver.cpp:1240-1245`: `WriteTimeslice` runs before
+     `throw "IDASolve could not complete"`.
+   * `Solver.cpp:1185-1187`: inside the steady `catch (...)`, a throw from
+     `WriteTimeslice` replaces the original exception, and `closeOutputFiles()`
+     is skipped.
+5. **Output-time geometry is fetched point by point at points no fixed-point
+   source serves.** `AutodiffTransportSystem::initialiseDiagnostics` /
+   `writeDiagnostics` call `fillGeometry` per output point
+   (`PhysicsCases/AutodiffTransportSystem.cpp:598, 641`). `nodalStates` calls
+   the provider once per basis node (`TransportSystem.hpp:869-877`).
+6. **Python cases have no diagnostics hooks at all**: none of the three are
+   bound in `PyTransportSystem.hpp` or `Python.cpp`.
+7. **`manta.jax`'s default `InitialDerivative` is `jax.grad(InitialValue, x)`**
+   (`python/manta/jax/transport_system.py:181`, `vectorized.py:244`). It is
+   correct today. It becomes silently wrong for any initial value that reads
+   geometry handed in as data, which is why D5 derives `q0` instead.
+8. `TransportSystem.hpp:709`'s "a geometry-dependent boundary condition is out
+   of scope" is accurate today. Step 6 must change it.
+9. `updateBoundaryConditions(t0)` runs before the initial state exists
+   (`SystemSolver.cpp:818`). Correct for every datum today; a state-dependent
+   datum needs the second call D5 adds.
+10. **The equilibrium cache keys on the whole `[sigma | q | u | aux]` prefix**
+    (`SystemSolver.cpp:341-344`), while MEQ reads only `Variable`. So:
+    * every `IDACalcIC` iteration (`u` held, the algebraic parts moved) is a
+      fresh `Solve` with identical MEQ inputs;
+    * a cold time march solves once inside `assignSigmaFromFlux` (`sigma`
+      still zero) and again for the initial `du/dt` solve, on the same `u`.
+
+    A spec field declaring which components a model reads would key on those
+    alone. Cost, not correctness.
+11. `consistentAlgebraicDerivatives`' forward difference (`Solver.cpp:968`)
+    evaluates the residual at `t0 + 1e-7`. For an equilibrium run that is one
+    more `Solve`, and it evicts the cached equilibrium. A model with no
+    explicit time dependence could declare so, and the key would drop `t`.
+    Cost only.
+
+On MEQ's side:
+
+12. `meq.manta`'s model does not override `resetForRun` (`manta.py:468-484`),
+    and its `Session` survives across runs (section 6, item 5).
+13. `star_points()` (`manta.py:75-84`) duplicates
+    `Postprocessor::starPointsOn` operation for operation, because bit-equal
+    points are required. Step 1's plan removes the need.
