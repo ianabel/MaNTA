@@ -38,16 +38,23 @@ def load_and_rescale(name):
 eqs_high = desc.io.load("eq_aux_high_col_all_equilibria.h5")
 eqs_low = desc.io.load("eq_aux_all_equilibria.h5")
 
-# The MaNTA run behind each optimisation: desc-optimize-stored-energy.py's
-# first run, <fname>_acc.nc, on the family's initial equilibrium, which is
-# therefore the one V' is taken from; and the Normalization it was run with
-# (n0 in m^-3, T0 in eV)
+# The MaNTA run behind each optimisation: its last objective evaluation, on
+# the family's final equilibrium, which is therefore the one V' is taken
+# from; and the Normalization it was run with (n0 in m^-3, T0 in eV)
 manta_runs = {
-    "A": ("stellarator_opteq_aux_high_col.nc", eqs_high[0], {"n0": 1e20, "T0": 1000.0}),
-    "B": ("stellarator_opteq_aux.nc", eqs_low[0], {"n0": 1e19, "T0": 1000.0}),
+    "A": ("stellarator_opteq_aux_high_col.nc", eqs_high[-1], {"n0": 1e20, "T0": 1000.0}),
+    "B": ("stellarator_opteq_aux.nc", eqs_low[-1], {"n0": 1e19, "T0": 1000.0}),
 }
 # manta_runs = {}
 plot_single_row = True
+
+# The speeds x = v / v_th a heat flux samples. A species' energy flux driven
+# by its temperature gradient is the Maxwellian integral of the
+# monoenergetic D11, which in physical units goes as v^3, so in K = x^2 its
+# weight is K^(1/2) e^-K K^2 K^(3/2) = K^4 e^-K: a Gamma(5) distribution,
+# whose 10%, 50% and 90% points these are. nu* falls steeply with x (as x^-4
+# at large x), so the shaded band runs from the 90% point's nu* to the 10%.
+X_HEAT = np.sqrt([2.43259103, 4.67090888, 7.99358959])
 
 # MaNTA's ion species, DeuteriumTritium in ion_species.py: mass 2.5, charge 1
 Ion = Species(2.5, 1)
@@ -196,21 +203,24 @@ for rho, i in zip(rhos, range(0, len(rhos))):
             axs[0].loglog(nustars, d11, label=n, color=c)
             axs[1].loglog(nustars, jnp.abs(d31), label=n, color=c)
         if local is not None:
-            # each species' pitch-angle scattering off both species, at its
-            # thermal speed
-            nustar_e = float(_nustar(local, field, 1.0, local_i))
-            nustar_i = float(_nustar(local_i, field, 1.0, local))
+            # The nu* each species' heat flux samples: nu*(x) at the speeds
+            # carrying the middle 80% of its energy weight (see X_HEAT),
+            # pitch-angle scattering off both species
+            nu_e = [float(_nustar(local, field, x, local_i)) for x in X_HEAT]
+            nu_i = [float(_nustar(local_i, field, x, local)) for x in X_HEAT]
             print(
                 f"{n}: n = {ne:.3e} m^-3, T_e = {Te:.1f} eV, T_i = {Ti:.1f} eV, "
-                f"E_rho = {Erho:.3e} V, nu*_e = {nustar_e:.3g}, "
-                f"nu*_i = {nustar_i:.3g} at rho={rho}"
+                f"E_rho = {Erho:.3e} V at rho={rho}; heat-flux nu* "
+                f"electrons {nu_e[2]:.3g}..{nu_e[0]:.3g} (peak {nu_e[1]:.3g}), "
+                f"ions {nu_i[2]:.3g}..{nu_i[0]:.3g} (peak {nu_i[1]:.3g})"
             )
-            for nustar, ls in ((nustar_e, "--"), (nustar_i, ":")):
-                if plot_single_row:
-                    axs[i].axvline(nustar, color=c, linestyle=ls)
-                else:
-                    axs[0].axvline(nustar, color=c, linestyle=ls)
-                    axs[1].axvline(nustar, color=c, linestyle=ls)
+            for a in [axs[i]] if plot_single_row else axs:
+                for (lo, mid, hi), hatch, ls in (
+                    ((nu_e[2], nu_e[1], nu_e[0]), "//", "--"),
+                    ((nu_i[2], nu_i[1], nu_i[0]), None, ":"),
+                ):
+                    a.axvspan(lo, hi, color=c, alpha=0.12, hatch=hatch, lw=0)
+                    a.axvline(mid, color=c, linestyle=ls, lw=0.8)
 
     if plot_single_row:
         axs[i].set_xlabel(r"$\nu^*$")
