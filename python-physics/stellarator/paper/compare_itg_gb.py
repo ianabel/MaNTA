@@ -1,9 +1,17 @@
 """How close the transported ion temperature gradient sits to the NN ITG
-threshold, on the first and last equilibrium of desc-optimize-itg-flux.py's
-saved family.
+threshold, on the first and last equilibrium of a desc-optimize.py run.
 
-For each equilibrium: a cold-start MaNTA transport solve with the driver's own
-configuration (heating, ITG term, normalisation, grid), then at each radius
+    python compare_itg_gb.py <name> [stage] [--configs FILE] [--run-dir DIR]
+
+The run is a configuration of the configs file (paper/configs.py by
+default), as desc-optimize.py runs it: its physics, normalisation (n0_norm,
+and a and B0 from the family's first equilibrium), MaNTA grid and solver,
+yancc's resolution and the ITG field lines. Its family,
+<eq_name>_all_equilibria.h5, is read from --run-dir (default here).
+
+For each equilibrium: a fresh MaNTA transport solve with the run's own
+configuration (target-ramped, as the optimiser's first solve), then at each
+radius
 
   a/L_T       = -dTi/drho / Ti            the transported gradient
   a/L_T,crit  where the network's raw Q reaches Q_floor -- below it the
@@ -19,36 +27,41 @@ transported gradient: Q(a/L_T) is not monotonic at small gradients there, and
 the first-crossing threshold reads as 0. Plot Q against a/L_T at a few radii
 before trusting the critical-gradient column.
 
-    python marginal_stability.py [driver.py] [family.h5]
-
-defaulting to desc-optimize-itg-flux.py and the eq_itg_flux family beside this
-script. MaNTA's output (marginal_*.nc) goes to this directory, the figure to
-figs/marginal.png. Uses the driver's TEST_STELLARATOR settings.
+MaNTA's output (stellarator_optmarginal_<eq_name>_<Initial|Optimized>*) goes
+to the working directory, never over the run's own; the figure to
+figs/<eq_name>_compare_itg_gb.pdf. The test flux follows the configuration's
+test_flux.
 """
 
+import argparse
 import os
 import sys
 
-here = os.path.dirname(os.path.abspath(__file__))
-driver = os.path.abspath(
-    sys.argv[1]
-    if len(sys.argv) > 1
-    else os.path.join(here, "desc-optimize-itg-flux.py")
-)
-family = os.path.abspath(
-    sys.argv[2]
-    if len(sys.argv) > 2
-    else os.path.join(here, "eq_itg_flux_no_nc_all_equilibria.h5")
-)
-outdir = here
-os.chdir(os.path.dirname(driver))
-# the driver appends a relative "..", which the chdir to outdir below would break
-sys.path.insert(0, os.path.dirname(os.path.dirname(driver)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
 
-src = open(driver).read()
-cut = src.index("# Built once, on the initial equilibrium")
-ns = {"__name__": "__setup__", "__file__": driver}
-exec(compile(src[:cut], driver, "exec"), ns)
+import base_config
+
+p = argparse.ArgumentParser(
+    description=__doc__.split("\n\n")[0],
+    formatter_class=argparse.RawDescriptionHelpFormatter,
+)
+p.add_argument("name", help="a desc-optimize.py configuration, NAME or NAME:STAGE")
+p.add_argument("index", nargs="?", type=int, help="the stage of a staged entry")
+p.add_argument("--configs", help="the configs file (default paper/configs.py)")
+p.add_argument("--run-dir", default=".", help="where the run's outputs are")
+args = p.parse_args()
+
+if args.configs:
+    base_config.use_configs(args.configs)
+name, index = (
+    base_config.split_name(args.name) if args.index is None else (args.name, args.index)
+)
+cfg = base_config.get_config(name, index)
+if not cfg["use_itg"]:
+    sys.exit(f"{args.name} runs without the ITG term (use_itg)")
+if cfg["test_flux"]:
+    os.environ["TEST_STELLARATOR"] = "true"
 
 import numpy as np
 import jax
@@ -59,58 +72,96 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from netCDF4 import Dataset
+
+import aux_setup
+from config import field_norm_from_eq
+from itg_wrapper import (
+    A_OVER_LT_RANGE,
+    itg_at,
+    itg_field_lines,
+    itg_rho_at_nodes,
+    make_itg_builder,
+)
 from manta.jax import State
-from itg_wrapper import make_itg_builder, itg_at, itg_rho_at_nodes, A_OVER_LT_RANGE
 from stellarator_multichannel import StellaratorTransport
 from stellarator_state import StellaratorState
+from yancc_wrapper import yancc_data
 
-os.chdir(outdir)  # MaNTA writes its output to the cwd
-
+out = aux_setup.outputs(cfg)
+eq_name = out["eq_name"]
+family = os.path.join(args.run_dir, out["family_file"])
+if not os.path.exists(family):
+    sys.exit(f"{args.name}: no {family} (see --run-dir)")
 fam = desc.io.load(family)
 eq_init = fam[0]
 eq_final = fam[-1]
-st_config = ns["st_config"]
-# itg_builder = make_itg_builder(st_config, eq_init, ns["rho_upper"])
+print(f"{args.name}: {family}")
 
-rho = jnp.linspace(0.05, 0.9, 37)
+st_config = aux_setup.stellarator_config(cfg)
+rho_upper = cfg["grid"]["rho_upper"]
+nodes, points = aux_setup.grid(cfg)
+yancc_rho = jnp.array(points)
+yancc_ntheta, yancc_nzeta, yancc_res = aux_setup.yancc_settings(cfg)
+# the optimiser's normalisation, from the family's first equilibrium
+normalization = {"n0": cfg["n0_norm"], **field_norm_from_eq(eq_init)}
+objective = base_config.objective_spec(cfg)["manta"]
+itg_alpha = itg_field_lines(cfg["itg_field_lines"])
+
+
+def normalized(config):
+    return {**config, "Normalization": normalization, "Objective": objective}
+
+
+rho = jnp.linspace(0.05, rho_upper, 37)
 aLT_scan = jnp.linspace(*A_OVER_LT_RANGE, 291)
 
 
 def solve(eq, name):
-    yw = ns["yancc_data"].from_eq(
-        ns["yancc_rho"],
-        eq=eq,
-        nt=ns["yancc_ntheta"],
-        nz=ns["yancc_nzeta"],
-        **ns["yancc_res"],
+    yw = yancc_data.from_eq(
+        yancc_rho, eq=eq, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
     )
-    solver = {**ns["initial_solver_config"], "OutputFilename": "marginal_" + name}
-    config = ns["normalized"]({"Stellarator": st_config, "Solver": solver})
-    itg_builder = make_itg_builder(st_config, eq, ns["rho_upper"])
+    itg_builder = make_itg_builder(
+        st_config, eq, rho_upper, rho=itg_rho_at_nodes(points), alpha=itg_alpha
+    )
     itg = itg_at(itg_builder, eq.params_dict)
-    st = StellaratorTransport(config, yancc_wrapper=yw, itg=itg)
-    ok = st.run()
-    print(f"{name}: solve converged = {bool(ok)}", flush=True)
+    # the run's first solve, target-ramp and all, under names of its own so
+    # the run's _acc state is never touched
+    run_cfg = {**cfg, "eq_name": f"marginal_{eq_name}_{name}"}
+    st = aux_setup.ramp_solve(
+        run_cfg,
+        st_config,
+        nodes,
+        lambda c: StellaratorTransport(normalized(c), yancc_wrapper=yw, itg=itg),
+    )
+    print(f"{name}: solve converged", flush=True)
+    nc_file = aux_setup.outputs(run_cfg)["fname"] + "_acc.nc"
 
-    data = Dataset("marginal_" + name + ".nc")
-    x = np.asarray(data.variables["x"][:])
-    grp = next(g for g in data.groups.values() if "u" in g.variables)
-    u = np.asarray(grp.variables["u"][-1, :])
-    q = np.asarray(grp.variables["q"][-1, :])
-    data.close()
-    ui = np.interp(np.asarray(rho), x, u)
-    dui = np.interp(np.asarray(rho), x, q)
+    r = np.asarray(rho)
+    with Dataset(nc_file) as data:
+        x = np.asarray(data.variables["x"][:])
+
+        def at(group, var):
+            return np.interp(r, x, np.asarray(data.groups[group].variables[var][-1, :]))
+
+        # the variables in MaNTA's order: [n, Ti, Te] with the density
+        # evolving, else the ion energy alone
+        groups = (
+            ["Density", "IonEnergy", "ElectronEnergy"]
+            if cfg["evolve_density"]
+            else ["IonEnergy"]
+        )
+        u = np.stack([at(g, "u") for g in groups], 1)
+        q = np.stack([at(g, "q") for g in groups], 1)
+        if not cfg["evolve_density"]:
+            aux = np.zeros((len(r), 0))
+        elif "Er" in data.groups:
+            aux = at("Er", "u")[:, None]
+        else:
+            aux = np.interp(r, x, np.asarray(data.variables["Er"][-1, :]))[:, None]
 
     _, vp, vpp = yw.get_fields_at_rho(rho)
-    z = jnp.zeros((len(rho), 1))
-    state = State(
-        jnp.asarray(ui)[:, None],
-        jnp.asarray(dui)[:, None],
-        z,
-        z,
-        jnp.zeros((len(rho), 0)),
-        [],
-    )
+    z = jnp.zeros(u.shape)
+    state = State(jnp.asarray(u), jnp.asarray(q), z, z, jnp.asarray(aux), [])
     s = StellaratorState.from_state_vmap(state, rho, vp, vpp, st.params)
     aLT = -s.dTidrho / s.Ti
     aLn = -s.dndrho / s.n
@@ -158,6 +209,6 @@ for a in axs:
     a.set_xlabel(r"$\rho$")
     a.legend(fontsize=7)
 fig.tight_layout()
-os.makedirs(os.path.join(outdir, "figs"), exist_ok=True)
-fig.savefig(os.path.join(outdir, "figs", "compute_itg_gb.pdf"), dpi=500)
-# print("\nwrote", os.path.join(outdir, "figs", "marginal.png"))
+os.makedirs("figs", exist_ok=True)
+fig.savefig(f"figs/{eq_name}_compare_itg_gb.pdf", dpi=500)
+print(f"wrote figs/{eq_name}_compare_itg_gb.pdf")
