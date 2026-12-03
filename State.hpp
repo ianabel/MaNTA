@@ -6,6 +6,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #ifdef DEBUG
 // Eigen error messages are very unhelpful so we make our own
@@ -224,22 +225,51 @@ private:
   Vector m_Scalars;
 };
 
-class GlobalState {
+/*
+    The physics' inputs and its derivatives at every node, (nVars x nPoints).
+
+    Two kinds, which differ only in their global scalars:
+
+      * GlobalState (PerPointScalars = false): a state, or the derivative of a
+        global functional of one -- ScalarGPrime's dG, a field model's dR, an
+        objective's dg. The scalars block is one Vector: the solution's mu, or
+        dG/dmu, which has no per-point meaning.
+
+      * GlobalStateDerivative (true): the derivative of a *pointwise* function
+        -- a flux, a source, an auxiliary G -- at every node. Its other blocks
+        are already per point (column p is d(f at x_p)/d(u at x_p)), and so is
+        this one: d(f at x_p)/d(mu) is column p of an (nScalars x nPoints)
+        Matrix. A single Vector here used to keep one point's row of a batched
+        derivative and drop the rest, which is why the source-scalar coupling
+        had to be asked for again, point by point, through dSources_dScalars.
+
+    The per-point block is *empty* until something fills it, in the way
+    m_VariableDot is: hasScalarDerivatives() says whether the case supplied
+    it, and SystemSolver::evaluateScalarCoupling falls back to the pointwise
+    dSources_dScalars when it did not. The role is fixed at compile time, so
+    nothing has to inspect a shape to learn which kind it holds.
+*/
+template <bool PerPointScalars>
+class GlobalStateT {
 public:
-  GlobalState() = default;
+  using ScalarStorage = std::conditional_t<PerPointScalars, Matrix, Vector>;
+
+  GlobalStateT() = default;
 
   /// Zeroed for the same reason State is: SystemSolver builds a fresh
-  /// GlobalStateMatrix for every Jacobian evaluation and hands its columns
+  /// GlobalDerivativeArray for every Jacobian evaluation and hands its columns
   /// straight to dSigmaFn_du and friends as out-parameters.
-  explicit GlobalState(Index nCells, Index k, Index nv, Index ns = 0,
-                       Index naux = 0, Index ngeom = 0) noexcept
+  explicit GlobalStateT(Index nCells, Index k, Index nv, Index ns = 0,
+                        Index naux = 0, Index ngeom = 0) noexcept
       : nCells(nCells), k(k), nVars(nv), nScalars(ns), nAux(naux), nGeom(ngeom) {
     m_Variable.setZero(nVars, nCells * (k + 1));
     m_Derivative.setZero(nVars, nCells * (k + 1));
     m_Flux.setZero(nVars, nCells * (k + 1));
     m_Aux.setZero(nAux, nCells * (k + 1));
     m_Geometry.setZero(nGeom, nCells * (k + 1));
-    m_Scalars.setZero(nScalars);
+    // A derivative's per-point block is left empty: see the class comment.
+    if constexpr (!PerPointScalars)
+      m_Scalars.setZero(nScalars);
   }
 
   void setWithState(Index i, const State &s) {
@@ -250,7 +280,14 @@ public:
       m_VariableDot.col(i) = s.udot();
     m_Aux.col(i) = s.phi();
     m_Geometry.col(i) = s.geom();
-    m_Scalars = s.scalars();
+    if constexpr (PerPointScalars) {
+      // Only into a block something has sized: an unfilled one stays empty,
+      // so the solver still knows to ask the pointwise hook.
+      if (hasScalarDerivatives())
+        m_Scalars.col(i) = s.scalars();
+    } else {
+      m_Scalars = s.scalars();
+    }
   }
 
   // Return state at point i
@@ -269,7 +306,12 @@ public:
       out.udot() = m_VariableDot.col(i);
     out.phi() = m_Aux.col(i);
     out.geom() = m_Geometry.col(i);
-    out.scalars() = m_Scalars;
+    if constexpr (PerPointScalars) {
+      if (hasScalarDerivatives())
+        out.scalars() = m_Scalars.col(i);
+    } else {
+      out.scalars() = m_Scalars;
+    }
 
     return out;
   }
@@ -279,7 +321,7 @@ public:
 
   /// A zeroed state of this one's shape, for a derivative hook's out-parameter
   /// when only a state of that shape is to hand.
-  GlobalState zeroedLike() const { return GlobalState(nCells, k, nVars, nScalars, nAux, nGeom); }
+  GlobalStateT zeroedLike() const { return GlobalStateT(nCells, k, nVars, nScalars, nAux, nGeom); }
 
   /*
       Give this state the time derivatives of the variables.
@@ -323,7 +365,7 @@ public:
   Matrix const &GeometryMatrix() const { return m_Geometry; }
 
   // This is mainly for copying from python
-  GlobalState &operator=(const GlobalState &other) {
+  GlobalStateT &operator=(const GlobalStateT &other) {
     checkShapeAndSet(m_Variable, other.Variable(), "Variable");
     checkShapeAndSet(m_Derivative, other.Derivative(), "Derivative");
     checkShapeAndSet(m_Flux, other.Flux(), "Flux");
@@ -345,8 +387,21 @@ public:
     // disable globally, so at the time only clang reported it. It was the sole
     // thing standing between this codebase and a clean clang build. That blanket
     // suppression is long gone, and -Wall now catches this on either compiler.
-    if (nScalars > 0)
-    {
+    if constexpr (PerPointScalars) {
+      // Copied whether or not the source has them, unlike VariableDot above:
+      // the solver never fills this block itself, so an empty source means
+      // "not supplied" and must not leave an earlier evaluation's values here.
+      if (other.hasScalarDerivatives() &&
+          (other.Scalars().rows() != nScalars ||
+           other.Scalars().cols() != m_Variable.cols()))
+        throw std::runtime_error(
+            "Shape of input per-point scalar derivatives must be (nScalars, "
+            "nPoints) = (" + std::to_string(nScalars) + ", " +
+            std::to_string(m_Variable.cols()) + "), not (" +
+            std::to_string(other.Scalars().rows()) + ", " +
+            std::to_string(other.Scalars().cols()) + ")");
+      m_Scalars = other.Scalars();
+    } else if (nScalars > 0) {
       if (m_Scalars.size() != other.Scalars().size())
         throw std::runtime_error("Shape of input scalar array must match "
                                  "nScalars (length of input = " +
@@ -410,10 +465,27 @@ public:
   */
 
   /*
-      Scalars
+      Scalars: a Vector for a state, the (nScalars x nPoints) per-point block
+      for a derivative -- see the class comment.
   */
-  Vector &Scalars() { return m_Scalars; }
-  const Vector &Scalars() const { return m_Scalars; }
+  ScalarStorage &Scalars() { return m_Scalars; }
+  const ScalarStorage &Scalars() const { return m_Scalars; }
+
+  /// Whether a derivative's per-point scalar block was filled: nScalars x
+  /// nPoints, as against the empty block it is born with. Always true for a
+  /// state with scalars, whose Vector is sized at construction.
+  bool hasScalarDerivatives() const {
+    if constexpr (PerPointScalars)
+      return nScalars > 0 && m_Scalars.cols() > 0;
+    else
+      return m_Scalars.size() > 0;
+  }
+
+  /// Size a derivative's per-point block, zeroed, for a hook that fills it a
+  /// column at a time (TransportSystem::dSources' pointwise loop).
+  void zeroScalarDerivatives() requires PerPointScalars {
+    m_Scalars.setZero(nScalars, m_Variable.cols());
+  }
 
   size_t size() const { return static_cast<size_t>(nCells * (k + 1)); }
 
@@ -438,12 +510,15 @@ public:
     nVars = m_Variable.rows();
     nAux = m_Aux.rows();
     nGeom = m_Geometry.rows();
-    nScalars = m_Scalars.size();
+    if constexpr (PerPointScalars)
+      nScalars = m_Scalars.rows();
+    else
+      nScalars = m_Scalars.size();
     nCells = m_Variable.cols();
     k = 0;
   }
 
-  friend class GlobalStateMatrix;
+  template <class> friend class GlobalDerivativeArrayT;
 
 private:
   // We hold global state data in matrices that are (nVars x nPoints).
@@ -455,14 +530,18 @@ private:
   Matrix m_Variable, m_Derivative, m_Flux, m_Aux, m_Geometry;
   Matrix m_VariableDot;
 
-  // Scalars are global so this is just a vector
-  Vector m_Scalars;
+  // A Vector for a state; (nScalars x nPoints), empty until filled, for a
+  // derivative. See the class comment.
+  ScalarStorage m_Scalars;
 
   // Hold sizes internally for checking & preallocating memory.
   // Initialised here because the default constructor is used by the pybind11
   // type caster; leaving them indeterminate made size() unpredictable.
   Index nCells = 0, k = 0, nVars = 0, nScalars = 0, nAux = 0, nGeom = 0;
 };
+
+using GlobalState = GlobalStateT<false>;
+using GlobalStateDerivative = GlobalStateT<true>;
 
 /*
     Helpers for the scalar constraint hooks.
@@ -515,26 +594,38 @@ constexpr Index Upper = 1;
 
 } // namespace ScalarHooks
 
-// Wrapper class to make Jacobian computation cleaner
-// In general, this class will be holding derivative data and not state data
-class GlobalStateMatrix {
+/*
+    One derivative record per row (variable, scalar, field unknown), to make
+    Jacobian assembly cleaner. Two kinds, after their element:
+
+      * GlobalDerivativeArray holds GlobalStateDerivatives: d(flux, source, aux G)
+        at every node, whose scalar block is per point. What
+        ComputePhysicsDerivatives and ComputeSourceTimeDerivatives fill.
+
+      * FunctionalDerivativeArray holds GlobalStates: the derivatives of a
+        global functional of the state -- ScalarGPrime's dG_s, a field model's
+        FieldResidualPrime dR_m -- whose scalar block is one Vector, dG_s/dmu
+        or dR_m/dmu, the row of N or its field counterpart.
+*/
+template <class Element>
+class GlobalDerivativeArrayT {
 public:
-  GlobalStateMatrix(Index nVars) noexcept : nVars(nVars) {
+  GlobalDerivativeArrayT(Index nVars) noexcept : nVars(nVars) {
     m_data.reserve(nVars);
   };
 
-  GlobalStateMatrix(const GlobalStateMatrix &other) {
+  GlobalDerivativeArrayT(const GlobalDerivativeArrayT &other) {
     nVars = other.nVars;
     m_data = other.m_data;
   }
 
-  GlobalStateMatrix(GlobalStateMatrix &&other) noexcept {
+  GlobalDerivativeArrayT(GlobalDerivativeArrayT &&other) noexcept {
     nVars = other.nVars;
     m_data = std::move(other.m_data);
   }
 
-  GlobalStateMatrix &operator=(const GlobalStateMatrix &other) = default;
-  GlobalStateMatrix &operator=(GlobalStateMatrix &&other) noexcept = default;
+  GlobalDerivativeArrayT &operator=(const GlobalDerivativeArrayT &other) = default;
+  GlobalDerivativeArrayT &operator=(GlobalDerivativeArrayT &&other) noexcept = default;
 
   /// `nGeom` gives each row geometry slots, for a derivative hook that reports
   /// d(row)/d(geometry) beside d(row)/d(state): the scalar constraints'
@@ -544,13 +635,13 @@ public:
     m_data.emplace_back(nCells, k, nVars, nScalars, nAux, nGeom);
   }
 
-  GlobalStateMatrix &operator=(const std::vector<GlobalState> &other) {
+  GlobalDerivativeArrayT &operator=(const std::vector<Element> &other) {
     nVars = other.size();
     m_data = other;
     return *this;
   }
 
-  void add(const GlobalState &g_in) { m_data.push_back(g_in); }
+  void add(const Element &g_in) { m_data.push_back(g_in); }
   /*
       Returns vector of Matrix for per-cell operations, index like
      Variable[Var1](Var2, i), where i is within-cell index
@@ -589,15 +680,27 @@ public:
     }
     return out;
   }
-  GlobalState &operator[](Index var) { return m_data[var]; }
-  GlobalState const &operator[](Index var) const { return m_data[var]; }
+  Element &operator[](Index var) { return m_data[var]; }
+  Element const &operator[](Index var) const { return m_data[var]; }
 
   const Index size() const { return nVars; }
 
 private:
-  std::vector<GlobalState> m_data;
+  std::vector<Element> m_data;
 
   Index nVars;
 };
+
+using GlobalDerivativeArray = GlobalDerivativeArrayT<GlobalStateDerivative>;
+using FunctionalDerivativeArray = GlobalDerivativeArrayT<GlobalState>;
+
+// The old name, for out-of-tree cases: it meant what GlobalDerivativeArray
+// does wherever ComputePhysicsDerivatives and ComputeSourceTimeDerivatives
+// take it. ScalarGPrime and FieldResidualPrime now take a
+// FunctionalDerivativeArray, so a case still spelling those GlobalStateMatrix
+// fails to compile at its `override` rather than silently hiding the hook.
+using GlobalStateMatrix [[deprecated("GlobalStateMatrix is GlobalDerivativeArray; "
+                                     "ScalarGPrime and FieldResidualPrime take a "
+                                     "FunctionalDerivativeArray")]] = GlobalDerivativeArray;
 
 #endif

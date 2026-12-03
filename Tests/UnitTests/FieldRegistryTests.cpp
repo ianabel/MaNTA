@@ -31,7 +31,7 @@ namespace
                            std::vector<Position> const &, Vector const &, Time) override {}
         void Geometry(VectorRef, Vector const &, Position, Time) override {}
         void dGeometry_dpsi(MatrixRef, Vector const &, Position, Time) override {}
-        void FieldResidualPrime(GlobalStateMatrix &, GlobalStateMatrix &, MatrixRef, MatrixRef,
+        void FieldResidualPrime(FunctionalDerivativeArray &, FunctionalDerivativeArray &, MatrixRef, MatrixRef,
                                 Vector const &, Vector const &, GlobalState const &,
                                 std::vector<Position> const &, Vector const &, Time) override {}
         void InitialFieldValue(VectorRef) override {}

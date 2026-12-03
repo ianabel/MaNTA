@@ -245,7 +245,7 @@ Three things to know:
   unannotated Python and mypy skips unannotated defs without it.
 * Two bindings were removed to keep the generated stub valid:
   `TransportSystem::ScalarGPrime` and `ComputePhysicsDerivatives` both take
-  `GlobalStateMatrix`, which has no Python type, so the bound base methods were
+  `GlobalDerivativeArray`, which has no Python type, so the bound base methods were
   never callable from Python — they only put unresolvable names in the stub.
   `registerPhysicsCase` is `def`d after `TomlValue` for the same reason:
   pybind11 renders a `std::function` parameter from the types registered at that

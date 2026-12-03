@@ -251,7 +251,7 @@ public:
         out(0, 0) = std::cos(std::numbers::pi * x);
     }
 
-    void FieldResidualPrime(GlobalStateMatrix &dR, GlobalStateMatrix &, MatrixRef dRdpsi,
+    void FieldResidualPrime(FunctionalDerivativeArray &dR, FunctionalDerivativeArray &, MatrixRef dRdpsi,
                             MatrixRef dRddpsidt, Vector const &, Vector const &,
                             GlobalState const &, std::vector<Position> const &,
                             Vector const &weights, Time) override

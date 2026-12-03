@@ -532,7 +532,26 @@ cannot tell a derivative that is structurally zero from one that was forgotten.
 Declare ``scalars`` in the spec and implement two hooks, plus
 ``InitialScalarValue``, ``InitialScalarDerivative`` (consulted only for
 differential scalars) and ``dSources_dScalars`` — which is indexed by
-**scalar**, not by variable:
+**scalar**, not by variable.
+
+``dSources_dScalars`` is what the default batched ``dSources`` calls, point by
+point, to fill the source derivative's per-point scalar block: a
+``GlobalStateDerivative``'s ``Scalars()`` is ``(nScalars, nPoints)``, column
+:math:`p` being :math:`\partial S_i(x_p)/\partial \mu`, where a
+``GlobalState``'s is the one vector of global unknowns. The solver builds the
+source–scalar coupling from that block. A case that overrides
+``ComputePhysicsDerivatives`` may fill it there itself (``zeroScalarDerivatives()``,
+then a column per point), and then need not implement ``dSources_dScalars`` at
+all; a batched case that leaves it empty is asked for ``dSources_dScalars`` point
+by point instead.
+
+The derivative records come in two kinds, after what they differentiate. A
+``GlobalDerivativeArray`` holds the derivatives of a pointwise function — a
+flux, a source, an auxiliary ``G`` — at every node, and is what
+``ComputePhysicsDerivatives`` fills. A ``FunctionalDerivativeArray`` holds the
+derivatives of a global functional — ``ScalarGPrime``'s :math:`G_s`, a field
+model's :math:`R_m` — whose ``Scalars()`` is the one vector
+:math:`\partial G_s/\partial\mu`, the row of :math:`N`:
 
 .. code-block:: cpp
 
@@ -540,7 +559,7 @@ differential scalars) and ``dSources_dScalars`` — which is indexed by
                  std::vector<Position> const &abscissae, Values const &weights,
                  Matrix const &phiBoundary, Time t) override;
 
-   void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot,
+   void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot,
                      GlobalState const &y, GlobalState const &ydot,
                      std::vector<Position> const &abscissae, Values const &weights,
                      Matrix const &phiBoundary, Time t) override;
@@ -666,7 +685,7 @@ rows. :math:`q = \partial_x u` is a definition rather than a physical relation,
 and a geometry-dependent boundary condition is out of scope.
 
 The three hooks are **pointwise only**. ``dSigma`` and ``dSources``, the batched
-wrappers below, loop over ``GlobalStateMatrix``'s ``Variable``/``Derivative``/
+wrappers below, loop over ``GlobalDerivativeArray``'s ``Variable``/``Derivative``/
 ``Flux``/``Aux`` slices and there is no ``Geometry`` slice; the coupling
 assembly calls the pointwise hooks directly instead.
 
@@ -821,7 +840,9 @@ The kinds, for :math:`N` cells at degree :math:`k`:
      - :math:`N(k+1)` whatever ``Superconvergent`` says
      - per residual, per Jacobian build; once per run per differential scalar
    * - ``ScalarCoupling``, ``FieldCoupling``
-     - pointwise ``dSources_dScalars``; the three ``*_dGeometry`` hooks, or, for a
+     - pointwise ``dSources_dScalars`` (from the default batched ``dSources``, or
+       directly when a batched case leaves its per-point scalar block empty);
+       the three ``*_dGeometry`` hooks, or, for a
        case declaring ``GeometryDerivatives::Differenced``, ``ComputePhysics``
        :math:`n_{geom} + 1` times
      - as ``Residual``
