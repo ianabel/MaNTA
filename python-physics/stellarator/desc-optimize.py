@@ -184,8 +184,8 @@ yancc_wrapper = yancc_data.from_eq(
 )
 
 # fixed from here on: every run below, and the objective, use these numbers
-normalization = {"n0": cfg["n0_norm"], **field_norm_from_eq(eq_init)}
-print(f"Normalization from the initial equilibrium: {normalization}")
+normalization = {"n0": cfg["n0_norm"], **field_norm_from_eq(eqs[0])}
+print(f"Normalization from the first equilibrium: {normalization}")
 
 
 def normalized(config):

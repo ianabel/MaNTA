@@ -102,7 +102,7 @@ NODE_GRID = Grid(np.stack([points_np, 0 * points_np, 0 * points_np], 1))
 pressure_rho = jnp.concatenate([jnp.zeros(1), yancc_rho, jnp.ones(1)])
 zero_pressure = SplineProfile(jnp.zeros_like(pressure_rho), pressure_rho)
 from_family = os.path.exists(out_names["family_file"])
-_, eq = aux_setup.starting_equilibrium(cfg, zero_pressure, from_family)
+eqs, eq = aux_setup.starting_equilibrium(cfg, zero_pressure, from_family)
 print(
     "starting from "
     + (
@@ -122,9 +122,9 @@ if do_bootstrap and not (
 aux_setup.solve_tight(eq, cfg)
 eq_start = eq.copy()
 
-# fixed throughout, as in the optimiser: from the starting equilibrium
-normalization = {"n0": cfg["n0_norm"], **field_norm_from_eq(eq_start)}
-print(f"Normalization from the starting equilibrium: {normalization}")
+# fixed throughout, and the optimiser's: from the family's first equilibrium
+normalization = {"n0": cfg["n0_norm"], **field_norm_from_eq(eqs[0])}
+print(f"Normalization from the first equilibrium: {normalization}")
 
 
 def normalized(config):

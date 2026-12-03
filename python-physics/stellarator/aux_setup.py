@@ -160,7 +160,9 @@ def starting_equilibrium(cfg, pressure, from_family):
         eqs = EquilibriaFamily(desc.io.load(cfg["eq_in"])[-1].copy())
         return eqs, eqs[-1].copy()
     eq = default_equilibrium(cfg, pressure)
-    return EquilibriaFamily(eq), eq
+    # a copy to work on, as above: eq.optimize works in place, and the
+    # family's first must stay the start (the normalization is read from it)
+    return EquilibriaFamily(eq), eq.copy()
 
 
 def change_desc_resolution(eq, cfg):
