@@ -60,8 +60,7 @@ name, index = (
 cfg = base_config.get_config(name, index)
 if not cfg["use_itg"]:
     sys.exit(f"{args.name} runs without the ITG term (use_itg)")
-if cfg["test_flux"]:
-    os.environ["TEST_STELLARATOR"] = "true"
+base_config.apply_test_flux(cfg)
 
 import numpy as np
 import jax
@@ -121,7 +120,9 @@ def solve(eq, name):
         yancc_rho, eq=eq, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
     )
     itg_builder = make_itg_builder(
-        st_config, eq, rho_upper, rho=itg_rho_at_nodes(points), alpha=itg_alpha
+        st_config, eq, rho_upper, rho=itg_rho_at_nodes(points),
+        alpha=itg_alpha,
+        gate_width=cfg["itg_gate_width"],
     )
     itg = itg_at(itg_builder, eq.params_dict)
     # the run's first solve, target-ramp and all, under names of its own so

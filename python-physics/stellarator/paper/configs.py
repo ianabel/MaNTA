@@ -72,6 +72,9 @@ CONFIGS = {
     "eq_aux_itg_test": {
         "description": "ITG on, density fixed, T = 10 keV; under the test flux",
         "test_flux": True,
+        # a tenth of the default, so the ITG term carries the heat and sets
+        # the profile; at 0.25 the profile barely moved over the optimisation
+        "test_flux_D": 0.025,
         "evolve_density": False,
         "use_itg": True,
         "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
@@ -79,8 +82,10 @@ CONFIGS = {
         "grid": {"npoints": 6, "atol": 1e-4},
         # straight to the target, no intermediate rungs
         "target_ramp_steps": 1,
-        # the fixed density profile: 1e20 on the axis, a quarter at the edge
-        "stellarator": {"alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.25},
+        # the fixed density profile: 1e20 on the axis, half at the edge. A
+        # quarter made a/Ln ~ a/LT outside rho 0.6 (20 at the edge, outside
+        # the network's training box), which stabilised the ITG
+        "stellarator": {"alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.5},
         "yancc": {
             "ntheta": 33,
             "nzeta": 33,

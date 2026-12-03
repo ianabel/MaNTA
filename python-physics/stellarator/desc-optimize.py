@@ -202,7 +202,9 @@ def normalized(config):
 # the field lines the ITG flux averages over
 itg_alpha = itg_field_lines(cfg["itg_field_lines"])
 itg_builder = make_itg_builder(
-    st_config, eq_init, rho_upper, rho=itg_rho_at_nodes(points), alpha=itg_alpha
+    st_config, eq_init, rho_upper, rho=itg_rho_at_nodes(points),
+    alpha=itg_alpha,
+    gate_width=cfg["itg_gate_width"],
 )
 
 # what this run was, beside its outputs
@@ -365,7 +367,9 @@ if (pressure_consistency and not continue_pressure) or (
     # the ITG proxy holds the profile layout of the equilibrium it was built
     # on, and the profiles have just changed
     itg_builder = make_itg_builder(
-        st_config, eq, rho_upper, rho=itg_rho_at_nodes(points), alpha=itg_alpha
+        st_config, eq, rho_upper, rho=itg_rho_at_nodes(points),
+        alpha=itg_alpha,
+        gate_width=cfg["itg_gate_width"],
     )
     # The accepted state converged on the equilibrium before its profiles
     # were set, and the optimisation starts from the one after: restarted on

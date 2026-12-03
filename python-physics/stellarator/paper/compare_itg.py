@@ -49,8 +49,7 @@ name, index = (
 cfg = base_config.get_config(name, index)
 if not cfg["use_itg"]:
     sys.exit(f"{args.name} runs without the ITG term (use_itg)")
-if cfg["test_flux"]:
-    os.environ["TEST_STELLARATOR"] = "true"
+base_config.apply_test_flux(cfg)
 
 import desc.io
 import jax
@@ -154,6 +153,7 @@ builder = make_itg_builder(
     eq_initial,
     rho_upper,
     alpha=itg_field_lines(cfg["itg_field_lines"]),
+    gate_width=cfg["itg_gate_width"],
 )
 
 for eq, label, color in zip(

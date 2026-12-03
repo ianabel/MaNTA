@@ -67,6 +67,11 @@ BASE = {
     # the analytic test flux in place of yancc (TEST_STELLARATOR; also
     # --test-flux)
     "test_flux": False,
+    # the test flux's diffusivity (dke_sol.test_flux, V' D dT/drho). It
+    # depends on the geometry only through V', so the optimiser can hardly
+    # move it: kept large it sets the profile alone, and an ITG term beside
+    # it carries little and limits nothing. Lower it for the ITG to matter.
+    "test_flux_D": 0.25,
     # --- the operating point ----------------------------------------------
     # With source_scalars, the solve holds the particle and heated-channel
     # content of the initial profile fixed; these are that profile's axis
@@ -103,6 +108,12 @@ BASE = {
     # coarser than 8, which is within 5% of a converged surface average, but
     # each line costs GPU memory in the Jacobian's pullback
     "itg_field_lines": 4,
+    # the ITG flux is gated off with its drive, Q x^2 / (x^2 + w^2) for
+    # x = a/LT > 0 and zero below (itg_wrapper.ITGFlux._Q), so the network's
+    # drive-free flux cannot hold a hollow profile; 0 for none. Narrow: at
+    # 0.1 the first solve of eq_aux_itg_test failed at every test_flux_D
+    # tried, at 0.02 it converges and the gate acts only on reversed gradients
+    "itg_gate_width": 0.02,
     # geometric steps from the initial profile's own values to the targets
     # in the initial solve; see the runner for why
     "target_ramp_steps": 3,
@@ -460,6 +471,10 @@ def _check(cfg):
         )
     if not isinstance(cfg["eq_in_index"], int):
         raise ValueError(f"eq_in_index {cfg['eq_in_index']!r}: an integer")
+    if not cfg["test_flux_D"] > 0:
+        raise ValueError(f"test_flux_D {cfg['test_flux_D']!r}: positive")
+    if not cfg["itg_gate_width"] >= 0:
+        raise ValueError(f"itg_gate_width {cfg['itg_gate_width']!r}: 0 or more")
     n_lines = cfg["itg_field_lines"]
     if not isinstance(n_lines, int) or n_lines < 1:
         raise ValueError(f"itg_field_lines {n_lines!r}: a positive integer")
@@ -616,6 +631,14 @@ def cli(description, append_flag=False):
         print(json.dumps(cfg, indent=2))
         sys.exit(0)
     print(f"configuration {run_label}")
+    apply_test_flux(cfg)
+    return args, cfg, run_label
+
+
+def apply_test_flux(cfg):
+    """Set the environment the test flux is read from (TEST_STELLARATOR, and
+    its diffusivity STELLARATOR_TEST_D) when cfg runs it. Call before
+    stellarator_multichannel is imported: dke_sol reads both at import."""
     if cfg["test_flux"]:
         os.environ["TEST_STELLARATOR"] = "true"
-    return args, cfg, run_label
+        os.environ["STELLARATOR_TEST_D"] = repr(float(cfg["test_flux_D"]))

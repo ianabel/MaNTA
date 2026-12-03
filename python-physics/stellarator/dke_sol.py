@@ -1,3 +1,4 @@
+import os
 from typing import Callable
 import jax.numpy as jnp
 import equinox as eqx
@@ -287,7 +288,9 @@ def dke_field_jac(
 Linear diffusion with the same signature as above for testing purposes
 """
 
-_TEST_D = 0.25
+# STELLARATOR_TEST_D overrides it: base_config sets it from a run's
+# test_flux_D
+_TEST_D = float(os.environ.get("STELLARATOR_TEST_D", "0.25"))
 
 
 def test_flux(

@@ -142,6 +142,7 @@ def transport_on(e, config):
         rho_upper,
         rho=itg_rho_at_nodes(points),
         alpha=itg_field_lines(cfg["itg_field_lines"]),
+        gate_width=cfg["itg_gate_width"],
     )
     return StellaratorTransport(
         normalized(config), yancc_wrapper=yw, itg=itg_at(builder, e.params_dict)

@@ -140,6 +140,8 @@ class ITGFlux(eqx.Module):
     Q_floor: Float[Array, ""]  # network's lower clip, in Q_gB
     floor_width: Float[Array, ""]  # softplus width for floor="subtract"
     floor: str = eqx.field(static=True)
+    # the flux's gate in a/LT (`_Q`): 0 for none
+    gate_width: float = eqx.field(static=True, default=0.0)
 
     def signals_at(self, x, signals=None):
         """The tabulated signals interpolated to radius `x` (or to each of `x`).
@@ -170,6 +172,7 @@ class ITGFlux(eqx.Module):
         """Q / Q_gB from one point's signals, averaged over its field lines."""
         from desc.compute._turbulence import _cyclic_invariant_forward
 
+        drive = a_over_LT
         a_over_LT = jnp.clip(a_over_LT, *A_OVER_LT_RANGE)
         a_over_Ln = jnp.clip(a_over_Ln, *A_OVER_LN_RANGE)
         scalars = jnp.broadcast_to(jnp.stack([a_over_LT, a_over_Ln]), (sig.shape[0], 2))
@@ -188,6 +191,17 @@ class ITGFlux(eqx.Module):
         if self.floor == "subtract":
             w = self.floor_width
             Q = w * jax.nn.softplus((Q - self.Q_floor) / w)
+        if self.gate_width > 0:
+            # No drive, no flux. The clip above evaluates a hollow profile at
+            # a/LT = 0, where on some geometries the network still predicts
+            # more than its floor: a drive-free outward flux that the steady
+            # state can only cancel by reversing the gradient (the test flux
+            # then carries heat back in), which the optimiser can exploit.
+            # Gate it: x^2 / (x^2 + d^2) for x = a/LT > 0, zero below --
+            # continuous with its slope at 0, and within 1% of 1 by x = 10 d.
+            x = jnp.maximum(drive, 0.0)
+            d2 = self.gate_width**2
+            Q = Q * x**2 / (x**2 + d2)
         return Q
 
     def normalized_heat_flux(self, x, a_over_LT, a_over_Ln):
@@ -392,7 +406,7 @@ class ITGFluxBuilder:
     that is rounding noise at the 1e-7 level.
     """
 
-    def __init__(self, obj, floor="subtract", floor_width=0.1):
+    def __init__(self, obj, floor="subtract", floor_width=0.1, gate_width=0.0):
         from desc.compute._turbulence import (
             _load_ensemble_weights_cached,
             _load_nn_weights,
@@ -443,6 +457,9 @@ class ITGFluxBuilder:
         self.floor = floor
         self.Q_floor = jnp.asarray(Q_floor)
         self.floor_width = jnp.asarray(floor_width * Q_floor)
+        if gate_width < 0:
+            raise ValueError(f"gate_width {gate_width} is negative")
+        self.gate_width = float(gate_width)
 
     @property
     def rho(self):
@@ -459,13 +476,16 @@ class ITGFluxBuilder:
             Q_floor=self.Q_floor,
             floor_width=self.floor_width,
             floor=self.floor,
+            gate_width=self.gate_width,
         )
 
 
-def make_itg_flux(eq, rho, floor="subtract", floor_width=0.1, **proxy_kwargs):
+def make_itg_flux(
+    eq, rho, floor="subtract", floor_width=0.1, gate_width=0.0, **proxy_kwargs
+):
     """One-shot: build the proxy and evaluate it at `eq`'s own parameters."""
     builder = ITGFluxBuilder(
-        build_itg_proxy(eq, rho, **proxy_kwargs), floor, floor_width
+        build_itg_proxy(eq, rho, **proxy_kwargs), floor, floor_width, gate_width
     )
     return builder(eq.params_dict)
 
@@ -536,6 +556,7 @@ def make_itg_builder(
     n_rho=12,
     n_ensemble=10,
     rho=None,
+    gate_width=0.0,
     **proxy_kwargs,
 ):
     """The ITGFluxBuilder a driver needs, or None when `useITGProxy` is unset.
@@ -550,6 +571,9 @@ def make_itg_builder(
     `rho` are the tabulation radii; `itg_rho_at_nodes(points)` puts one at
     each MaNTA node, which is what an optimisation wants (see there). Without
     it, `n_rho` surfaces evenly spaced from 0.1 to `rho_upper`.
+
+    `gate_width` gates the flux off below a/LT = 0 (see `ITGFlux._Q`); 0,
+    the default here, leaves it ungated.
     """
     if not st_config.get("useITGProxy", False):
         return None
@@ -569,7 +593,7 @@ def make_itg_builder(
         n_ensemble=n_ensemble,
         **proxy_kwargs,
     )
-    return ITGFluxBuilder(proxy)
+    return ITGFluxBuilder(proxy, gate_width=gate_width)
 
 
 def itg_at(builder, params):
