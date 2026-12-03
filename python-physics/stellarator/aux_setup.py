@@ -34,9 +34,12 @@ def grid(cfg):
     """MaNTA's cell boundaries and its physics nodes."""
     g = cfg["grid"]
     rho_upper = g["rho_upper"]
-    nodes = np.concatenate(
-        ([0.0], np.linspace(0.05, 0.99 * rho_upper, g["npoints"] - 1), [rho_upper])
-    )
+    if g["nodes"] is not None:
+        nodes = np.asarray(g["nodes"], dtype=float)
+    else:
+        nodes = np.concatenate(
+            ([0.0], np.linspace(0.05, 0.99 * rho_upper, g["npoints"] - 1), [rho_upper])
+        )
     # here, not at the top: the analysis scripts that read run_files may run
     # where the MaNTA module is not built
     import manta as MaNTA

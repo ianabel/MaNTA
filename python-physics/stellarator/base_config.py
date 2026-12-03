@@ -185,8 +185,12 @@ BASE = {
     },
     # --- MaNTA's grid and tolerances ----------------------------------------
     "grid": {
-        "rho_upper": 0.9,
-        # nodes: 0, npoints - 1 evenly from 0.05 to 0.99 rho_upper, rho_upper
+        # the cell boundaries, by hand: increasing from 0, the last the upper
+        # boundary; npoints is then unused. None: 0, then npoints - 1 evenly
+        # from 0.05 to 0.99 rho_upper, then rho_upper
+        "nodes": None,
+        # None: the last node when nodes are given, else 0.9
+        "rho_upper": None,
         "npoints": 9,
         "degree": 4,
         "tau": 0.5,
@@ -480,6 +484,32 @@ def _check(cfg):
         )
     if cfg["pressure_consistency"]["error_metric"] not in ("beta", "relative"):
         raise ValueError("pressure_consistency.error_metric is beta or relative")
+    _resolve_grid(cfg["grid"])
+
+
+def _resolve_grid(g):
+    """Check hand-given nodes and fill rho_upper in place: what the runners
+    read is always a number."""
+    nodes = g["nodes"]
+    if nodes is None:
+        if g["rho_upper"] is None:
+            g["rho_upper"] = 0.9
+        if g["npoints"] < 2:
+            raise ValueError("grid.npoints is at least 2")
+        return
+    nodes = [float(x) for x in nodes]
+    if len(nodes) < 2 or nodes[0] != 0.0:
+        raise ValueError(f"grid.nodes {nodes}: at least two, the first 0")
+    if any(b <= a for a, b in zip(nodes, nodes[1:])):
+        raise ValueError(f"grid.nodes {nodes}: not strictly increasing")
+    if g["rho_upper"] is None:
+        g["rho_upper"] = nodes[-1]
+    elif g["rho_upper"] != nodes[-1]:
+        raise ValueError(
+            f"grid.nodes ends at {nodes[-1]} but grid.rho_upper is "
+            f"{g['rho_upper']}: drop rho_upper, or make them agree"
+        )
+    g["nodes"] = nodes
 
 
 def cli(description, append_flag=False):
