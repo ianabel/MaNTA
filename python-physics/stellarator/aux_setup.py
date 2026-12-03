@@ -155,12 +155,17 @@ def default_equilibrium(cfg, pressure):
 
 def starting_equilibrium(cfg, pressure, from_family):
     """(family, equilibrium to start from): the last of eq_name's family when
-    from_family (an append), else eq_in's last, else the default surface's."""
+    from_family (an append), else eq_in's equilibrium eq_in_index (its last
+    by default), else the default surface's."""
     if from_family:
         eqs = desc.io.load(outputs(cfg)["family_file"])
         return eqs, eqs[-1].copy()
     if cfg["eq_in"] is not None:
-        eqs = EquilibriaFamily(desc.io.load(cfg["eq_in"])[-1].copy())
+        loaded = desc.io.load(cfg["eq_in"])
+        if hasattr(loaded, "__len__"):
+            # a family, or a file of several (random_equilibria.h5)
+            loaded = loaded[cfg["eq_in_index"]]
+        eqs = EquilibriaFamily(loaded.copy())
         return eqs, eqs[-1].copy()
     eq = default_equilibrium(cfg, pressure)
     # a copy to work on, as above: eq.optimize works in place, and the

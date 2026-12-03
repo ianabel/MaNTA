@@ -56,8 +56,12 @@ BASE = {
     "description": "",
     # output prefix; None: the configuration's name
     "eq_name": None,
-    # start from the last equilibrium in this file; None: from "surface" below
+    # start from an equilibrium in this file (relative to where the run is
+    # made); None: from "surface" below
     "eq_in": None,
+    # which of eq_in's equilibria: -1 the last of a family, k the k-th (one
+    # of random_equilibria.h5, say); ignored for a file holding one
+    "eq_in_index": -1,
     # start from the last equilibrium of eq_name's own family (also --append)
     "append": False,
     # the analytic test flux in place of yancc (TEST_STELLARATOR; also
@@ -454,6 +458,8 @@ def _check(cfg):
         raise ValueError(
             f"objective.iota_bounds {ib!r}: (lower, upper), at most one None"
         )
+    if not isinstance(cfg["eq_in_index"], int):
+        raise ValueError(f"eq_in_index {cfg['eq_in_index']!r}: an integer")
     n_lines = cfg["itg_field_lines"]
     if not isinstance(n_lines, int) or n_lines < 1:
         raise ValueError(f"itg_field_lines {n_lines!r}: a positive integer")
