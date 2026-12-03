@@ -30,7 +30,7 @@ CONFIGS = {
         # yancc's 17 x 17 surface grid
         {
             "description": "eq_aux_high_col at n0 = 1e19; yancc 17x17 -> 33x53 -> consistent",
-            "inherits": "eq_aux_high_col",
+            "inherits": "eq_aux_high_col:0",
             "n0_norm": 1e19,
             "yancc": {"ntheta": 17, "nzeta": 17},
             "desc": {"max_it": 20},
