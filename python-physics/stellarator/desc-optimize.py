@@ -75,7 +75,13 @@ from objective import (
     extend_history,
     plot_history,
 )
-from itg_wrapper import make_itg_builder, itg_at, with_itg, itg_rho_at_nodes
+from itg_wrapper import (
+    itg_at,
+    itg_field_lines,
+    itg_rho_at_nodes,
+    make_itg_builder,
+    with_itg,
+)
 from config import field_norm_from_eq
 from consistency import (
     JdotB_at,
@@ -99,6 +105,7 @@ from desc.objectives import (
     LinearObjectiveFromUser,
     ObjectiveFunction,
     ObjectiveFromUser,
+    RotationalTransform,
     Volume,
 )
 import desc
@@ -192,8 +199,10 @@ def normalized(config):
     return {**config, "Normalization": normalization, "Objective": spec["manta"]}
 
 
+# the field lines the ITG flux averages over
+itg_alpha = itg_field_lines(cfg["itg_field_lines"])
 itg_builder = make_itg_builder(
-    st_config, eq_init, rho_upper, rho=itg_rho_at_nodes(points)
+    st_config, eq_init, rho_upper, rho=itg_rho_at_nodes(points), alpha=itg_alpha
 )
 
 # what this run was, beside its outputs
@@ -321,7 +330,7 @@ if (pressure_consistency and not continue_pressure) or (
     # the ITG proxy holds the profile layout of the equilibrium it was built
     # on, and the profiles have just changed
     itg_builder = make_itg_builder(
-        st_config, eq, rho_upper, rho=itg_rho_at_nodes(points)
+        st_config, eq, rho_upper, rho=itg_rho_at_nodes(points), alpha=itg_alpha
     )
     # The accepted state converged on the equilibrium before its profiles
     # were set, and the optimisation starts from the one after: restarted on
@@ -504,9 +513,27 @@ manta_rows = (
     + (len(points_np) + len(RHO_EDGE) if pressure_consistency else 0)
     + (len(points_np) if bootstrap_consistency else 0)
 )
+# iota held inside bounds on yancc's surfaces, when the configuration asks
+iota_bounds = cfg["objective"]["iota_bounds"]
+iota_objectives = (
+    []
+    if iota_bounds is None
+    else [
+        RotationalTransform(
+            eq=eq,
+            bounds=(
+                -np.inf if iota_bounds[0] is None else iota_bounds[0],
+                np.inf if iota_bounds[1] is None else iota_bounds[1],
+            ),
+            weight=cfg["objective"]["iota_weight"],
+            grid=yancc_desc_grid,
+        )
+    ]
+)
 objectives = [
     obj_mirror_ratio,
     Volume(eq=eq, target=V0, weight=cfg["objective"]["volume_weight"]),
+    *iota_objectives,
     ObjectiveFromUserWithParams(
         (
             objective_from_user_fun_bootstrap

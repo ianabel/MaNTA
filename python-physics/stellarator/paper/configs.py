@@ -85,5 +85,7 @@ CONFIGS = {
             "ntheta": 33,
             "nzeta": 33,
         },
+        # iota held above 0.3, as desc-optimize-itg-flux.py does
+        "objective": {"iota_bounds": (0.3, None), "iota_weight": 20.0},
     },
 }
