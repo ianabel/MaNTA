@@ -94,6 +94,11 @@ BASE = {
     "heating_channel": "Ion",
     # the NN ITG heat flux beside the neoclassical one
     "use_itg": False,
+    # field lines the ITG flux is averaged over (itg_wrapper.itg_field_lines:
+    # midpoints of the circle, +-alpha pairs when even). 4 (two pairs) is
+    # coarser than 8, which is within 5% of a converged surface average, but
+    # each line costs GPU memory in the Jacobian's pullback
+    "itg_field_lines": 4,
     # geometric steps from the initial profile's own values to the targets
     # in the initial solve; see the runner for why
     "target_ramp_steps": 3,
@@ -182,6 +187,10 @@ BASE = {
         "mirror_ratio_weight": 10.0,
         # the volume is held at the starting equilibrium's
         "volume_weight": 100.0,
+        # (lower, upper) on the rotational transform at yancc's surfaces, None
+        # for no bound on that side; None altogether for no iota term
+        "iota_bounds": None,
+        "iota_weight": 20.0,
     },
     # --- MaNTA's grid and tolerances ----------------------------------------
     "grid": {
@@ -437,6 +446,14 @@ def _check(cfg):
             "stored_energy with source_scalars holds the content it would "
             "maximise fixed"
         )
+    ib = cfg["objective"]["iota_bounds"]
+    if ib is not None and (len(ib) != 2 or all(b is None for b in ib)):
+        raise ValueError(
+            f"objective.iota_bounds {ib!r}: (lower, upper), at most one None"
+        )
+    n_lines = cfg["itg_field_lines"]
+    if not isinstance(n_lines, int) or n_lines < 1:
+        raise ValueError(f"itg_field_lines {n_lines!r}: a positive integer")
     if function == "itg_flux" and not cfg["use_itg"]:
         raise ValueError("itg_flux needs use_itg")
     st = cfg["stellarator"]

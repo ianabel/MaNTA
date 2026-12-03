@@ -66,7 +66,7 @@ from consistency import (
     free_current,
     linear_edge,
 )
-from itg_wrapper import itg_at, itg_rho_at_nodes, make_itg_builder
+from itg_wrapper import itg_at, itg_field_lines, itg_rho_at_nodes, make_itg_builder
 from stellarator_multichannel import StellaratorTransport
 from yancc_wrapper import yancc_data
 
@@ -136,7 +136,13 @@ def transport_on(e, config):
     yw = yancc_data.from_eq(
         yancc_rho, eq=e, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
     )
-    builder = make_itg_builder(st_config, e, rho_upper, rho=itg_rho_at_nodes(points))
+    builder = make_itg_builder(
+        st_config,
+        e,
+        rho_upper,
+        rho=itg_rho_at_nodes(points),
+        alpha=itg_field_lines(cfg["itg_field_lines"]),
+    )
     return StellaratorTransport(
         normalized(config), yancc_wrapper=yw, itg=itg_at(builder, e.params_dict)
     )

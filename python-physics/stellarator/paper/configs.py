@@ -54,5 +54,7 @@ CONFIGS = {
         "target_ramp_steps": 1,
         # the fixed density profile: 1e20 on the axis, a quarter at the edge
         "stellarator": {"alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.25},
+        # iota held above 0.3, as desc-optimize-itg-flux.py does
+        "objective": {"iota_bounds": (0.3, None), "iota_weight": 20.0},
     },
 }
