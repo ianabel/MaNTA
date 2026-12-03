@@ -1212,8 +1212,18 @@ class StellaratorTransport(MaNTA.TransportSystem):
                 params.config.rhoUpper,
                 params.config.alpha,
             )
+            # the same temperature profile as the evolving-density branch, so
+            # that T0 (and, through _scalar_target, TTarget) mean the same in
+            # both; T0 defaults to EdgeTemperature, the flat profile this was
+            T = StellaratorState.initial_profile(
+                x,
+                params.config.EdgeTemperature,
+                params.config.T0,
+                params.config.rhoUpper,
+                params.config.alpha,
+            )
 
-            return 1.5 * params.config.EdgeTemperature * n * vp_interp(x)
+            return 1.5 * T * n * vp_interp(x)
 
         def ambipolar(index, x):
             def n0(x):
