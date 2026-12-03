@@ -111,7 +111,10 @@ def normalized(config):
     return {**config, "Normalization": normalization, "Objective": objective}
 
 
-rho = jnp.linspace(0.05, rho_upper, 37)
+# MaNTA's own physics nodes, where its solution is defined and where the
+# ITG table has its knots (itg_rho_at_nodes): between knots the interpolant's
+# slope rule switches branch and the flux is not the one the solve saw
+rho = yancc_rho
 aLT_scan = jnp.linspace(*A_OVER_LT_RANGE, 291)
 
 
