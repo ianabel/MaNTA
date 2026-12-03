@@ -323,6 +323,40 @@ if (pressure_consistency and not continue_pressure) or (
     itg_builder = make_itg_builder(
         st_config, eq, rho_upper, rho=itg_rho_at_nodes(points)
     )
+    # The accepted state converged on the equilibrium before its profiles
+    # were set, and the optimisation starts from the one after: restarted on
+    # the new geometry, the objective's Newton solve (no rejected steps) can
+    # fail at DESC's very first point. Bring the accepted state onto it with
+    # the initial, pseudo-transient solver, replacing the _acc restart.
+    print("profiles set from MaNTA: re-solving MaNTA on the new equilibrium")
+    st = StellaratorTransport(
+        normalized(
+            {
+                "Stellarator": st_config,
+                "Solver": {
+                    **initial_solver_config,
+                    "restart": True,
+                    "RestartFile": acc_restart,
+                },
+            }
+        ),
+        yancc_wrapper=yancc_data.from_eq(
+            yancc_rho, eq=eq, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
+        ),
+        itg=itg_at(itg_builder, eq.params_dict),
+    )
+    if not bool(st.run()):
+        raise RuntimeError(
+            "MaNTA did not converge on the equilibrium with its profiles set"
+        )
+    if initial_run:
+        # the scale from the point the optimisation actually starts at
+        G0 = float(np.ravel(st.G()[0])[0])
+        r0 = 1.0 / G0 if maximise else G0
+        objective_weight = cfg["objective"]["weight"] / r0
+        _r_fail = cfg["objective"]["failure_factor"] * r0
+        failure_value = 1.0 / _r_fail if maximise else _r_fail
+        print(f"{label} on the new equilibrium: G = {G0:.6e}")
 
 # --- the objective --------------------------------------------------------
 solver_config = aux_setup.objective_solver_config(cfg, nodes)
