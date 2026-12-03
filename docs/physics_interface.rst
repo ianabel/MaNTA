@@ -931,7 +931,10 @@ Diagnostics
 
 ``initialiseDiagnostics`` and ``writeDiagnostics`` let a case add derived
 quantities to the netCDF file alongside the solution. Names, descriptions and
-units come from the spec and need no hooks.
+units come from the spec and need no hooks. The ``t`` ``writeDiagnostics`` is
+handed is the time the state was solved at, which is the slice's stamp except
+in a steady solve: its answer is stamped ``1`` and evaluated at ``t_initial``
+(:ref:`steady-state-solver`).
 
 Registration
 ------------

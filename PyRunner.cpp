@@ -417,13 +417,7 @@ SystemSolver::SteadyOutcome PyRunner::runSlice(bool resume, bool estimate) {
       // last state reached -- which is exactly the run whose state is worth
       // looking at -- close the files, then let the caller hear about it. No
       // adjoint solve, because there is no converged state to define it at.
-      try {
-        system->writeSteadyState();
-        system->closeOutputFiles();
-      } catch (...) {
-        // A failure while reporting a failure. The original is the one worth
-        // propagating, so this one is dropped rather than replacing it.
-      }
+      system->writeBeforeFailing([this] { system->writeSteadyState(); });
       // This solver only. Under DegreeAdaptation the caller decides whether the
       // level is retried or the whole adaptive solve is abandoned.
       slicing = false;

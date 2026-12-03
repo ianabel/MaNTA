@@ -360,6 +360,24 @@ public:
     int derivCalls = 0;
 };
 
+// TestDiffusion, recording the time each output slice's diagnostics are
+// evaluated at, and throwing from that hook when asked to.
+class DiagnosticDiffusion : public TestDiffusion
+{
+public:
+    using TestDiffusion::TestDiffusion;
+
+    void writeDiagnostics(DGSoln const &, DGSoln const &, double t, NetCDFIO &, size_t) override
+    {
+        times.push_back(t);
+        if (fail)
+            throw std::runtime_error("the diagnostics hook failed");
+    }
+
+    std::vector<double> times;
+    bool fail = false;
+};
+
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(solver_lifecycle_tests)
@@ -1321,6 +1339,94 @@ BOOST_AUTO_TEST_CASE(a_steady_solve_writes_its_answer_to_the_output_file)
                "the two timeslices are indistinguishable; the converged state was not written");
 
     out.close();
+    removeOutput(stem);
+}
+
+BOOST_AUTO_TEST_CASE(a_steady_slice_is_evaluated_at_t_initial_not_at_its_stamp)
+{
+    // The converged state is stamped STEADY_STATE_TIME in the file, but that is
+    // a label: the solve froze every input at t_initial, and the restart file
+    // writes the same state against t_initial. The slice's diagnostics -- and a
+    // geometry source's slots, which take the same time -- must be evaluated
+    // there too, or a case with time-dependent physics writes diagnostics of a
+    // state at a time it was never solved at.
+    for (auto mode : {SystemSolver::SteadyMode::PseudoTransient, SystemSolver::SteadyMode::Newton})
+    {
+        const std::string stem = "lifecycle_steady_eval_time";
+        constexpr double T_INITIAL = 0.3;
+        Grid grid(0.0, 1.0, nCells);
+        DiagnosticDiffusion problem(lifecycle_config);
+        SystemSolver sys(grid, k, &problem);
+        configure(sys, stem);
+        sys.setSteadyMode(mode);
+        sys.setSteadyStateTolerance(1e-10);
+        sys.setInitialTime(T_INITIAL);
+
+        {
+            CapturedOutput quiet;
+            sys.runSolver(0.0);
+        }
+
+        BOOST_TEST(problem.times.size() == 1u);
+        for (double t : problem.times)
+            BOOST_TEST(t == T_INITIAL, boost::test_tools::tolerance(0.0));
+
+        // The stamp itself is unchanged.
+        netCDF::NcFile out;
+        out.open(stem + ".nc", netCDF::NcFile::FileMode::read);
+        std::vector<double> t(out.getDim("t").getSize());
+        out.getVar("t").getVar(t.data());
+        BOOST_TEST(t.back() == SystemSolver::STEADY_STATE_TIME, boost::test_tools::tolerance(0.0));
+        out.close();
+
+        removeOutput(stem);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_failure_writing_the_output_does_not_hide_the_solve_failure)
+{
+    // A failed run writes its last state and then rethrows. When the writing
+    // throws too, the caller has to hear about the solve -- the failure that
+    // happened first and that the output was only reporting -- and the files
+    // still have to be closed. The output's throw used to escape in place of the
+    // solve's, past the close.
+    //
+    // The failed solve is a_failed_steady_solve_still_writes_the_last_state_it_reached's.
+    const std::string stem = "lifecycle_steady_failed_output";
+    Grid grid(0.0, 1.0, nCells);
+    DiagnosticDiffusion problem(lifecycle_config);
+    problem.fail = true;
+    SystemSolver sys(grid, k, &problem);
+    configure(sys, stem);
+    sys.setSteadyMode(SystemSolver::SteadyMode::PseudoTransient);
+    sys.setSteadyStateTolerance(1e-30);
+    sys.setSteadyTest(SystemSolver::SteadyTest::Residual);
+    sys.setMaxRejectedSteps(std::numeric_limits<unsigned int>::max());
+
+    std::string message;
+    {
+        CapturedOutput quiet;
+        try
+        {
+            sys.runSolver(T_FINAL);
+        }
+        catch (std::runtime_error const &e)
+        {
+            message = e.what();
+        }
+    }
+    BOOST_TEST(message.find("Steady solve did not converge") != std::string::npos, message);
+    // Not vacuous: the hook really did throw on the way.
+    BOOST_TEST(problem.times.size() == 1u);
+
+    // Closed, so readable, and holding the slice the hook failed in: the solution
+    // groups are written before the diagnostics.
+    BOOST_TEST(!sys.out0.is_open());
+    netCDF::NcFile out;
+    BOOST_CHECK_NO_THROW(out.open(stem + ".nc", netCDF::NcFile::FileMode::read));
+    BOOST_TEST(out.getDim("t").getSize() == 2u);
+    out.close();
+
     removeOutput(stem);
 }
 
