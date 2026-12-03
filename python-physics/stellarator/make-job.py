@@ -70,7 +70,7 @@ def main():
     )
     p.add_argument("--gpus-per-node", type=int, default=4)
     p.add_argument("--time", default="8:00:00")
-    p.add_argument("--account", default="m4865")
+    p.add_argument("--account", default="mp217")
     p.add_argument("--qos", default="regular")
     p.add_argument("--constraint", default="gpu")
     p.add_argument(
@@ -158,8 +158,7 @@ def main():
         f"#SBATCH --time={args.time}",
         f"#SBATCH --output={job_name}-%j.out",
         "",
-        "# written by make-job.py: "
-        + " ".join(shlex.quote(a) for a in sys.argv[1:]),
+        "# written by make-job.py: " + " ".join(shlex.quote(a) for a in sys.argv[1:]),
         # not -u: module and conda scripts read unset variables
         "set -eo pipefail",
         "export OMP_NUM_THREADS=1",

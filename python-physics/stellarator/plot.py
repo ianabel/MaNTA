@@ -33,7 +33,7 @@ plt.rcParams.update({"font.family": "serif", "font.size": 8})
 #     "./paper/stellarator_opteq9.nc",
 #     "./paper/stellarator_opteq8.nc",
 # ]
-FILES = ["./paper/stellarator_opteq_aux_itg_test.nc"]
+FILES = ["./paper/stellarator_opteq_aux_itg_test_acc.nc"]
 # Legend labels, one per file; None uses the file names.
 LABELS = None
 
@@ -44,7 +44,7 @@ EQ_INDEX = -1
 # The prescribed density of a single-channel run, as in its config:
 # (EdgeDensity, n0, rhoUpper, alpha). Ignored for multi-channel runs. These
 # are paper/desc-optimize-itg-flux.py's.
-DENSITY_PROFILE = (0.25, 1.0, 0.9, 6.0)
+DENSITY_PROFILE = (0.5, 1.0, 0.9, 6.0)
 
 # DENSITY_PROFILE = (0.1, 0.4, 0.9, 4.0)
 # -----------------------------------------------------------------------------

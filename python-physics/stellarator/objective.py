@@ -234,7 +234,9 @@ def make_objective(
     n_nodes = b0 = 0
     if bootstrap:
         # the grid is fixed (StellaratorTransport refuses otherwise)
-        n_nodes = (len(solver_config["GridPoints"]) - 1) * (solver_config["PolynomialDegree"] + 1)
+        n_nodes = (len(solver_config["GridPoints"]) - 1) * (
+            solver_config["PolynomialDegree"] + 1
+        )
         b0 = 1 + (n_nodes if config.get("PressureObjectives", False) else 0)
     time_march_solver_config = solver_config.copy()
     time_march_solver_config["SteadyStateSolver"] = "PseudoTransient"
@@ -243,6 +245,8 @@ def make_objective(
     grad_solver_config = solver_config.copy()
     grad_solver_config["OutputFilename"] = solver_config["OutputFilename"] + "_acc"
     grad_solver_config["RestartFile"] = solver_config["OutputFilename"] + ".restart.nc"
+    grad_solver_config["SteadyStateDiagnostics"] = False
+    grad_solver_config["SteadyStateStepDiagnostics"] = False
     grad_solver_config["restart"] = True
     grad_solver_config["solveAdjoint"] = True
     grad_solver_config["SteadyStateSolver"] = "Newton"
@@ -324,7 +328,9 @@ def make_objective(
             pad_width=1 + 2 * fields.nzeta + 2 * fields.ntheta,
             pressure_objectives=bool(st.pressure_objectives),
             pnorm=st.pnorm,
-            jnorm=st.params.constants.BootstrapCurrentNormalization() if bootstrap else 1.0,
+            jnorm=st.params.constants.BootstrapCurrentNormalization()
+            if bootstrap
+            else 1.0,
         )
         return G_all, G_p, pi, st, layout
 
@@ -370,7 +376,9 @@ def make_objective(
             # the ITG geometry at each node, through the table it is interpolated from
             dp_itg = jnp.zeros(())
             if v_itg_nodes is not None:
-                dp_itg = jnp.dot(rows[:, np_field:np_cell].flatten(), v_itg_nodes.flatten())
+                dp_itg = jnp.dot(
+                    rows[:, np_field:np_cell].flatten(), v_itg_nodes.flatten()
+                )
             # the Dirichlet edge data depend on V': chain dG/dg_D (carried by the
             # edge cell's rows, so summed over rows) through g_D(V')
             dp_boundary = jnp.zeros(())
@@ -386,29 +394,37 @@ def make_objective(
         dpi = None
         if layout["pressure_objectives"]:
             # node j's pressure is objective 1 + j; getPressure's units
-            dpi = jnp.stack(
-                [
-                    sum(contract(G_p[(1 + j) * npts : (2 + j) * npts]))
-                    for j in range(npts)
-                ]
-            ) * layout["pnorm"]
+            dpi = (
+                jnp.stack(
+                    [
+                        sum(contract(G_p[(1 + j) * npts : (2 + j) * npts]))
+                        for j in range(npts)
+                    ]
+                )
+                * layout["pnorm"]
+            )
             dpi = jnp.asarray(dpi, dtype=cpu_fp_dtype)
 
         djbs = None
         if bootstrap:
             # node j's bootstrap current is objective b0 + j
-            djbs = jnp.stack(
-                [
-                    sum(contract(G_p[(b0 + j) * npts : (b0 + j + 1) * npts]))
-                    for j in range(npts)
-                ]
-            ) * layout["jnorm"]
+            djbs = (
+                jnp.stack(
+                    [
+                        sum(contract(G_p[(b0 + j) * npts : (b0 + j + 1) * npts]))
+                        for j in range(npts)
+                    ]
+                )
+                * layout["jnorm"]
+            )
             djbs = jnp.asarray(djbs, dtype=cpu_fp_dtype)
         return dp, dpi, djbs
 
     def _bootstrap_values(G_all, layout):
         # node j's bootstrap current is objective b0 + j
-        return jnp.asarray(G_all[b0 : b0 + n_nodes] * layout["jnorm"], dtype=cpu_fp_dtype)
+        return jnp.asarray(
+            G_all[b0 : b0 + n_nodes] * layout["jnorm"], dtype=cpu_fp_dtype
+        )
 
     if mode == "fwd":
         objective = eqx.filter_custom_jvp(_objective_base)
@@ -488,9 +504,17 @@ def make_objective(
         def cotangent(ct, o):
             if o is None:
                 return None
-            return jnp.zeros_like(o) if ct is None else jnp.reshape(ct, o.shape).astype(o.dtype)
+            return (
+                jnp.zeros_like(o)
+                if ct is None
+                else jnp.reshape(ct, o.shape).astype(o.dtype)
+            )
 
-        cts = (cotangent(ct_G, outs[0]), cotangent(ct_pi, outs[1]), cotangent(ct_jbs, outs[2]))
+        cts = (
+            cotangent(ct_G, outs[0]),
+            cotangent(ct_pi, outs[1]),
+            cotangent(ct_jbs, outs[2]),
+        )
         (g,) = pullback(cts)
         return jax.tree.map(
             lambda gl, p: gl if (gl is not None and p) else None,
