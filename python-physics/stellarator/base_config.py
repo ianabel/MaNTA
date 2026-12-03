@@ -181,7 +181,7 @@ BASE = {
         "mirror_ratio_bounds": (0.0, 0.2),
         "mirror_ratio_weight": 10.0,
         # the volume is held at the starting equilibrium's
-        "volume_weight": 100.0,
+        "volume_weight": 1000.0,
     },
     # --- MaNTA's grid and tolerances ----------------------------------------
     "grid": {
@@ -278,6 +278,7 @@ BASE = {
     },
 }
 
+
 def objective_spec(cfg):
     """OBJECTIVES' entry for the configuration's objective, with
     source_scalars resolved."""
@@ -306,7 +307,7 @@ def _merge(base, over, path=""):
 
 
 def split_name(name):
-    """"name:k" -> ("name", k); "name" -> ("name", None)."""
+    """ "name:k" -> ("name", k); "name" -> ("name", None)."""
     base, sep, index = name.partition(":")
     return (base, int(index)) if sep else (name, None)
 
@@ -400,7 +401,9 @@ def get_config(name, index=None, _seen=()):
     # later stage continues the stage before unless it says otherwise, and
     # anything else starts afresh unless it says otherwise
     later = index is not None and index > 0
-    cfg["append"] = stages[-1].get("append", True) if later else entry.get("append", False)
+    cfg["append"] = (
+        stages[-1].get("append", True) if later else entry.get("append", False)
+    )
     _check(cfg)
     return cfg
 

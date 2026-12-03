@@ -11,12 +11,20 @@ it "inherits"); ../base_config.py documents every key and the merge rules.
 """
 
 CONFIGS = {
-    "eq_aux_high_col": {
-        "description": "NBI-heated ions at n = 5, T = 3 from the default surface",
-        "target_density": 5.0,
-        "target_temperature": 3.0,
-        "heating_channel": "Ion",
-    },
+    "eq_aux_high_col": [
+        {
+            "description": "NBI-heated ions at n = 5, T = 3 from the default surface",
+            "target_density": 5.0,
+            "target_temperature": 3.0,
+            "heating_channel": "Ion",
+        },
+        {"desc": {"free_modes": 8, "max_it": 10}},
+        {
+            "yancc": {"ntheta": 33, "nzeta": 33},
+            "desc": {"free_modes": 8, "max_it": 10},
+            "stellarator": {"batch_size": 24, "nchunks": 2},
+        },
+    ],
     "eq_aux_low_col": [
         # 0: eq_aux_high_col at n0 = 1e19 (n = 5e19, ten times lower), on
         # yancc's 17 x 17 surface grid
@@ -31,7 +39,7 @@ CONFIGS = {
         # needs to run on multiple nodes, but we can use a higher batch size
         {
             "yancc": {"ntheta": 33, "nzeta": 53},
-            "desc": {"max_it": 10},
+            "desc": {"free_modes": 8, "max_it": 10},
             "stellarator": {"batch_size": 24, "nchunks": 2},
         },
         # 2: continues stage 1 with DESC's pressure and current made
@@ -44,15 +52,38 @@ CONFIGS = {
             "desc": {"max_it": 5},
         },
     ],
+    "eq_aux_itg": {
+        "description": "ITG on, density fixed, T = 10 keV; under the test flux",
+        "evolve_density": False,
+        "test_flux": False,
+        "use_itg": True,
+        "pressure_consistency": {"enabled": False},
+        "target_temperature": 10.0,
+        "grid": {"npoints": 9, "atol": 1e-4},
+        # straight to the target, no intermediate rungs
+        "target_ramp_steps": 1,
+        # the fixed density profile: 1e20 on the axis, a quarter at the edge
+        "stellarator": {"NBIWidth": 0.3, "alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.25},
+        "yancc": {
+            "ntheta": 17,
+            "nzeta": 17,
+        },
+    },
     "eq_aux_itg_test": {
         "description": "ITG on, density fixed, T = 10 keV; under the test flux",
         "test_flux": True,
         "evolve_density": False,
         "use_itg": True,
+        "pressure_consistency": {"enabled": False},
         "target_temperature": 10.0,
+        "grid": {"npoints": 6, "atol": 1e-4},
         # straight to the target, no intermediate rungs
         "target_ramp_steps": 1,
         # the fixed density profile: 1e20 on the axis, a quarter at the edge
         "stellarator": {"alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.25},
+        "yancc": {
+            "ntheta": 33,
+            "nzeta": 33,
+        },
     },
 }
