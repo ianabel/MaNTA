@@ -536,7 +536,7 @@ def cli(description, append_flag=False):
     """The command line both drivers take, parsed before their heavy imports
     so --list and --show answer at once:
 
-        <script> <name> [stage] [--show] [--test-flux] [--append]
+        <script> <name> [stage] [--show] [--test-flux] [--append [--resolve]]
         <script> --list
 
     Exits for --list and --show. Returns (args, cfg, run_label), with
@@ -570,6 +570,13 @@ def cli(description, append_flag=False):
             "--append",
             action="store_true",
             help="continue from the last equilibrium of this configuration's family",
+        )
+        parser.add_argument(
+            "--resolve",
+            action="store_true",
+            help="on an append, first re-solve MaNTA's accepted state on the "
+            "starting equilibrium at this run's settings (say a new yancc "
+            "resolution) with the initial pseudo-transient solver",
         )
     parser.add_argument(
         "--test-flux",
