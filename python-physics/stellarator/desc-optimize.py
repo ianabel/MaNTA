@@ -235,6 +235,37 @@ else:
     )
 print(f"{label} at the start: G = {G0:.6e}")
 
+# --resolve: the accepted state converged under the last run's settings; a
+# stage that changes them (a finer yancc grid, say) restarts the objective's
+# Newton solve on fluxes that moved under it, which can fail at DESC's first
+# point. Re-solve it here with the initial pseudo-transient solver, on the
+# starting equilibrium and this run's settings, replacing the _acc restart.
+# r0 stays the history's, so the run's scale carries on.
+resolved = False
+if getattr(args, "resolve", False):
+    if initial_run:
+        print("--resolve: nothing to do, this run solves from the initial profile")
+    else:
+        print(f"--resolve: re-solving MaNTA from {acc_restart} at this run's settings")
+        st = StellaratorTransport(
+            normalized(
+                {
+                    "Stellarator": st_config,
+                    "Solver": {
+                        **initial_solver_config,
+                        "restart": True,
+                        "RestartFile": acc_restart,
+                    },
+                }
+            ),
+            yancc_wrapper=yancc_wrapper,
+            itg=itg_at(itg_builder, eq_init.params_dict),
+        )
+        if not bool(st.run()):
+            raise RuntimeError(f"--resolve: MaNTA from {acc_restart} did not converge")
+        resolved = True
+        print(f"{label} re-solved: G = {float(np.ravel(st.G()[0])[0]):.6e}")
+
 
 def residual_of(g):
     """What DESC minimises (it squares it): G, or 1 / G to maximise G. A
@@ -250,7 +281,7 @@ objective_weight = cfg["objective"]["weight"] / r0
 _r_fail = cfg["objective"]["failure_factor"] * r0
 failure_value = 1.0 / _r_fail if maximise else _r_fail
 
-if consistency and not initial_run and not (
+if consistency and not initial_run and not resolved and not (
     (continue_pressure or not pressure_consistency)
     and (continue_current or not bootstrap_consistency)
 ):
