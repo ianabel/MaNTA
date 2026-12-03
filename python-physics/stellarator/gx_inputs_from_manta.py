@@ -11,6 +11,16 @@ is copied from a template `gx.in`, whose path must be given.
         stellarator_opteq_itg_flux.nc path/to/sample/gx.in \\
         --rho 0.3 0.5 0.7 --out gx_runs
 
+or, for a run of desc-optimize.py, by its configuration (from the directory
+it ran in, or with --run-dir):
+
+    python ../gx_inputs_from_manta.py --config eq_aux_low_col:2 \\
+        path/to/sample/gx.in --rho 0.3 0.5 0.7 --out gx_runs
+
+which reads its equilibrium family, MaNTA's output at the last accepted point
+(stellarator_opt<name>_acc.nc, the last equilibrium's) and, with the density
+fixed, the configuration's density profile (see add_config_args).
+
 writes, for each rho, a directory `gx_runs/rho0.500/` holding `gx.in` and the
 geometry file `eik.nc` it names (a relative name: run GX from that directory),
 plus `gx_runs/summary.csv` with the gradients and the tube's scalars.
@@ -42,9 +52,9 @@ of them, so `V'` cancels:
     Ti = (2/3) u_i / u_n,   a/LTi = -(q_i/u_i - q_n/u_n),   a/Ln = -(q_n/u_n - V''/V')
 
 With the density held fixed (only `IonEnergy` in the file, `Te = Ti`), `n` is
-`StellaratorState.initial_profile`, whose parameters are not in the output and
-are set in `DENSITY_PROFILE` below -- keep it in step with the `st_config` of
-the run being read. Its `rhoUpper` is the grid's upper boundary, as
+`StellaratorState.initial_profile`, whose parameters are not in the output:
+with --config they are the configuration's, and otherwise `DENSITY_PROFILE`
+below -- keep that in step with the `st_config` of the run being read. Its `rhoUpper` is the grid's upper boundary, as
 `StellaratorTransport` sets it. Only the ratio EdgeDensity/n0 matters, so the
 values may be given in either normalisation.
 
@@ -246,14 +256,80 @@ def load_equilibrium(path, index):
     return eq
 
 
+def add_config_args(p):
+    """--config, --configs and --run-dir: name a desc-optimize.py run instead
+    of giving its equilibrium and MaNTA output (and, with the density fixed,
+    its density profile) by hand."""
+    p.add_argument(
+        "--config",
+        default=None,
+        help="a desc-optimize.py configuration, NAME or NAME:STAGE: its "
+        "equilibrium family, MaNTA output and density profile",
+    )
+    p.add_argument(
+        "--configs",
+        default=None,
+        help="the configs file --config is in (default base_config's, "
+        "paper/configs.py)",
+    )
+    p.add_argument(
+        "--run-dir",
+        default=".",
+        help="with --config, where the run's outputs are (default: here)",
+    )
+
+
+def resolve_inputs(p, args, n_after):
+    """(equilibrium, manta, density, rest) from args.paths: with --config, the
+    run's files and density profile, and every path is one of the n_after
+    arguments after them (n_after None: any number); without, the first two
+    paths are the equilibrium and MaNTA output and density is None (the
+    caller's own)."""
+    paths = list(args.paths)
+    if args.config is None:
+        if len(paths) < 2 + (n_after or 1):
+            p.error("give the equilibrium and MaNTA output, or --config")
+        eq_file, manta_file, rest = paths[0], paths[1], paths[2:]
+        density = None
+    else:
+        sys.path.insert(0, HERE)  # base_config, aux_setup
+        import aux_setup
+        import base_config
+
+        if args.configs is not None:
+            base_config.use_configs(args.configs)
+        cfg = base_config.get_config(args.config)
+        files = aux_setup.run_files(cfg, args.run_dir)
+        eq_file, manta_file, density, rest = (
+            files["equilibrium"],
+            files["manta"],
+            files["density"],
+            paths,
+        )
+        print(f"--config {args.config}: {eq_file}, {manta_file}")
+        if density is not None:
+            print(f"  fixed density profile: {density}")
+        for f in (eq_file, manta_file):
+            if not os.path.exists(f):
+                p.error(f"--config {args.config}: no {f} (see --run-dir)")
+    if n_after is not None and len(rest) != n_after:
+        p.error(f"expected {n_after} more argument(s), got {rest}")
+    return eq_file, manta_file, density, rest
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(
         description=__doc__.split("\n\n")[0],
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("equilibrium", help="DESC .h5 (an Equilibrium or EquilibriaFamily)")
-    p.add_argument("manta", help="MaNTA netCDF output (.nc or .restart.nc)")
-    p.add_argument("template", help="sample gx.in whose settings are copied")
+    p.add_argument(
+        "paths",
+        nargs="+",
+        help="EQUILIBRIUM MANTA TEMPLATE, or with --config TEMPLATE alone: the "
+        "DESC .h5 (an Equilibrium or EquilibriaFamily), the MaNTA netCDF output "
+        "(.nc or .restart.nc), and a sample gx.in whose settings are copied",
+    )
+    add_config_args(p)
     p.add_argument("--rho", type=float, nargs="+", default=[0.3, 0.5, 0.7])
     p.add_argument("--out", default="gx_runs", help="output directory")
     p.add_argument("--eq-index", type=int, default=-1, help="member of a family")
@@ -273,11 +349,14 @@ def main(argv=None):
     p.add_argument("--alpha", type=float, default=0.0, help="field line label")
     p.add_argument("--gx-geometry", default=DEFAULT_GX_GEOMETRY)
     args = p.parse_args(argv)
+    eq_file, manta_file, density, (template_file,) = resolve_inputs(p, args, 1)
+    if density is None:
+        density = DENSITY_PROFILE
 
     sys.path.insert(0, os.path.abspath(args.gx_geometry))
     import gx_geometry
 
-    with open(args.template) as f:
+    with open(template_file) as f:
         template = f.read()
     params = tomllib.loads(template)
     nz = args.nz or params["Dimensions"]["ntheta"] + 1
@@ -285,8 +364,10 @@ def main(argv=None):
         raise ValueError(f"nz must be odd (write_eik requires it), got {nz}")
 
     rho = np.array(sorted(args.rho))
-    eq = load_equilibrium(args.equilibrium, args.eq_index)
-    prof = manta_profiles(args.manta, rho, eq, time_index=args.time_index)
+    eq = load_equilibrium(eq_file, args.eq_index)
+    prof = manta_profiles(
+        manta_file, rho, eq, time_index=args.time_index, density=density
+    )
 
     os.makedirs(args.out, exist_ok=True)
     rows = []

@@ -13,7 +13,7 @@ consistency -- run on one desc-optimize.py reached without it, the
 cost of ignoring it -- and gives a consistent start for an optimisation.
 
 The configuration is the same named entry desc-optimize.py runs
-(configs.py over base_config.py); this reads its grid, MaNTA, yancc, DESC
+(a configs file, paper/configs.py by default, over base_config.py); this reads its grid, MaNTA, yancc, DESC
 resolution and "fixed_point" settings. It starts from:
 
 * the last equilibrium of <eq_name>_all_equilibria.h5 when there is one --
@@ -38,10 +38,7 @@ optimise from the result, give that file as the configuration's eq_in.
 
 import json
 import os
-import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(os.path.join(HERE, ".."))
 import base_config
 
 args, cfg, run_label = base_config.cli(

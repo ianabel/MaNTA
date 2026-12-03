@@ -24,6 +24,12 @@ gradients the GX inputs were written with, and plots
 
     python compare_gx_nn.py eq.h5 run.nc 0.85="~/sample gx/gx.out.nc"
 
+    python compare_gx_nn.py --config eq_aux_low_col:2 gx_runs
+
+With --config, a desc-optimize.py run's equilibrium, MaNTA output and (with
+the density fixed) density profile are the configuration's, as
+`gx_inputs_from_manta.py --config` reads them, and every argument is a GX one.
+
 Each GX argument is one of
 
 * a directory of `rhoX.XXX/` run directories, as `gx_inputs_from_manta.py
@@ -57,8 +63,9 @@ Conventions, and what is and is not checked:
 * The network's field line is `--alpha`, which should be the GX runs'; GX
   records it as `Geometry/alpha` and a mismatch is warned about.
 * A run with the density held fixed has no density in its output: its profile
-  is `--edge-density`, `--n0` and `--density-exponent`, which must be the run's
-  st_config (defaults: `gx_inputs_from_manta.DENSITY_PROFILE`).
+  is the configuration's with --config, else `--edge-density`, `--n0` and
+  `--density-exponent`, which must be the run's st_config (defaults:
+  `gx_inputs_from_manta.DENSITY_PROFILE`). A flag given beside --config wins.
 * The GX run's tprim/fprim are compared with the MaNTA profile at its rho and a
   difference above 0.5% is warned about: it means the GX input did not come
   from this MaNTA output (or slice, or density profile).
@@ -83,8 +90,10 @@ from gx_inputs_from_manta import (  # noqa: E402
     A_OVER_LN_RANGE,
     DENSITY_PROFILE,
     A_OVER_LT_RANGE,
+    add_config_args,
     load_equilibrium,
     manta_profiles,
+    resolve_inputs,
 )
 
 PROJECTS = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
@@ -250,27 +259,33 @@ def main(argv=None):
         description=__doc__.split("\n\n")[0],
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("equilibrium", help="DESC .h5 (an Equilibrium or EquilibriaFamily)")
-    p.add_argument("manta", help="MaNTA netCDF output the GX inputs were made from")
-    p.add_argument("gx", nargs="+", help="directory of rho* GX runs, a GX run directory or .out.nc, or RHO=PATH")
+    p.add_argument(
+        "paths",
+        nargs="+",
+        help="EQUILIBRIUM MANTA GX..., or with --config GX... alone: the DESC "
+        ".h5, the MaNTA netCDF output the GX inputs were made from, and each "
+        "GX argument a directory of rho* GX runs, a GX run directory or "
+        ".out.nc, or RHO=PATH",
+    )
+    add_config_args(p)
     p.add_argument("--eq-index", type=int, default=-1, help="member of a family")
     p.add_argument("--time-index", type=int, default=-1, help="MaNTA output slice")
     p.add_argument(
         "--edge-density",
         type=float,
-        default=DENSITY_PROFILE["EdgeDensity"],
+        default=None,
         help="fixed-density runs: st_config's EdgeDensity",
     )
     p.add_argument(
         "--n0",
         type=float,
-        default=DENSITY_PROFILE["n0"],
+        default=None,
         help="fixed-density runs: st_config's n0",
     )
     p.add_argument(
         "--density-exponent",
         type=float,
-        default=DENSITY_PROFILE["alpha"],
+        default=None,
         help="fixed-density runs: st_config's alpha",
     )
     p.add_argument(
@@ -300,6 +315,22 @@ def main(argv=None):
     p.add_argument("--out", default=os.path.join(HERE, "figs", "gx_vs_nn.pdf"))
     p.add_argument("--show", action="store_true")
     args = p.parse_args(argv)
+    eq_file, manta_file, config_density, gx_args = resolve_inputs(p, args, None)
+    # a flag given wins; then the configuration's profile; then the default
+    base_density = config_density or DENSITY_PROFILE
+    density = {
+        "EdgeDensity": (
+            args.edge_density
+            if args.edge_density is not None
+            else base_density["EdgeDensity"]
+        ),
+        "n0": args.n0 if args.n0 is not None else base_density["n0"],
+        "alpha": (
+            args.density_exponent
+            if args.density_exponent is not None
+            else base_density["alpha"]
+        ),
+    }
 
     model_dir = (
         args.model_dir
@@ -311,7 +342,7 @@ def main(argv=None):
         raise FileNotFoundError(f"no NN model directory {model_dir}; pass --model-dir")
 
     runs = []
-    found = [rp for a in args.gx for rp in parse_gx_arg(a)]
+    found = [rp for a in gx_args for rp in parse_gx_arg(a)]
     seen = set()
     for r, path in found:
         key = os.path.realpath(path)
@@ -330,7 +361,7 @@ def main(argv=None):
 
     from netCDF4 import Dataset
 
-    with Dataset(args.manta) as f:
+    with Dataset(manta_file) as f:
         x = np.asarray(f.variables["x"][:])
     lo, hi = max(args.rho_min, x[0]), x[-1]
     if np.any(rho_gx < lo) or np.any(rho_gx > hi):
@@ -340,14 +371,9 @@ def main(argv=None):
     rho_curve = np.linspace(lo, hi, args.n_rho)
     rho_all = np.unique(np.concatenate([rho_curve, rho_gx]))
 
-    eq = load_equilibrium(args.equilibrium, args.eq_index)
-    density = {
-        "EdgeDensity": args.edge_density,
-        "n0": args.n0,
-        "alpha": args.density_exponent,
-    }
+    eq = load_equilibrium(eq_file, args.eq_index)
     prof = manta_profiles(
-        args.manta, rho_all, eq, time_index=args.time_index, density=density
+        manta_file, rho_all, eq, time_index=args.time_index, density=density
     )
 
     for run in runs:

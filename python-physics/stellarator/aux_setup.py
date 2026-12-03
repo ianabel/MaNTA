@@ -11,8 +11,6 @@ import desc
 from desc.equilibrium import Equilibrium, EquilibriaFamily
 from desc.geometry import FourierRZToroidalSurface
 
-import manta as MaNTA
-
 from base_config import objective_spec
 
 
@@ -39,6 +37,10 @@ def grid(cfg):
     nodes = np.concatenate(
         ([0.0], np.linspace(0.05, 0.99 * rho_upper, g["npoints"] - 1), [rho_upper])
     )
+    # here, not at the top: the analysis scripts that read run_files may run
+    # where the MaNTA module is not built
+    import manta as MaNTA
+
     points = MaNTA.getNodes(nodes, g["degree"])
     return nodes, points
 
@@ -235,3 +237,23 @@ def has_source_scalars(st_config):
 
 def accepted_state_exists(cfg):
     return os.path.exists(outputs(cfg)["acc_restart"])
+
+
+def run_files(cfg, run_dir="."):
+    """What a finished run left in run_dir (where it ran), for the analysis
+    scripts: the equilibrium family, whose last member is where the
+    optimisation ended; MaNTA's output at the last accepted point, which is
+    that equilibrium's; and, with the density fixed, its profile -- the
+    stellarator config keys StellaratorState.initial_profile reads, which
+    MaNTA's output does not carry. None for an evolving density, which the
+    output does carry."""
+    out = outputs(cfg)
+    density = None
+    if not cfg["evolve_density"]:
+        st = stellarator_config(cfg)
+        density = {k: st[k] for k in ("EdgeDensity", "n0", "alpha")}
+    return {
+        "equilibrium": os.path.join(run_dir, out["family_file"]),
+        "manta": os.path.join(run_dir, out["fname"] + "_acc.nc"),
+        "density": density,
+    }

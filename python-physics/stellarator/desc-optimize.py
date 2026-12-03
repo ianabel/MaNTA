@@ -1,59 +1,70 @@
-"""Minimise the auxiliary heating power needed to hold a target plasma.
+"""Optimise a stellarator boundary for a MaNTA objective with DESC.
 
-The stored-energy driver (desc-optimize-stored-energy.py) fixes the sources and
-maximises what the plasma confines. This one fixes the plasma and minimises the
-sources: MaNTA runs with SourceScalars, so the heating height -- and, with
-evolveDensity, the particle source height -- are unknowns of the steady solve,
-pinned by holding the ion energy content (and the particle content) at that of
-the initial profile, whose axis values are the configuration's
-target_temperature and target_density. The objective is the heating power that takes, so this is
+The objective is the configuration's objective.function, one of
+objective_configs.py's: by default aux_power, the auxiliary heating needed to
+hold a target plasma; or the stored energy, fusion power or triple product at
+fixed sources, or the ITG heat flux. Beside it, DESC keeps the mirror ratio
+in bounds and the volume at the start's, and optionally makes its pressure
+and current consistent with MaNTA's (pressure_consistency,
+bootstrap_consistency).
+
+aux_power fixes the plasma and minimises the sources: MaNTA runs with
+SourceScalars, so the heating height -- and, with evolveDensity, the particle
+source height -- are unknowns of the steady solve, pinned by holding the
+heated channel's energy content (and the particle content) at that of a
+profile whose axis values are target_temperature and target_density. That is
 maximising tau_E = W / P_aux at a fixed W: an optimisation at a chosen,
 reactor-like operating point rather than wherever the sources happen to put
-the plasma -- the low-collisionality regime the stored-energy runs could not
-reach.
+the plasma. The others fix the sources (the stellarator section's) and let
+the plasma go where they put it.
 
 What to know before running it:
 
-* the constraints pin the *content* of the initial profile, not the axis
-  values themselves (V'(0) = 0, so those cannot be constrained); the converged
-  profiles take whatever shape transport gives them;
-* a steady solve only: SourceScalars refuses time marching, adaptiveGrid,
-  Superconvergent, and SteadyStateTest = "Residual" under PseudoTransient (the
-  NewtonStep default is what converges);
-* the objective is minimised, so a failed MaNTA solve has to come back *large*
-  (failure_value below), not as the stored-energy drivers' 1e-10.
+* with source scalars the constraints pin the *content* of the target
+  profile, not its axis values (V'(0) = 0, so those cannot be constrained);
+  the converged profiles take whatever shape transport gives them;
+* source scalars allow a steady solve only: they refuse time marching,
+  adaptiveGrid, Superconvergent, and SteadyStateTest = "Residual" under
+  PseudoTransient (the NewtonStep default is what converges);
+* DESC minimises a residual r -- G, or 1 / G for an objective maximised --
+  scaled by its value at the start, r0. A failed MaNTA solve has to read as a
+  large r: failure_factor * r0, whichever the sense.
 
-Checked under TEST_STELLARATOR: the steady solve converges with the scalars in
-as many steps as without, and the gradient -- through the bordered adjoint,
-the ITG columns and the proximal projection -- agrees with central differences
-(diagnostics/fd_check_objective.py and fd_check_itg.py, --source-scalars).
+Checked under TEST_STELLARATOR for aux_power: the steady solve converges with
+the scalars in as many steps as without, and the gradient -- through the
+bordered adjoint, the ITG columns and the proximal projection -- agrees with
+central differences (diagnostics/fd_check_objective.py and fd_check_itg.py,
+--source-scalars).
 
-The runs are named entries of configs.py, over the defaults in
-base_config.py; the name goes on the command line:
+The runs are named entries of a configs file -- paper/configs.py unless
+--configs names another -- over the defaults in base_config.py:
 
-    python desc-optimize-aux-power.py eq_aux_high_col
-    python desc-optimize-aux-power.py eq_aux_high_col --append
-    python desc-optimize-aux-power.py eq_aux_high_col --test-flux
-    python desc-optimize-aux-power.py --list
-    python desc-optimize-aux-power.py eq_aux_high_col --show
-    python desc-optimize-aux-power.py <staged name> 1   # stage 1 of a list
+    python desc-optimize.py eq_aux_high_col
+    python desc-optimize.py eq_aux_high_col --append
+    python desc-optimize.py eq_aux_high_col --test-flux
+    python desc-optimize.py --list
+    python desc-optimize.py eq_aux_high_col --show
+    python desc-optimize.py <staged name> 1   # stage 1 of a list
+    python desc-optimize.py <name> --configs other/configs.py
 
-The resolved configuration is written to <eq_name>_config.json (a stage's to
-<eq_name>_stage<k>_config.json) beside the run's other outputs.
+Outputs go to the working directory. The resolved configuration is written to
+<eq_name>_config.json (a stage's to <eq_name>_stage<k>_config.json) beside
+the run's other outputs.
 """
 
 import json
 import os
-import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(os.path.join(HERE, ".."))
 import base_config
 
 # --- which configuration ---------------------------------------------------
 args, cfg, run_label = base_config.cli(
-    "Minimise the auxiliary heating at a fixed operating point.", append_flag=True
+    "Optimise a stellarator boundary for a MaNTA objective with DESC.",
+    append_flag=True,
 )
+spec = base_config.objective_spec(cfg)
+maximise = spec["sense"] == "max"
+label = spec["label"]
 
 from stellarator_multichannel import StellaratorTransport
 from objective import (
@@ -178,7 +189,7 @@ print(f"Normalization from the initial equilibrium: {normalization}")
 
 
 def normalized(config):
-    return {**config, "Normalization": normalization, "Objective": "HeatingPower"}
+    return {**config, "Normalization": normalization, "Objective": spec["manta"]}
 
 
 itg_builder = make_itg_builder(
@@ -203,20 +214,32 @@ if initial_run:
             itg=itg_at(itg_builder, eq_init.params_dict),
         ),
     )
-    P0 = float(np.ravel(st.G()[0])[0])
+    G0 = float(np.ravel(st.G()[0])[0])
+    r0 = 1.0 / G0 if maximise else G0
 elif os.path.exists(history_file):
-    P0 = float(np.load(history_file)[-1])
+    # the history holds the residual, so r0 continues from its last value
+    r0 = float(np.load(history_file)[-1])
+    G0 = 1.0 / r0 if maximise else r0
 else:
     raise ValueError(
         f"append without an initial run needs {history_file} for the scale"
     )
-print(f"auxiliary heating at the start: G = {P0:.6e}")
+print(f"{label} at the start: G = {G0:.6e}")
 
-# the scale: the objective is about 1 at the start, so the weight below sets
-# its share against the geometry terms directly
-power_weight = cfg["objective"]["power_weight"] / P0
-# a failed solve must read as far worse than any converged point
-failure_value = cfg["objective"]["failure_factor"] * P0
+
+def residual_of(g):
+    """What DESC minimises (it squares it): G, or 1 / G to maximise G. A
+    positive G either way, so the minimiser is the same."""
+    return 1.0 / g if maximise else g
+
+
+# the scale: the MaNTA term is about objective.weight at the start, so that
+# sets its share against the geometry terms directly
+objective_weight = cfg["objective"]["weight"] / r0
+# a failed solve must read as far worse than any converged point: a residual
+# of failure_factor * r0, so G is that, or its inverse to maximise
+_r_fail = cfg["objective"]["failure_factor"] * r0
+failure_value = 1.0 / _r_fail if maximise else _r_fail
 
 if consistency and not initial_run and not (
     (continue_pressure or not pressure_consistency)
@@ -355,22 +378,21 @@ def objective_from_user_fun(grid, data, params=None, desc_jb=None):
     print(g)
     print("-------------------------------------------")
 
-    # minimised as it stands (DESC squares it; g > 0, so the minimiser is the
-    # same); first, so ObjectiveHistory's first column is g
-    residuals = [jnp.ravel(g)]
+    # first, so ObjectiveHistory's first column is the residual
+    residuals = [jnp.ravel(residual_of(g))]
     errors = {}
-    # the consistency rows are times P0: the term's weight is power_weight =
-    # objective.power_weight / P0, so each row weighs objective.power_weight
-    # times its own weight, as the stored-energy driver's do
+    # the consistency rows are times r0: the term's weight is
+    # objective.weight / r0, so each row weighs objective.weight times its
+    # own weight, whatever the objective
     if pressure_consistency:
         p_edge_target = manta_pressure[-1] * (1.0 - RHO_EDGE) / (1.0 - points_np[-1])
         p_edge = desc_pressure(GRID_EDGE, params["p_l"])
         dp = jnp.concatenate([manta_pressure - desc_p, p_edge_target - p_edge])
-        residuals.append(P0 * pressure_weight * dp / pressure_error_scale)
+        residuals.append(r0 * pressure_weight * dp / pressure_error_scale)
         errors["pressure"] = (manta_pressure, desc_p)
     if bootstrap_consistency:
         manta_jb = out[2]
-        residuals.append(P0 * bootstrap_weight * (manta_jb - desc_jb) / j_ref)
+        residuals.append(r0 * bootstrap_weight * (manta_jb - desc_jb) / j_ref)
         errors["<J.B>"] = (manta_jb, desc_jb)
     if errors and not any(
         isinstance(v, jax.core.Tracer) for pair in errors.values() for v in pair
@@ -459,16 +481,16 @@ objectives = [
         ),
         eqfam[-1],
         target=0.0,
-        weight=power_weight,
+        weight=objective_weight,
         grid=yancc_desc_grid,
         deriv_mode="rev",
-        # every row in one chunk; see desc-optimize-itg-flux.py
+        # every row in one chunk; see paper/desc-optimize-itg-flux.py
         **(dict(jac_chunk_size=manta_rows) if consistency else {}),
     ),
 ]
 objective = ObjectiveFunction(objectives, deriv_mode="blocked")
 objective.build(use_jit=False)
-power_history = ObjectiveHistory(objectives[-1])
+objective_history = ObjectiveHistory(objectives[-1])
 # fmintr's grad evaluates the objective again at the point it has just
 # accepted; return that value instead of running MaNTA a second time
 manta_primal_cache = PrimalCache(objectives[-1])
@@ -512,16 +534,16 @@ eq, info_out = eq.optimize(
     copy=True,
 )
 
-power_history.attach(info_out, key="aux_power_history")
-_h = np.asarray(info_out["aux_power_history"])
-P_run = _h[:, 0] if _h.ndim > 1 else _h
+objective_history.attach(info_out, key="objective_history")
+_h = np.asarray(info_out["objective_history"])
+r_run = _h[:, 0] if _h.ndim > 1 else _h
 
 eqfam.append(eq.copy())
 eqs.append(eq.copy())
 
 if jax.process_index() == 0:
-    print("auxiliary heating per iteration:", P_run)
-    P_all, P_runs = extend_history(history_file, P_run, append)
+    print(f"{'1 / ' if maximise else ''}{label} per iteration:", r_run)
+    r_all, r_runs = extend_history(history_file, r_run, append)
     eqs.save(eq_name + "_all_equilibria.h5")
 
     os.makedirs("figs", exist_ok=True)
@@ -537,6 +559,6 @@ if jax.process_index() == 0:
     plot_1d(eq, "iota", ax=ax, color="b", label="final")
     fig.savefig("figs/" + eq_name + "iota.pdf", dpi=500)
 
-    fig, ax = plot_history(P_all, P_runs, "auxiliary heating $G$")
-    fig.savefig("figs/" + eq_name + "aux_power_history.png", dpi=200)
+    fig, ax = plot_history(r_all, r_runs, f"{'1 / ' if maximise else ''}{label} $G$")
+    fig.savefig("figs/" + eq_name + f"{spec['function']}_history.png", dpi=200)
     plt.show()

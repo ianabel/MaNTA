@@ -1,6 +1,9 @@
-"""The defaults and the rules behind the named runs in configs.py.
+"""The defaults and the rules behind the named runs in a configs file.
 
-A run of desc-optimize.py (or desc-fixed-point.py) is BASE with its entry in configs.CONFIGS
+The runs live in a configs file of their own, beside the study they belong
+to: paper/configs.py unless the command line's --configs names another (or
+use_configs does). A run of desc-optimize.py (or desc-fixed-point.py) is BASE
+with its entry in that file's CONFIGS
 merged over it, section by section: an entry names only what differs, so
 
     "my_run": {"inherits": "eq_aux_high_col", "target_density": 3.0,
@@ -38,10 +41,13 @@ stellarator.n0 and stellarator.EdgeDensity as given), and the objective's scale 
 solve's heating power).
 
 A change here changes every run that does not override it: a new study
-belongs in configs.py.
+belongs in a configs file.
 """
 
 import copy
+import importlib.util
+import os
+import sys
 
 # what objective.function may be
 from objective_configs import OBJECTIVES
@@ -306,6 +312,34 @@ def stage_count(entry):
     return len(entry) if isinstance(entry, list) else None
 
 
+# the study's runs: a file of their own, found by path (see the docstring)
+DEFAULT_CONFIGS = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "paper", "configs.py"
+)
+_configs_file = DEFAULT_CONFIGS
+
+
+def use_configs(path):
+    """Read the runs from the configs file at path from here on."""
+    global _configs_file
+    _configs_file = os.path.abspath(path)
+
+
+def all_configs():
+    """The configs file's CONFIGS. Loaded once and kept as the module
+    "configs", so code that imports configs, or adds to its CONFIGS, sees the
+    same dict."""
+    mod = sys.modules.get("configs")
+    if mod is None or os.path.abspath(getattr(mod, "__file__", "")) != _configs_file:
+        if not os.path.exists(_configs_file):
+            raise FileNotFoundError(f"no configs file {_configs_file}")
+        loader_spec = importlib.util.spec_from_file_location("configs", _configs_file)
+        mod = importlib.util.module_from_spec(loader_spec)
+        loader_spec.loader.exec_module(mod)
+        sys.modules["configs"] = mod
+    return mod.CONFIGS
+
+
 def get_config(name, index=None, _seen=()):
     """BASE with CONFIGS[name] (and whatever it inherits) merged over it.
 
@@ -314,7 +348,7 @@ def get_config(name, index=None, _seen=()):
     share one eq_name, and every stage after the first continues the run
     before it (append) unless that stage sets "append" itself.
     """
-    from configs import CONFIGS
+    CONFIGS = all_configs()
 
     if index is None:
         name, index = split_name(name)
@@ -460,16 +494,12 @@ def cli(description, append_flag=False):
     flux; run_label is "name" or "name:k"."""
     import argparse
     import json
-    import os
-    import sys
-
-    from configs import CONFIGS
 
     parser = argparse.ArgumentParser(
         description=description
-        + " The run is a named entry of configs.py, over base_config.py."
+        + " The run is a named entry of a configs file, over base_config.py."
     )
-    parser.add_argument("name", nargs="?", help="a key of configs.CONFIGS")
+    parser.add_argument("name", nargs="?", help="a key of the configs file's CONFIGS")
     parser.add_argument(
         "index",
         nargs="?",
@@ -477,6 +507,11 @@ def cli(description, append_flag=False):
         help="the stage to run, for a configuration that is a list of stages",
     )
     parser.add_argument("--list", action="store_true", help="list the configurations")
+    parser.add_argument(
+        "--configs",
+        default=DEFAULT_CONFIGS,
+        help=f"the configs file (default {os.path.relpath(DEFAULT_CONFIGS)})",
+    )
     parser.add_argument(
         "--show", action="store_true", help="print the resolved configuration and exit"
     )
@@ -492,6 +527,8 @@ def cli(description, append_flag=False):
         help="run with the analytic test flux (TEST_STELLARATOR=true), not yancc",
     )
     args = parser.parse_args()
+    use_configs(args.configs)
+    CONFIGS = all_configs()
 
     if args.list:
         for key in sorted(CONFIGS):

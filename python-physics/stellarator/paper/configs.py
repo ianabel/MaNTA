@@ -1,11 +1,13 @@
-"""The named runs of desc-optimize.py and desc-fixed-point.py.
+"""The paper's runs, for ../desc-optimize.py and ../desc-fixed-point.py,
+which read this file by default. From this directory, so the outputs land
+here:
 
-    python desc-optimize.py <name>          # run one
-    python desc-optimize.py --list          # what is here
-    python desc-optimize.py <name> --show   # the resolved dict, then exit
+    python ../desc-optimize.py <name>          # run one
+    python ../desc-optimize.py --list          # what is here
+    python ../desc-optimize.py <name> --show   # the resolved dict, then exit
 
 Each entry lists only what differs from base_config.BASE (or from the entry
-it "inherits"); base_config.py documents every key and the merge rules.
+it "inherits"); ../base_config.py documents every key and the merge rules.
 """
 
 CONFIGS = {
