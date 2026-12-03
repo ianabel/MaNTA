@@ -1,0 +1,364 @@
+"""The defaults and the rules behind the named runs in configs.py.
+
+A run of desc-optimize-aux-power.py is BASE with its entry in configs.CONFIGS
+merged over it, section by section: an entry names only what differs, so
+
+    "my_run": {"inherits": "eq_aux_high_col", "target_density": 3.0,
+               "desc": {"max_it": 40}}
+
+changes the density and the iteration count and keeps every other DESC
+setting. An entry may start from another entry instead of BASE with
+"inherits": "<name>". An entry may also be a list of stages -- a run continued with a
+change, such as a finer yancc grid:
+
+    "my_scan": [
+        {"inherits": "eq_aux_high_col"},
+        {"yancc": {"ntheta": 33, "nzeta": 43}},
+    ]
+
+run as "my_scan 1" (or "my_scan:1"). Stage k is stage 0 with stages 1..k
+merged over it in turn; every stage shares the entry's eq_name, and each
+after the first appends onto the one before (set "append": False in a stage
+to start it afresh instead). Another entry can start from a stage with
+"inherits": "my_scan:1". A key BASE does not have is an error -- a typo should
+not quietly run a 20-iteration optimisation with the default -- except inside
+the free-form sections in OPEN_SECTIONS, which are handed on to MaNTA or DESC
+as they stand and may add keys of their own.
+
+The configuration's name is also the run's name: outputs are
+stellarator_opt<name>*, <name>_all_equilibria.h5, <name>_aux_power_history.npy,
+<name>_config.json and figs/<name>*, unless "eq_name" says otherwise. So
+--append on a name picks up where that name's last run stopped.
+
+What the runner derives rather than reads: the grid nodes (from "grid"),
+OutputFilename / RestartFile, the normalisation's field and length (from the
+initial equilibrium), the initial profile's axis and edge values (from the
+targets times "initial_profile"; with the density fixed, its profile is
+stellarator.n0 and stellarator.EdgeDensity as given), and the objective's scale P0 (the initial
+solve's heating power).
+
+A change here changes every run that does not override it: a new study
+belongs in configs.py.
+"""
+
+import copy
+
+BASE = {
+    "description": "",
+    # output prefix; None: the configuration's name
+    "eq_name": None,
+    # start from the last equilibrium in this file; None: from "surface" below
+    "eq_in": None,
+    # start from the last equilibrium of eq_name's own family (also --append)
+    "append": False,
+    # the analytic test flux in place of yancc (TEST_STELLARATOR; also
+    # --test-flux)
+    "test_flux": False,
+    # --- the operating point ----------------------------------------------
+    # The solve holds the particle and heated-channel content of the initial
+    # profile fixed; these are that profile's axis values (n0 units, keV).
+    # target_density only with evolve_density: with the density fixed, there
+    # is no particle content to hold, and its profile is given instead as
+    # stellarator.n0 (axis) and stellarator.EdgeDensity (at rho_upper).
+    "target_density": None,
+    "target_temperature": 3.0,
+    # The initial profile, as fractions of the targets: its own axis values
+    # (where the target ramp starts) and its edge values (fixed throughout).
+    # The density fractions only with evolve_density.
+    "initial_profile": {
+        "density": 1.0,
+        "temperature": 0.25,
+        "edge_density": 0.25,
+        "edge_temperature": 0.25,
+    },
+    # False: one scalar, the ion heating; the density is the fixed profile
+    "evolve_density": True,
+    # "Ion" heats with NBI, "Electron" with ECH (needs evolve_density; set
+    # stellarator.ECHPower to a nonzero initial guess)
+    "heating_channel": "Ion",
+    # the NN ITG heat flux beside the neoclassical one
+    "use_itg": False,
+    # geometric steps from the initial profile's own values to the targets
+    # in the initial solve; see the runner for why
+    "target_ramp_steps": 3,
+    # --- self-consistency with MaNTA inside the one eq.optimize call --------
+    # DESC's pressure becomes an even power series pulled to MaNTA's at
+    # MaNTA's nodes (see desc-optimize-stored-energy.py). Without
+    # evolve_density MaNTA's pressure is the ion pressure alone.
+    "pressure_consistency": {
+        "enabled": False,
+        "weight": 1.0,
+        "error_metric": "beta",  # or "relative"
+        "beta_error_tol": 1e-4,
+    },
+    # --- DESC ---------------------------------------------------------------
+    "desc": {
+        # L = M = N. 8, not 4: a fmintr-bfgs run at 6 ended at a 7% volume-
+        # averaged force error the interior could not reduce, 1.7% at 8.
+        "resolution": 8,
+        # boundary modes with max(|m|, |n|) above this are fixed
+        "free_modes": 4,
+        # "proximal-lsq-exact" or "proximal-fmintr-bfgs"
+        "optimizer": "proximal-lsq-exact",
+        "max_it": 20,
+        "ftol": 1e-4,
+        "xtol": 1e-5,
+        "gtol": 1e-6,
+        # the equilibrium sub-solves; the initial re-solve uses maxiter 500
+        "tight_solve": dict(ftol=1e-8, xtol=1e-8, gtol=1e-8, maxiter=100),
+    },
+    # the starting boundary when neither eq_in nor append gives one
+    "surface": {
+        "R_lmn": [1, 0.125, 0.1],
+        "Z_lmn": [-0.125, -0.1],
+        "modes_R": [[0, 0], [1, 0], [0, 1]],
+        "modes_Z": [[-1, 0], [0, -1]],
+        "NFP": 4,
+        "M": 4,
+        "N": 4,
+        "Psi": 0.1,
+        # rescaled to this minor radius (m) and <B> (T)
+        "a": 1.7,
+        "B": 5.86,
+    },
+    # --- the objective ------------------------------------------------------
+    "objective": {
+        # times 1/P0, so the heating term is about this at the start
+        "power_weight": 10.0,
+        # a failed MaNTA solve returns this times P0
+        "failure_factor": 1e3,
+        "mirror_ratio_bounds": (0.0, 0.2),
+        "mirror_ratio_weight": 10.0,
+        # the volume is held at the starting equilibrium's
+        "volume_weight": 100.0,
+    },
+    # --- MaNTA's grid and tolerances ----------------------------------------
+    "grid": {
+        "rho_upper": 0.9,
+        # nodes: 0, npoints - 1 evenly from 0.05 to 0.99 rho_upper, rho_upper
+        "npoints": 9,
+        "degree": 4,
+        "tau": 0.5,
+        "rtol": 1e-2,
+        "atol": 1e-5,
+    },
+    "yancc": {
+        "ntheta": 17,
+        "nzeta": 17,
+        "na": 45,
+        "nx": 7,
+        "pitch_grid": "adaptive",
+    },
+    # density unit (m^-3); field and length come from the initial equilibrium
+    "n0_norm": 1e20,
+    # --- passed through -----------------------------------------------------
+    # The StellaratorConfig dict, less what the runner fills in from the
+    # operating point above (n0, T0, nTarget, TTarget, EdgeDensity,
+    # EdgeTemperature, evolveDensity, HeatingChannel, useITGProxy,
+    # SourceScalars).
+    "stellarator": {
+        "ParticleSourceCenter": 0.6,
+        # with evolve_density, the initial guess of a scalar unknown
+        "ParticleSourceHeight": 1.0,
+        "ParticleSourceWidth": 0.6,
+        "NBICenter": 0.0,
+        # with heating_channel "Ion", the initial guess of the scalar
+        "NBIPower": 400.0,
+        "NBIWidth": 0.15,
+        "ECHCenter": 0.0,
+        # with heating_channel "Electron", the initial guess of the scalar
+        "ECHPower": 0.0,
+        "ECHWidth": 0.1,
+        "ADCoefficient": 0.0,
+        "FusionFactor": 1.0,
+        "reuseF1": False,
+        "useShardMap": True,
+        "alpha": 4.0,
+        "ITGScale": 1.0,
+        "useBatching": True,
+        "batch_size": 16,
+        "nchunks": 3,
+    },
+    # MaNTA's solver for the initial (target-ramp) solve; the runner sets
+    # OutputFilename, the grid, the tolerances and the restart chain
+    "manta_initial": {
+        "delta_t": 1.0,
+        "initialTimestep": 0.1,
+        "MinStepSize": 1e-9,
+        "SteadyStateTolerance": 1e-5,
+        "WriteDatFile": True,
+        "SteadyStateDiagnostics": True,
+        "SteadyStateStepDiagnostics": True,
+        "NewtonJacobianReuse": 4,
+        "NewtonMaxIterations": 25,
+        "MaxRejectedSteps": 10,
+        "zeroFlux": True,
+        "solveAdjoint": False,
+        "PseudoTransientSERRate": 0.5,
+        "PseudoTransientSERFloor": 2.0,
+        # the SteadyStateSolver of the rungs after the first, which restart
+        # from the last; None: the same as the first rung. Newton (an
+        # infinite first step) has not done well from one rung to the next.
+        "rampSteadyStateSolver": None,
+    },
+    # MaNTA's solver inside the objective; every primal restarts from the
+    # last accepted state
+    "manta": {
+        "delta_t": 100.0,
+        "initialTimestep": 1e4,
+        "MinStepSize": 1e-10,
+        "WriteDatFile": True,
+        "NewtonJacobianReuse": 5,
+        "NewtonMaxIterations": 15,
+        "zeroFlux": True,
+        "SteadyStateTolerance": 2e-4,
+        "SteadyStateStepTolerance": 0.33,
+        "SteadyStateSolver": "Newton",
+        "SteadyStateDiagnostics": True,
+        "MaxRejectedSteps": 0,
+        "MaxContinuationSteps": 30,
+        "SteadyStateStepDiagnostics": True,
+        "PseudoTransientSERFloor": 2.0,
+    },
+}
+
+# sections that take keys BASE does not list
+OPEN_SECTIONS = {"stellarator", "manta_initial", "manta", "desc.tight_solve"}
+
+
+def _merge(base, over, path=""):
+    out = copy.deepcopy(base)
+    for key, val in over.items():
+        where = f"{path}.{key}" if path else key
+        if key not in out and path not in OPEN_SECTIONS:
+            raise KeyError(f"unknown configuration key {where!r}")
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], val, where)
+        else:
+            out[key] = copy.deepcopy(val)
+    return out
+
+
+def split_name(name):
+    """"name:k" -> ("name", k); "name" -> ("name", None)."""
+    base, sep, index = name.partition(":")
+    return (base, int(index)) if sep else (name, None)
+
+
+def stage_count(entry):
+    """How many stages an entry of CONFIGS has: None for a plain dict."""
+    return len(entry) if isinstance(entry, list) else None
+
+
+def get_config(name, index=None, _seen=()):
+    """BASE with CONFIGS[name] (and whatever it inherits) merged over it.
+
+    A staged entry (a list of dicts) needs index, or name given as "name:k":
+    stage k is stage 0 with stages 1..k merged over it in turn. All stages
+    share one eq_name, and every stage after the first continues the run
+    before it (append) unless that stage sets "append" itself.
+    """
+    from configs import CONFIGS
+
+    if index is None:
+        name, index = split_name(name)
+    if name not in CONFIGS:
+        raise KeyError(
+            f"no configuration {name!r}; there are: {', '.join(sorted(CONFIGS))}"
+        )
+    key = name if index is None else f"{name}:{index}"
+    if key in _seen:
+        raise ValueError(f"configuration {key!r} inherits from itself")
+    raw = CONFIGS[name]
+    n_stages = stage_count(raw)
+    if n_stages is None:
+        if index is not None:
+            raise ValueError(f"configuration {name!r} has no stages; drop the index")
+        stages = [raw]
+    else:
+        if index is None:
+            raise ValueError(
+                f"configuration {name!r} has stages 0..{n_stages - 1}; give one"
+            )
+        if not 0 <= index < n_stages:
+            raise IndexError(
+                f"configuration {name!r} has stages 0..{n_stages - 1}, not {index}"
+            )
+        stages = raw[: index + 1]
+        for k, stage in enumerate(stages[1:], 1):
+            if "inherits" in stage:
+                raise ValueError(
+                    f"{name}:{k}: only stage 0 may inherit; later stages build "
+                    "on the stage before them"
+                )
+
+    entry = dict(stages[0])
+    parent = entry.pop("inherits", None)
+    cfg = get_config(parent, _seen=_seen + (key,)) if parent else BASE
+    for stage in [entry, *stages[1:]]:
+        cfg = _merge(cfg, stage)
+    # its own name unless it says otherwise: a child does not inherit its
+    # parent's, so it never writes over the parent's outputs
+    cfg["eq_name"] = next(
+        (s["eq_name"] for s in reversed(stages) if s.get("eq_name")), name
+    )
+    # nor its append, which says where this run starts, not what it is: a
+    # later stage continues the stage before unless it says otherwise, and
+    # anything else starts afresh unless it says otherwise
+    later = index is not None and index > 0
+    cfg["append"] = stages[-1].get("append", True) if later else entry.get("append", False)
+    _check(cfg)
+    return cfg
+
+
+# stellarator keys the runner always sets from the operating point
+RUNNER_SETS = {
+    "T0",
+    "TTarget",
+    "EdgeTemperature",
+    "nTarget",
+    "evolveDensity",
+    "SourceScalars",
+    "HeatingChannel",
+    "useITGProxy",
+}
+# ...and these with evolve_density; without it the config gives them
+FIXED_DENSITY_KEYS = {"n0", "EdgeDensity"}
+
+
+def _check(cfg):
+    st = cfg["stellarator"]
+    owned = sorted(RUNNER_SETS & set(st))
+    if owned:
+        raise ValueError(
+            f"stellarator.{owned[0]} is set by the runner from the operating "
+            "point (target_temperature, initial_profile, evolve_density, ...)"
+        )
+    if cfg["evolve_density"]:
+        if cfg["target_density"] is None:
+            raise ValueError("evolve_density needs target_density")
+        given = sorted(FIXED_DENSITY_KEYS & set(st))
+        if given:
+            raise ValueError(
+                f"stellarator.{given[0]} is set from target_density and "
+                "initial_profile when the density evolves"
+            )
+    else:
+        if cfg["target_density"] is not None:
+            raise ValueError(
+                "the density is fixed (evolve_density False): give its profile "
+                "as stellarator.n0 and stellarator.EdgeDensity, and set "
+                "target_density to None"
+            )
+        missing = sorted(FIXED_DENSITY_KEYS - set(st))
+        if missing:
+            raise ValueError(
+                f"the density is fixed (evolve_density False): give "
+                f"stellarator.{missing[0]}"
+            )
+    if cfg["heating_channel"] not in ("Ion", "Electron"):
+        raise ValueError(f"heating_channel {cfg['heating_channel']!r}")
+    if cfg["heating_channel"] == "Electron" and not cfg["evolve_density"]:
+        raise ValueError("ECH heats the electrons, which need evolve_density")
+    if cfg["pressure_consistency"]["error_metric"] not in ("beta", "relative"):
+        raise ValueError("pressure_consistency.error_metric is beta or relative")

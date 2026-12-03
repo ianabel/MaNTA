@@ -5,8 +5,8 @@ maximises what the plasma confines. This one fixes the plasma and minimises the
 sources: MaNTA runs with SourceScalars, so the heating height -- and, with
 evolveDensity, the particle source height -- are unknowns of the steady solve,
 pinned by holding the ion energy content (and the particle content) at that of
-the initial profile, whose axis values are TARGET_TEMPERATURE and
-TARGET_DENSITY. The objective is the heating power that takes, so this is
+the initial profile, whose axis values are the configuration's
+target_temperature and target_density. The objective is the heating power that takes, so this is
 maximising tau_E = W / P_aux at a fixed W: an optimisation at a chosen,
 reactor-like operating point rather than wherever the sources happen to put
 the plasma -- the low-collisionality regime the stored-energy runs could not
@@ -27,14 +27,86 @@ Checked under TEST_STELLARATOR: the steady solve converges with the scalars in
 as many steps as without, and the gradient -- through the bordered adjoint,
 the ITG columns and the proximal projection -- agrees with central differences
 (diagnostics/fd_check_objective.py and fd_check_itg.py, --source-scalars).
+
+The runs are named entries of configs.py, over the defaults in
+base_config.py; the name goes on the command line:
+
+    python desc-optimize-aux-power.py eq_aux_high_col
+    python desc-optimize-aux-power.py eq_aux_high_col --append
+    python desc-optimize-aux-power.py eq_aux_high_col --test-flux
+    python desc-optimize-aux-power.py --list
+    python desc-optimize-aux-power.py eq_aux_high_col --show
+    python desc-optimize-aux-power.py <staged name> 1   # stage 1 of a list
+
+The resolved configuration is written to <eq_name>_config.json (a stage's to
+<eq_name>_stage<k>_config.json) beside the run's other outputs.
 """
 
+import argparse
+import json
 import os
 import sys
 
-sys.path.append("..")
-# uncomment to run the test flux
-# os.environ["TEST_STELLARATOR"] = "true"
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.append(os.path.join(HERE, ".."))
+import base_config
+import configs
+
+# --- which configuration ---------------------------------------------------
+# Parsed before the heavy imports, so --list and --show answer at once.
+parser = argparse.ArgumentParser(
+    description="Minimise the auxiliary heating at a fixed operating point; "
+    "the run is described by a named entry of configs.py."
+)
+parser.add_argument("name", nargs="?", help="a key of configs.CONFIGS")
+parser.add_argument(
+    "index",
+    nargs="?",
+    type=int,
+    help="the stage to run, for a configuration that is a list of stages",
+)
+parser.add_argument("--list", action="store_true", help="list the configurations")
+parser.add_argument(
+    "--show", action="store_true", help="print the resolved configuration and exit"
+)
+parser.add_argument(
+    "--append",
+    action="store_true",
+    help="continue from the last equilibrium of this configuration's family",
+)
+parser.add_argument(
+    "--test-flux",
+    action="store_true",
+    help="run with the analytic test flux (TEST_STELLARATOR=true), not yancc",
+)
+args = parser.parse_args()
+
+if args.list:
+    for key in sorted(configs.CONFIGS):
+        entry = configs.CONFIGS[key]
+        n = base_config.stage_count(entry)
+        first = entry[0] if n is not None else entry
+        stages = f"[{n} stages]" if n is not None else ""
+        print(f"{key:30s} {stages:12s} {first.get('description', '')}")
+    sys.exit(0)
+if args.name is None:
+    parser.error("name a configuration (--list shows them)")
+if args.index is None:
+    # "name:k" as well as "name k"
+    args.name, args.index = base_config.split_name(args.name)
+cfg = base_config.get_config(args.name, args.index)
+run_label = args.name if args.index is None else f"{args.name}:{args.index}"
+if args.append:
+    cfg["append"] = True
+if args.show:
+    print(json.dumps(cfg, indent=2))
+    sys.exit(0)
+print(f"configuration {run_label}")
+if args.test_flux:
+    cfg["test_flux"] = True
+if cfg["test_flux"]:
+    os.environ["TEST_STELLARATOR"] = "true"
+
 from stellarator_multichannel import StellaratorTransport
 from objective import (
     make_objective,
@@ -45,7 +117,7 @@ from objective import (
     plot_history,
 )
 from itg_wrapper import make_itg_builder, itg_at, with_itg, itg_rho_at_nodes
-from config import rescale_config, field_norm_from_eq
+from config import field_norm_from_eq
 from yancc_wrapper import yancc_data
 import matplotlib.pyplot as plt
 from desc.profiles import PowerSeriesProfile, SplineProfile
@@ -76,110 +148,79 @@ import manta as MaNTA
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
 
-eq_name = "eq_aux_high_col"
+# --- the configuration, unpacked -------------------------------------------
+eq_name = cfg["eq_name"]
 fname = "stellarator_opt" + eq_name
-# with append, start from the last equilibrium of eq_name's family; without,
-# from eq_in's last, or from the default surface below when eq_in is None
-append = False
-eq_in = None
+append = cfg["append"]
+eq_in = cfg["eq_in"]
 
-# --- the operating point --------------------------------------------------
-# Axis values of the initial profile whose content the solve holds fixed
-TARGET_DENSITY = 5.0  # in units of n0
-TARGET_TEMPERATURE = 3.0  # in units of T0 (keV)
-evolve_density = True  # False: one scalar, the ion heating; density is fixed
-heating_channel = (
-    "Ion"  # "Ion" heats with NBI, "Electron" with ECH (needs evolve_density)
-)
-use_itg = False  # the NN ITG heat flux beside the neoclassical one
+evolve_density = cfg["evolve_density"]
+heating_channel = cfg["heating_channel"]
 
-# --- self-consistency with MaNTA, inside the one eq.optimize call ---------
-# DESC's pressure becomes an even power series pulled to MaNTA's pressure at
-# MaNTA's nodes; see desc-optimize-stored-energy.py, where it comes from.
-# Without evolve_density MaNTA's pressure is the ion pressure alone.
-pressure_consistency = False
-pressure_weight = 1.0
-pressure_error_metric = "beta"
-beta_error_tol = 1e-4
+pc = cfg["pressure_consistency"]
+pressure_consistency = pc["enabled"]
+pressure_weight = pc["weight"]
+pressure_error_metric = pc["error_metric"]
+beta_error_tol = pc["beta_error_tol"]
 
-# L = M = N for DESC. 8, not the stored-energy driver's 4 without consistency:
-# a fmintr-bfgs run at 6 (eq8_all_equilibria.h5) ended at a 7% volume-averaged
-# force error the interior could not reduce, 1.7% re-solved at 8.
-desc_resolution = 8
-tight_solve = dict(ftol=1e-8, xtol=1e-8, gtol=1e-8, maxiter=100)
-# boundary modes with max(|m|, |n|) above this are fixed
-free_modes = 4
-
-# "proximal-lsq-exact", or "proximal-fmintr-bfgs" (fmintr minimises the sum of
-# squares of every row, consistency residuals included, so it works; it only
-# has to learn the curvature lsq-exact gets from J^T J)
-optimizer = "proximal-lsq-exact"
-max_it = 20
+desc_cfg = cfg["desc"]
+desc_resolution = desc_cfg["resolution"]
+tight_solve = desc_cfg["tight_solve"]
+free_modes = desc_cfg["free_modes"]
+optimizer = desc_cfg["optimizer"]
+max_it = desc_cfg["max_it"]
 
 # the MaNTA solve before optimising: always on a fresh start, and on an
 # append when there is no accepted state to restart from yet
 acc_restart = fname + "_acc.restart.nc"
 initial_run = not append or not os.path.exists(acc_restart)
 
-rho_upper = 0.9
-rtol = 1e-2
-atol = 1e-5
-npoints = 9
-degree = 4
-tau = 0.5
+grid_cfg = cfg["grid"]
+rho_upper = grid_cfg["rho_upper"]
+rtol = grid_cfg["rtol"]
+atol = grid_cfg["atol"]
+npoints = grid_cfg["npoints"]
+degree = grid_cfg["degree"]
+tau = grid_cfg["tau"]
 nodes = np.concatenate(
     ([0.0], np.linspace(0.05, 0.99 * rho_upper, npoints - 1), [rho_upper])
 )
 
-# Normalisation: lengths and field from the initial equilibrium (below), and
-# density in 1e19 m^-3 as in the stored-energy driver; T0 is 1 keV
-N0_NORM = 1e20
-T0_NORM_EV = 1000.0
-
 
 def make_config():
-    if heating_channel == "Electron" and not evolve_density:
-        raise ValueError("ECH heats the electrons, which need evolve_density")
+    # the initial profile, whose content the scalars hold fixed, from the
+    # targets and the fractions in initial_profile; with the density fixed,
+    # its profile is the config's own n0 and EdgeDensity, held as it is
+    T_t = cfg["target_temperature"]
+    ip = cfg["initial_profile"]
+    st = cfg["stellarator"]
+    if evolve_density:
+        n_t = cfg["target_density"]
+        density = {
+            "n0": ip["density"] * n_t,
+            "EdgeDensity": ip["edge_density"] * n_t,
+            "nTarget": n_t,
+        }
+    else:
+        density = {"n0": st["n0"], "EdgeDensity": st["EdgeDensity"], "nTarget": st["n0"]}
     return {
-        "ParticleSourceCenter": 0.6,
-        # with evolve_density, the initial guess of a scalar unknown
-        "ParticleSourceHeight": 1.0,
-        "ParticleSourceWidth": 0.6,
-        "NBICenter": 0.0,
-        # with heating_channel = "Ion", the initial guess of the scalar
-        "NBIPower": 400.0,
-        "NBIWidth": 0.15,
-        "ECHCenter": 0.0,
-        # with heating_channel = "Electron", the initial guess of the scalar
-        "ECHPower": 250.0 if heating_channel == "Electron" else 0.0,
-        "ECHWidth": 0.1,
-        "EdgeTemperature": TARGET_TEMPERATURE * 0.25,
-        "EdgeDensity": TARGET_DENSITY * 0.25,
-        "ADCoefficient": 0.0,
-        # the axis values of the initial profile, which sets the targets
-        # "n0": 5.0,
-        # "T0": 1.0,
-        "n0": TARGET_DENSITY,
-        "T0": 0.25 * TARGET_TEMPERATURE,
-        "nTarget": TARGET_DENSITY,
-        "TTarget": TARGET_TEMPERATURE,
-        "FusionFactor": 1.0,
+        **st,
+        **density,
+        "T0": ip["temperature"] * T_t,
+        "EdgeTemperature": ip["edge_temperature"] * T_t,
+        "TTarget": T_t,
         "evolveDensity": evolve_density,
         "SourceScalars": True,
         "HeatingChannel": heating_channel,
-        "reuseF1": False,
-        "useShardMap": True,
-        "alpha": 4.0,
-        "useITGProxy": use_itg,
-        "ITGScale": 1.0,
-        "useBatching": True,
-        "batch_size": 16,
-        "nchunks": 3,
+        "useITGProxy": cfg["use_itg"],
     }
 
 
 st_config = make_config()
+manta_initial = dict(cfg["manta_initial"])
+ramp_steady_state_solver = manta_initial.pop("rampSteadyStateSolver", None)
 initial_solver_config = {
+    **manta_initial,
     "OutputFilename": fname + "_acc",
     "PolynomialDegree": degree,
     "GridPoints": nodes,
@@ -189,31 +230,16 @@ initial_solver_config = {
     "UpperBoundary": rho_upper,
     "RelativeTolerance": rtol,
     "AbsoluteTolerance": atol,
-    "delta_t": 1.0,
-    "initialTimestep": 0.1,
-    "MinStepSize": 1e-9,
-    "SteadyStateTolerance": 1e-5,
-    "WriteDatFile": True,
-    "SteadyStateDiagnostics": True,
-    "SteadyStateStepDiagnostics": True,
-    "NewtonJacobianReuse": 4,
-    "NewtonMaxIterations": 25,
-    "MaxRejectedSteps": 10,
     "restart": False,
-    "zeroFlux": True,
-    "solveAdjoint": False,
-    "PseudoTransientSERRate": 0.5,
-    "PseudoTransientSERFloor": 2.0,
 }
 points = MaNTA.getNodes(nodes, degree)
 points_np = np.asarray(points)
 
+yancc_cfg = dict(cfg["yancc"])
 yancc_rho = jnp.array(points)
-yancc_ntheta = 17
-yancc_nzeta = 17
-# yancc_ntheta = 33
-# yancc_nzeta = 43
-yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
+yancc_ntheta = yancc_cfg.pop("ntheta")
+yancc_nzeta = yancc_cfg.pop("nzeta")
+yancc_res = yancc_cfg
 
 pressure_rho = jnp.concatenate([jnp.zeros(1), yancc_rho, jnp.ones(1)])
 desc_pressure = SplineProfile(jnp.zeros_like(pressure_rho), pressure_rho)
@@ -226,16 +252,24 @@ elif eq_in is not None:
     eqs = EquilibriaFamily(desc.io.load(eq_in)[-1].copy())
     eq = eqs[-1].copy()
 else:
+    s = cfg["surface"]
     surf = FourierRZToroidalSurface(
-        R_lmn=[1, 0.125, 0.1],
-        Z_lmn=[-0.125, -0.1],
-        modes_R=[[0, 0], [1, 0], [0, 1]],
-        modes_Z=[[-1, 0], [0, -1]],
-        NFP=4,
+        R_lmn=s["R_lmn"],
+        Z_lmn=s["Z_lmn"],
+        modes_R=s["modes_R"],
+        modes_Z=s["modes_Z"],
+        NFP=s["NFP"],
     )
-    eq = Equilibrium(M=4, N=4, Psi=0.1, surface=surf, pressure=desc_pressure)
+    eq = Equilibrium(
+        M=s["M"], N=s["N"], Psi=s["Psi"], surface=surf, pressure=desc_pressure
+    )
     eq = desc.compat.rescale(
-        eq, L=("a", 1.7), B=("<B>", 5.86), scale_pressure=False, copy=True, verbose=1
+        eq,
+        L=("a", s["a"]),
+        B=("<B>", s["B"]),
+        scale_pressure=False,
+        copy=True,
+        verbose=1,
     )
     eq = eq.solve(x_scale="ess")[0]
     eqs = EquilibriaFamily(eq)
@@ -269,7 +303,7 @@ yancc_wrapper = yancc_data.from_eq(
 )
 
 # fixed from here on: every run below, and the objective, use these numbers
-normalization = {"n0": N0_NORM, **field_norm_from_eq(eq_init)}
+normalization = {"n0": cfg["n0_norm"], **field_norm_from_eq(eq_init)}
 print(f"Normalization from the initial equilibrium: {normalization}")
 
 
@@ -281,6 +315,12 @@ itg_builder = make_itg_builder(
     st_config, eq_init, rho_upper, rho=itg_rho_at_nodes(points)
 )
 
+# what this run was, beside its outputs
+if jax.process_index() == 0:
+    stage_tag = "" if args.index is None else f"_stage{args.index}"
+    with open(eq_name + stage_tag + "_config.json", "w") as f:
+        json.dump({"name": run_label, **cfg}, f, indent=2)
+
 # --- the initial MaNTA solve, and the objective's scale -------------------
 # The source heights are algebraic scalars the pseudo-transient damping never
 # reaches: every step must reach the targets in full, so from an initial
@@ -290,7 +330,7 @@ itg_builder = make_itg_builder(
 # geometrically from the initial profile's own n0, T0 -- where the constraints
 # hold at the start -- to nTarget, TTarget, each rung restarting from the last.
 # The last rung writes the _acc restart the objective starts from.
-target_ramp_steps = 3
+target_ramp_steps = cfg["target_ramp_steps"]
 
 
 def ramp_rung(k):
@@ -314,7 +354,11 @@ if initial_run:
             "OutputFilename": out,
         }
         if previous_restart is not None:
+            # each rung restarts from the last; rampSteadyStateSolver, if
+            # set, is how the later rungs reach their steady state
             solver.update(restart=True, RestartFile=previous_restart)
+            if ramp_steady_state_solver is not None:
+                solver["SteadyStateSolver"] = ramp_steady_state_solver
         print(
             f"target ramp {k}/{target_ramp_steps}: "
             f"nTarget = {rung['nTarget']:.4g}, TTarget = {rung['TTarget']:.4g}"
@@ -342,9 +386,9 @@ print(f"auxiliary heating at the start: G = {P0:.6e}")
 
 # the scale: the objective is about 1 at the start, so the weight below sets
 # its share against the geometry terms directly
-power_weight = 10.0 / P0
+power_weight = cfg["objective"]["power_weight"] / P0
 # a failed solve must read as far worse than any converged point
-failure_value = 1e3 * P0
+failure_value = cfg["objective"]["failure_factor"] * P0
 
 if pressure_consistency:
     RHO_EDGE = np.linspace(points_np[-1], 1.0, 6)[1:-1]
@@ -395,6 +439,7 @@ if pressure_consistency:
 
 # --- the objective --------------------------------------------------------
 solver_config = {
+    **cfg["manta"],
     "OutputFilename": fname,
     "PolynomialDegree": degree,
     # every primal restarts from the last accepted state (make_objective)
@@ -406,22 +451,7 @@ solver_config = {
     "UpperBoundary": rho_upper,
     "RelativeTolerance": rtol,
     "AbsoluteTolerance": [atol],
-    "delta_t": 100.0,
-    "initialTimestep": 1e4,
-    "MinStepSize": 1e-10,
-    "WriteDatFile": True,
-    "NewtonJacobianReuse": 5,
-    "NewtonMaxIterations": 15,
     "restart": True,
-    "zeroFlux": True,
-    "SteadyStateTolerance": 2e-4,
-    "SteadyStateStepTolerance": 0.33,
-    "SteadyStateSolver": "Newton",
-    "SteadyStateDiagnostics": True,
-    "MaxRejectedSteps": 0,
-    "MaxContinuationSteps": 30,
-    "SteadyStateStepDiagnostics": True,
-    "PseudoTransientSERFloor": 2.0,
 }
 config = normalized(
     {
@@ -511,8 +541,8 @@ obj_mirror_ratio = ObjectiveFromUser(
     fun=fun_mirror_ratio,
     thing=eq,
     grid=yancc_desc_grid,
-    bounds=(0.0, 0.2),
-    weight=10.0,
+    bounds=tuple(cfg["objective"]["mirror_ratio_bounds"]),
+    weight=cfg["objective"]["mirror_ratio_weight"],
     name="my mirror ratio",
 )
 
@@ -520,7 +550,7 @@ eqfam = EquilibriaFamily(eq)
 manta_rows = 1 + (len(points_np) + len(RHO_EDGE) if pressure_consistency else 0)
 objectives = [
     obj_mirror_ratio,
-    Volume(eq=eq, target=V0, weight=100.0),
+    Volume(eq=eq, target=V0, weight=cfg["objective"]["volume_weight"]),
     ObjectiveFromUserWithParams(
         objective_from_user_fun,
         eqfam[-1],
@@ -569,9 +599,9 @@ eq, info_out = eq.optimize(
     optimizer=optimizer,
     x_scale="ess",
     maxiter=max_it,
-    ftol=1e-4,
-    xtol=1e-5,
-    gtol=1e-6,
+    ftol=desc_cfg["ftol"],
+    xtol=desc_cfg["xtol"],
+    gtol=desc_cfg["gtol"],
     options={"solve_options": tight_solve},
     verbose=3,
     copy=True,

@@ -1,0 +1,42 @@
+"""The named runs of desc-optimize-aux-power.py.
+
+    python desc-optimize-aux-power.py <name>          # run one
+    python desc-optimize-aux-power.py --list          # what is here
+    python desc-optimize-aux-power.py <name> --show   # the resolved dict, then exit
+
+Each entry lists only what differs from base_config.BASE (or from the entry
+it "inherits"); base_config.py documents every key and the merge rules.
+"""
+
+CONFIGS = {
+    "eq_aux_high_col": {
+        "description": "NBI-heated ions at n = 5, T = 3 from the default surface",
+        "target_density": 5.0,
+        "target_temperature": 3.0,
+        "heating_channel": "Ion",
+    },
+    "eq_aux_low_col": [
+        # 0: eq_aux_high_col at n0 = 1e19 (n = 5e19, ten times lower), on
+        # yancc's 17 x 17 surface grid
+        {
+            "description": "eq_aux_high_col at n0 = 1e19; yancc 17x17 -> 33x53",
+            "inherits": "eq_aux_high_col",
+            "n0_norm": 1e19,
+            "yancc": {"ntheta": 17, "nzeta": 17},
+            "desc": {"max_it": 20},
+        },
+        # 1: continues stage 0 on the 33 x 53 surface grid
+        {"yancc": {"ntheta": 33, "nzeta": 53}, "desc": {"max_it": 10}},
+    ],
+    "eq_aux_itg_test": {
+        "description": "ITG on, density fixed, T = 10 keV; under the test flux",
+        "test_flux": True,
+        "evolve_density": False,
+        "use_itg": True,
+        "target_temperature": 10.0,
+        # straight to the target, no intermediate rungs
+        "target_ramp_steps": 1,
+        # the fixed density profile: 1e20 on the axis, a quarter at the edge
+        "stellarator": {"alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.25},
+    },
+}
