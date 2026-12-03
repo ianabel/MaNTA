@@ -33,7 +33,7 @@ plt.rcParams.update({"font.family": "serif", "font.size": 8})
 #     "./paper/stellarator_opteq9.nc",
 #     "./paper/stellarator_opteq8.nc",
 # ]
-FILES = ["./paper/stellarator_opteq_aux.nc"]
+FILES = ["./paper/stellarator_opteq_aux_high_col.nc"]
 # Legend labels, one per file; None uses the file names.
 LABELS = None
 

@@ -1,0 +1,177 @@
+{
+  "name": "eq_aux_high_col",
+  "description": "NBI-heated ions at n = 5, T = 3 from the default surface",
+  "eq_name": "eq_aux_high_col",
+  "eq_in": null,
+  "append": true,
+  "test_flux": false,
+  "target_density": 5.0,
+  "target_temperature": 3.0,
+  "initial_profile": {
+    "density": 1.0,
+    "temperature": 0.25,
+    "edge_density": 0.25,
+    "edge_temperature": 0.25
+  },
+  "evolve_density": true,
+  "source_scalars": null,
+  "heating_channel": "Ion",
+  "use_itg": false,
+  "target_ramp_steps": 3,
+  "pressure_consistency": {
+    "enabled": false,
+    "weight": 1.0,
+    "error_metric": "beta",
+    "beta_error_tol": 0.0001
+  },
+  "bootstrap_consistency": {
+    "enabled": false,
+    "weight": 0.1,
+    "initial_steps": 3
+  },
+  "fixed_point": {
+    "max_iter": 10,
+    "tol": 0.001,
+    "relaxation": 1.0,
+    "pressure": true,
+    "bootstrap": null,
+    "current_steps": 1
+  },
+  "desc": {
+    "resolution": 8,
+    "free_modes": 4,
+    "optimizer": "proximal-lsq-exact",
+    "max_it": 20,
+    "ftol": 0.0001,
+    "xtol": 1e-05,
+    "gtol": 1e-06,
+    "tight_solve": {
+      "ftol": 1e-08,
+      "xtol": 1e-08,
+      "gtol": 1e-08,
+      "maxiter": 100
+    }
+  },
+  "surface": {
+    "R_lmn": [
+      1,
+      0.125,
+      0.1
+    ],
+    "Z_lmn": [
+      -0.125,
+      -0.1
+    ],
+    "modes_R": [
+      [
+        0,
+        0
+      ],
+      [
+        1,
+        0
+      ],
+      [
+        0,
+        1
+      ]
+    ],
+    "modes_Z": [
+      [
+        -1,
+        0
+      ],
+      [
+        0,
+        -1
+      ]
+    ],
+    "NFP": 4,
+    "M": 4,
+    "N": 4,
+    "Psi": 0.1,
+    "a": 1.7,
+    "B": 5.86
+  },
+  "objective": {
+    "function": "aux_power",
+    "weight": 10.0,
+    "failure_factor": 1000.0,
+    "mirror_ratio_bounds": [
+      0.0,
+      0.2
+    ],
+    "mirror_ratio_weight": 10.0,
+    "volume_weight": 100.0
+  },
+  "grid": {
+    "rho_upper": 0.9,
+    "npoints": 9,
+    "degree": 4,
+    "tau": 0.5,
+    "rtol": 0.01,
+    "atol": 1e-05
+  },
+  "yancc": {
+    "ntheta": 17,
+    "nzeta": 17,
+    "na": 45,
+    "nx": 7,
+    "pitch_grid": "adaptive"
+  },
+  "n0_norm": 1e+20,
+  "stellarator": {
+    "ParticleSourceCenter": 0.6,
+    "ParticleSourceHeight": 1.0,
+    "ParticleSourceWidth": 0.6,
+    "NBICenter": 0.0,
+    "NBIPower": 400.0,
+    "NBIWidth": 0.15,
+    "ECHCenter": 0.0,
+    "ECHPower": 0.0,
+    "ECHWidth": 0.1,
+    "ADCoefficient": 0.0,
+    "FusionFactor": 1.0,
+    "reuseF1": false,
+    "useShardMap": true,
+    "alpha": 4.0,
+    "ITGScale": 1.0,
+    "useBatching": true,
+    "batch_size": 16,
+    "nchunks": 3
+  },
+  "manta_initial": {
+    "delta_t": 1.0,
+    "initialTimestep": 0.1,
+    "MinStepSize": 1e-09,
+    "SteadyStateTolerance": 1e-05,
+    "WriteDatFile": true,
+    "SteadyStateDiagnostics": true,
+    "SteadyStateStepDiagnostics": true,
+    "NewtonJacobianReuse": 4,
+    "NewtonMaxIterations": 25,
+    "MaxRejectedSteps": 10,
+    "zeroFlux": true,
+    "solveAdjoint": false,
+    "PseudoTransientSERRate": 0.5,
+    "PseudoTransientSERFloor": 2.0,
+    "rampSteadyStateSolver": null
+  },
+  "manta": {
+    "delta_t": 100.0,
+    "initialTimestep": 10000.0,
+    "MinStepSize": 1e-10,
+    "WriteDatFile": true,
+    "NewtonJacobianReuse": 5,
+    "NewtonMaxIterations": 15,
+    "zeroFlux": true,
+    "SteadyStateTolerance": 0.0002,
+    "SteadyStateStepTolerance": 0.33,
+    "SteadyStateSolver": "Newton",
+    "SteadyStateDiagnostics": true,
+    "MaxRejectedSteps": 0,
+    "MaxContinuationSteps": 30,
+    "SteadyStateStepDiagnostics": true,
+    "PseudoTransientSERFloor": 2.0
+  }
+}
