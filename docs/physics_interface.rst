@@ -593,6 +593,12 @@ then a column per point), and then need not implement ``dSources_dScalars`` at
 all; a batched case that leaves it empty is asked for ``dSources_dScalars`` point
 by point instead.
 
+Only the **source's** per-point scalar block is read. The flux and auxiliary-``G``
+records (``dSigma``, ``AuxGPrime``) are the same type and a Python dict may carry
+a per-point ``"Scalars"`` for them, but the solver and the adjoint take no
+:math:`\partial\sigma/\partial\mu` or :math:`\partial G_{\mathrm{aux}}/\partial\mu`
+coupling from it, so whatever is put there is accepted and ignored.
+
 The derivative records come in two kinds, after what they differentiate. A
 ``GlobalDerivativeArray`` holds the derivatives of a pointwise function — a
 flux, a source, an auxiliary ``G`` — at every node, and is what
