@@ -214,13 +214,12 @@ for rho, i in zip(rhos, range(0, len(rhos))):
                 f"electrons {nu_e[2]:.3g}..{nu_e[0]:.3g} (peak {nu_e[1]:.3g}), "
                 f"ions {nu_i[2]:.3g}..{nu_i[0]:.3g} (peak {nu_i[1]:.3g})"
             )
+            # the electrons' band only: the curves are solved with Er
+            # normalised at the electron speed, so theirs is the band the
+            # curves describe (the ions' is printed above)
             for a in [axs[i]] if plot_single_row else axs:
-                for (lo, mid, hi), hatch, ls in (
-                    ((nu_e[2], nu_e[1], nu_e[0]), "//", "--"),
-                    ((nu_i[2], nu_i[1], nu_i[0]), None, ":"),
-                ):
-                    a.axvspan(lo, hi, color=c, alpha=0.12, hatch=hatch, lw=0)
-                    a.axvline(mid, color=c, linestyle=ls, lw=0.8)
+                a.axvspan(nu_e[2], nu_e[0], color=c, alpha=0.15, lw=0)
+                a.axvline(nu_e[1], color=c, linestyle="--", lw=0.8)
 
     if plot_single_row:
         axs[i].set_xlabel(r"$\nu^*$")
