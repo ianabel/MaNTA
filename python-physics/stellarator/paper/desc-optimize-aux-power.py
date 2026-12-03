@@ -136,7 +136,7 @@ from desc.objectives import (
     Volume,
 )
 import desc
-from desc.grid import Grid
+from desc.grid import Grid, LinearGrid
 from desc.geometry import FourierRZToroidalSurface
 from desc.equilibrium import Equilibrium, EquilibriaFamily
 import yancc
@@ -162,6 +162,11 @@ pressure_consistency = pc["enabled"]
 pressure_weight = pc["weight"]
 pressure_error_metric = pc["error_metric"]
 beta_error_tol = pc["beta_error_tol"]
+
+bc = cfg["bootstrap_consistency"]
+bootstrap_consistency = bc["enabled"]
+bootstrap_weight = bc["weight"]
+consistency = pressure_consistency or bootstrap_consistency
 
 desc_cfg = cfg["desc"]
 desc_resolution = desc_cfg["resolution"]
@@ -274,9 +279,16 @@ else:
     eq = eq.solve(x_scale="ess")[0]
     eqs = EquilibriaFamily(eq)
 
-# appending onto a consistency run continues its power series
+# appending onto a consistency run continues its profiles: replacing them
+# would throw away what the run reached
 continue_pressure = (
     append and pressure_consistency and isinstance(eq.pressure, PowerSeriesProfile)
+)
+continue_current = (
+    append
+    and bootstrap_consistency
+    and isinstance(eq.current, PowerSeriesProfile)
+    and bool(np.any(np.asarray(eq.c_l) != 0))
 )
 if not continue_pressure:
     eq.pressure = desc_pressure
@@ -289,6 +301,10 @@ if desc_resolution is not None:
         M_grid=2 * desc_resolution,
         N_grid=2 * desc_resolution,
     )
+if bootstrap_consistency and not continue_current:
+    # a current DESC can move: the full power series to rho^L, zero to start
+    eq.current = PowerSeriesProfile(np.zeros(eq.L + 1), sym=False)
+if desc_resolution is not None or bootstrap_consistency:
     eq.solve(
         objective="force",
         optimizer="lsq-exact",
@@ -390,6 +406,16 @@ power_weight = cfg["objective"]["power_weight"] / P0
 # a failed solve must read as far worse than any converged point
 failure_value = cfg["objective"]["failure_factor"] * P0
 
+if consistency and not initial_run and not (
+    (continue_pressure or not pressure_consistency)
+    and (continue_current or not bootstrap_consistency)
+):
+    raise ValueError(
+        "the consistency options start DESC's profiles from MaNTA's, which needs "
+        f"the initial MaNTA solve: delete {acc_restart}, or append onto a "
+        "consistency run"
+    )
+
 if pressure_consistency:
     RHO_EDGE = np.linspace(points_np[-1], 1.0, 6)[1:-1]
     GRID_EDGE = Grid(np.stack([RHO_EDGE, 0 * RHO_EDGE, 0 * RHO_EDGE], 1), jitable=True)
@@ -405,12 +431,6 @@ if pressure_consistency:
             )
         )
     else:
-        if not initial_run:
-            raise ValueError(
-                "pressure_consistency starts DESC's pressure from MaNTA's, which needs "
-                f"the initial MaNTA solve: delete {acc_restart}, or append onto a "
-                "consistency run"
-            )
         pm0 = np.asarray(st.getPressure())
         p_ref = float(pm0.max())
         P_MODES = np.arange(0, 17, 2)
@@ -427,15 +447,68 @@ if pressure_consistency:
             verbose=1,
             **{**tight_solve, "maxiter": 500},
         )
-        # the ITG proxy holds the profile layout of the equilibrium it was built on
-        itg_builder = make_itg_builder(
-            st_config, eq, rho_upper, rho=itg_rho_at_nodes(points)
-        )
     if pressure_error_metric == "relative":
         pressure_error_scale = p_ref
     else:
         p_mag = normalization["B0"] ** 2 / (2 * 4e-7 * np.pi)
         pressure_error_scale = beta_error_tol * p_mag
+
+
+def current_from_JdotB(e, jb, rho):
+    """Current profile coefficients [c_0, ..., c_L] (DESC's 2 pi / mu_0 I, A)
+    whose parallel current is <J.B> = jb at rho: Landreman & Catto (2012) eq.
+    C3, as DESC's "current Redl" uses it with the Redl <J.B>, fitted with
+    c_0 = c_1 = 0. Its perpendicular term reads the current itself, so it is
+    iterated with equilibrium solves. As in desc-optimize-stored-energy.py."""
+    g = LinearGrid(rho=rho, M=e.M_grid, N=e.N_grid, NFP=e.NFP, sym=e.sym)
+    d = e.compute(["psi_r", "p_r", "current", "<|B|^2>"], grid=g)
+    c = lambda k: np.asarray(g.compress(d[k]))
+    mu_0 = 4e-7 * np.pi
+    current_r = -mu_0 * c("current") / c("<|B|^2>") * c("p_r") + 2 * np.pi * c(
+        "psi_r"
+    ) * jb / c("<|B|^2>")
+    XX = np.vander(rho, e.L + 1)[:, :-1]
+    c_r = np.pad(np.linalg.lstsq(XX, current_r, rcond=None)[0], (0, 1))
+    current = np.polyval(np.polyint(c_r), rho)
+    XX = np.fliplr(np.vander(rho, e.L + 1)[:, :-2])  # rho^2 .. rho^L
+    return np.pad(np.linalg.lstsq(XX, current, rcond=None)[0], (2, 0))
+
+
+def JdotB_at(e, rho):
+    """DESC's <J.B> at rho: a surface average, so on a grid with angles."""
+    g = LinearGrid(rho=rho, M=e.M_grid, N=e.N_grid, NFP=e.NFP, sym=e.sym)
+    return np.asarray(g.compress(e.compute("<J*B>", grid=g)["<J*B>"]))
+
+
+# after the pressure, which the current's perpendicular term reads
+if continue_current:
+    j_ref = float(np.abs(JdotB_at(eq, points_np)).max())
+    print("current: continuing the loaded equilibrium's current profile")
+elif bootstrap_consistency:
+    jb0 = np.asarray(st.getBootstrapCurrent())
+    j_ref = float(np.abs(jb0).max())
+    for _k in range(bc["initial_steps"]):
+        eq.c_l = current_from_JdotB(eq, jb0, points_np)
+        eq.solve(
+            objective="force",
+            optimizer="lsq-exact",
+            verbose=1,
+            **{**tight_solve, "maxiter": 500},
+        )
+        _jd = JdotB_at(eq, points_np)
+        print(
+            f"current step {_k}: L2 <J.B> error "
+            f"{np.linalg.norm(_jd - jb0) / np.linalg.norm(jb0):.3e}"
+        )
+
+if (pressure_consistency and not continue_pressure) or (
+    bootstrap_consistency and not continue_current
+):
+    # the ITG proxy holds the profile layout of the equilibrium it was built
+    # on, and the profiles have just changed
+    itg_builder = make_itg_builder(
+        st_config, eq, rho_upper, rho=itg_rho_at_nodes(points)
+    )
 
 # --- the objective --------------------------------------------------------
 solver_config = {
@@ -458,6 +531,7 @@ config = normalized(
         "Stellarator": st_config,
         "Solver": solver_config,
         "PressureObjectives": pressure_consistency,
+        "BootstrapObjectives": bootstrap_consistency,
     }
 )
 manta_objective = make_objective(
@@ -468,7 +542,7 @@ manta_objective = make_objective(
 )
 
 
-def objective_from_user_fun(grid, data, params=None):
+def objective_from_user_fun(grid, data, params=None, desc_jb=None):
     # (grid, data) first: ObjectiveFromUser calls fun(grid, data). The data
     # keys stay written out: DESC reads them from this function's source
     yancc_dat = {
@@ -507,14 +581,59 @@ def objective_from_user_fun(grid, data, params=None):
     # minimised as it stands (DESC squares it; g > 0, so the minimiser is the
     # same); first, so ObjectiveHistory's first column is g
     residuals = [jnp.ravel(g)]
+    errors = {}
+    # the consistency rows are times P0: the term's weight is power_weight =
+    # objective.power_weight / P0, so each row weighs objective.power_weight
+    # times its own weight, as the stored-energy driver's do
     if pressure_consistency:
         p_edge_target = manta_pressure[-1] * (1.0 - RHO_EDGE) / (1.0 - points_np[-1])
         p_edge = desc_pressure(GRID_EDGE, params["p_l"])
         dp = jnp.concatenate([manta_pressure - desc_p, p_edge_target - p_edge])
-        # times P0: the term's weight is 20 / P0, so the rows weigh
-        # 20 * pressure_weight, as in the stored-energy driver
         residuals.append(P0 * pressure_weight * dp / pressure_error_scale)
+        errors["pressure"] = (manta_pressure, desc_p)
+    if bootstrap_consistency:
+        manta_jb = out[2]
+        residuals.append(P0 * bootstrap_weight * (manta_jb - desc_jb) / j_ref)
+        errors["<J.B>"] = (manta_jb, desc_jb)
+    if errors and not any(
+        isinstance(v, jax.core.Tracer) for pair in errors.values() for v in pair
+    ):
+        print(
+            "consistency: "
+            + "  ".join(
+                f"L2 {k} error "
+                f"{np.linalg.norm(np.asarray(d) - np.asarray(m)) / np.linalg.norm(np.asarray(m)):.3e}"
+                for k, (m, d) in errors.items()
+            )
+        )
     return jnp.concatenate(residuals)
+
+
+def objective_from_user_fun_bootstrap(grid, data, params=None):
+    # objective_from_user_fun with DESC's <J.B> beside it. DESC takes the data
+    # keys a user function needs from its source, so they are all named here --
+    # objective_from_user_fun's, and <J*B> -- and <J*B> is computed only when
+    # this is the function in use.
+    dat = (
+        data["B^theta"],
+        data["B^zeta"],
+        data["B_theta"],
+        data["B_zeta"],
+        data["|B|"],
+        data["|B|_t"],
+        data["|B|_z"],
+        data["sqrt(g)"],
+        data["Psi"],
+        data["a"],
+        data["R0"],
+        data["iota"],
+        data["V(r)"],
+        data["V_r(r)"],
+        data["V_rr(r)"],
+        data["p"],
+    )
+    desc_jb = grid.compress(data["<J*B>"], surface_label="rho")
+    return objective_from_user_fun(grid, data, params, desc_jb=desc_jb)
 
 
 # the surface resolution yancc solves on, which has to be the standalone run's
@@ -547,19 +666,27 @@ obj_mirror_ratio = ObjectiveFromUser(
 )
 
 eqfam = EquilibriaFamily(eq)
-manta_rows = 1 + (len(points_np) + len(RHO_EDGE) if pressure_consistency else 0)
+manta_rows = (
+    1
+    + (len(points_np) + len(RHO_EDGE) if pressure_consistency else 0)
+    + (len(points_np) if bootstrap_consistency else 0)
+)
 objectives = [
     obj_mirror_ratio,
     Volume(eq=eq, target=V0, weight=cfg["objective"]["volume_weight"]),
     ObjectiveFromUserWithParams(
-        objective_from_user_fun,
+        (
+            objective_from_user_fun_bootstrap
+            if bootstrap_consistency
+            else objective_from_user_fun
+        ),
         eqfam[-1],
         target=0.0,
         weight=power_weight,
         grid=yancc_desc_grid,
         deriv_mode="rev",
         # every row in one chunk; see desc-optimize-itg-flux.py
-        **(dict(jac_chunk_size=manta_rows) if pressure_consistency else {}),
+        **(dict(jac_chunk_size=manta_rows) if consistency else {}),
     ),
 ]
 objective = ObjectiveFunction(objectives, deriv_mode="blocked")
@@ -583,7 +710,8 @@ Z_modes = eq.surface.Z_basis.modes[
 
 constraints = [
     ForceBalance(eq=eq),
-    FixCurrent(eq=eq),
+    # zero current, or with bootstrap_consistency only c_0 = c_1 = 0
+    FixCurrent(eq=eq, indices=[0, 1]) if bootstrap_consistency else FixCurrent(eq=eq),
     FixBoundaryR(eq=eqfam[-1], modes=R_modes),
     FixBoundaryZ(eq=eqfam[-1], modes=Z_modes),
     FixPsi(eq=eq),

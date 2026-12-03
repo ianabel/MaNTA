@@ -91,6 +91,17 @@ BASE = {
         "error_metric": "beta",  # or "relative"
         "beta_error_tol": 1e-4,
     },
+    # DESC's current becomes free -- a full power series with c_0 = c_1 = 0,
+    # as DESC's bootstrap tutorial recommends -- started consistent with
+    # MaNTA's <J.B> by initial_steps Landreman & Catto (2012) eq. C3 steps
+    # (each an equilibrium solve), and a residual pulls <J.B> to MaNTA's at
+    # its nodes. weight is per row, on the mismatch over MaNTA's peak |<J.B>|,
+    # against the heating term's power_weight. Needs evolve_density.
+    "bootstrap_consistency": {
+        "enabled": False,
+        "weight": 0.1,
+        "initial_steps": 3,
+    },
     # --- DESC ---------------------------------------------------------------
     "desc": {
         # L = M = N. 8, not 4: a fmintr-bfgs run at 6 ended at a 7% volume-
@@ -360,5 +371,10 @@ def _check(cfg):
         raise ValueError(f"heating_channel {cfg['heating_channel']!r}")
     if cfg["heating_channel"] == "Electron" and not cfg["evolve_density"]:
         raise ValueError("ECH heats the electrons, which need evolve_density")
+    if cfg["bootstrap_consistency"]["enabled"] and not cfg["evolve_density"]:
+        raise ValueError(
+            "bootstrap_consistency needs evolve_density: without electrons "
+            "MaNTA carries no bootstrap current"
+        )
     if cfg["pressure_consistency"]["error_metric"] not in ("beta", "relative"):
         raise ValueError("pressure_consistency.error_metric is beta or relative")
