@@ -1,0 +1,237 @@
+"""What desc-optimize.py and desc-fixed-point.py both build from a
+resolved configuration (base_config.get_config): the output names, MaNTA's
+grid and solver settings, the physics dict, yancc's resolution, the starting
+equilibrium and the target-ramped first MaNTA solve. base_config.py says what
+each key means."""
+
+import os
+
+import numpy as np
+import desc
+from desc.equilibrium import Equilibrium, EquilibriaFamily
+from desc.geometry import FourierRZToroidalSurface
+
+import manta as MaNTA
+
+from base_config import objective_spec
+
+
+def outputs(cfg):
+    """The run's files, all named after eq_name."""
+    eq_name = cfg["eq_name"]
+    fname = "stellarator_opt" + eq_name
+    return {
+        "eq_name": eq_name,
+        "fname": fname,
+        # the accepted MaNTA state every objective evaluation restarts from
+        "acc_restart": fname + "_acc.restart.nc",
+        # the MaNTA term's residual per iteration; for aux_power the name
+        # the runs before objective.function wrote
+        "history_file": f"{eq_name}_{cfg['objective']['function']}_history.npy",
+        "family_file": eq_name + "_all_equilibria.h5",
+    }
+
+
+def grid(cfg):
+    """MaNTA's cell boundaries and its physics nodes."""
+    g = cfg["grid"]
+    rho_upper = g["rho_upper"]
+    nodes = np.concatenate(
+        ([0.0], np.linspace(0.05, 0.99 * rho_upper, g["npoints"] - 1), [rho_upper])
+    )
+    points = MaNTA.getNodes(nodes, g["degree"])
+    return nodes, points
+
+
+def stellarator_config(cfg):
+    """The StellaratorConfig dict: the stellarator section with the operating
+    point filled in. The initial profile, whose content the scalars hold
+    fixed, comes from the targets and the fractions in initial_profile; with
+    the density fixed, its profile is the config's own n0 and EdgeDensity."""
+    T_t = cfg["target_temperature"]
+    ip = cfg["initial_profile"]
+    st = cfg["stellarator"]
+    if cfg["evolve_density"]:
+        n_t = cfg["target_density"]
+        density = {
+            "n0": ip["density"] * n_t,
+            "EdgeDensity": ip["edge_density"] * n_t,
+            "nTarget": n_t,
+        }
+    else:
+        density = {
+            "n0": st["n0"],
+            "EdgeDensity": st["EdgeDensity"],
+            "nTarget": st["n0"],
+        }
+    return {
+        **st,
+        **density,
+        "T0": ip["temperature"] * T_t,
+        "EdgeTemperature": ip["edge_temperature"] * T_t,
+        "TTarget": T_t,
+        "evolveDensity": cfg["evolve_density"],
+        "SourceScalars": objective_spec(cfg)["source_scalars"],
+        "HeatingChannel": cfg["heating_channel"],
+        "useITGProxy": cfg["use_itg"],
+    }
+
+
+def _grid_settings(cfg, nodes):
+    g = cfg["grid"]
+    return {
+        "PolynomialDegree": g["degree"],
+        "GridPoints": nodes,
+        "GridSize": len(nodes) - 1,
+        "tau": g["tau"],
+        "LowerBoundary": 0.0,
+        "UpperBoundary": g["rho_upper"],
+        "RelativeTolerance": g["rtol"],
+    }
+
+
+def initial_solver_config(cfg, nodes):
+    """MaNTA's solver for a solve from the initial profile (the target ramp),
+    and the SteadyStateSolver of the ramp's later rungs (None: the same)."""
+    manta_initial = dict(cfg["manta_initial"])
+    ramp_solver = manta_initial.pop("rampSteadyStateSolver", None)
+    solver = {
+        **manta_initial,
+        "OutputFilename": outputs(cfg)["fname"] + "_acc",
+        **_grid_settings(cfg, nodes),
+        "AbsoluteTolerance": cfg["grid"]["atol"],
+        "restart": False,
+    }
+    return solver, ramp_solver
+
+
+def objective_solver_config(cfg, nodes):
+    """MaNTA's solver inside the objective, restarting from the accepted
+    state."""
+    out = outputs(cfg)
+    return {
+        **cfg["manta"],
+        "OutputFilename": out["fname"],
+        # every primal restarts from the last accepted state (make_objective)
+        "RestartFile": out["acc_restart"],
+        **_grid_settings(cfg, nodes),
+        "AbsoluteTolerance": [cfg["grid"]["atol"]],
+        "restart": True,
+    }
+
+
+def yancc_settings(cfg):
+    """(ntheta, nzeta, the rest of yancc's resolution as keywords)."""
+    y = dict(cfg["yancc"])
+    return y.pop("ntheta"), y.pop("nzeta"), y
+
+
+def default_equilibrium(cfg, pressure):
+    """The equilibrium on cfg["surface"], rescaled and solved."""
+    s = cfg["surface"]
+    surf = FourierRZToroidalSurface(
+        R_lmn=s["R_lmn"],
+        Z_lmn=s["Z_lmn"],
+        modes_R=s["modes_R"],
+        modes_Z=s["modes_Z"],
+        NFP=s["NFP"],
+    )
+    eq = Equilibrium(M=s["M"], N=s["N"], Psi=s["Psi"], surface=surf, pressure=pressure)
+    eq = desc.compat.rescale(
+        eq,
+        L=("a", s["a"]),
+        B=("<B>", s["B"]),
+        scale_pressure=False,
+        copy=True,
+        verbose=1,
+    )
+    return eq.solve(x_scale="ess")[0]
+
+
+def starting_equilibrium(cfg, pressure, from_family):
+    """(family, equilibrium to start from): the last of eq_name's family when
+    from_family (an append), else eq_in's last, else the default surface's."""
+    if from_family:
+        eqs = desc.io.load(outputs(cfg)["family_file"])
+        return eqs, eqs[-1].copy()
+    if cfg["eq_in"] is not None:
+        eqs = EquilibriaFamily(desc.io.load(cfg["eq_in"])[-1].copy())
+        return eqs, eqs[-1].copy()
+    eq = default_equilibrium(cfg, pressure)
+    return EquilibriaFamily(eq), eq
+
+
+def change_desc_resolution(eq, cfg):
+    """L = M = N = desc.resolution, grids twice that; nothing when None."""
+    r = cfg["desc"]["resolution"]
+    if r is not None:
+        eq.change_resolution(L=r, M=r, N=r, L_grid=2 * r, M_grid=2 * r, N_grid=2 * r)
+
+
+def solve_tight(eq, cfg):
+    """An equilibrium solve to desc.tight_solve, with room for 500 steps."""
+    eq.solve(
+        objective="force",
+        optimizer="lsq-exact",
+        verbose=1,
+        **{**cfg["desc"]["tight_solve"], "maxiter": 500},
+    )
+
+
+def ramp_solve(cfg, st_config, nodes, make_transport):
+    """The first MaNTA solve, from the initial profile, writing the accepted
+    restart. Returns the transport object of the last rung.
+
+    The source heights are algebraic scalars the pseudo-transient damping
+    never reaches: every step must reach the targets in full, so from an
+    initial profile far below them the heights jump by about (content gap) /
+    dt and the solve stalls (under the test flux: n0 = T0 = 3 against 30 and
+    15 failed from a first step of 1e-3, 0.1, 10 and Newton alike). Ramp the
+    targets instead, geometrically from the initial profile's own n0, T0 --
+    where the constraints hold at the start -- to nTarget, TTarget, each rung
+    restarting from the last. The last rung writes the _acc restart.
+
+    make_transport(config) -> StellaratorTransport, given the {"Stellarator",
+    "Solver"} dict, so the caller adds the normalisation and the geometry."""
+    # without source scalars there are no targets to ramp: one solve
+    steps = cfg["target_ramp_steps"] if has_source_scalars(st_config) else 1
+    fname = outputs(cfg)["fname"]
+    solver0, ramp_solver = initial_solver_config(cfg, nodes)
+    c = st_config
+    previous_restart = None
+    st = None
+    for k in range(1, steps + 1):
+        f = k / steps
+        rung = {
+            **c,
+            "nTarget": c["n0"] * (c["nTarget"] / c["n0"]) ** f,
+            "TTarget": c["T0"] * (c["TTarget"] / c["T0"]) ** f,
+        }
+        out = fname + ("_acc" if k == steps else f"_ramp{k}")
+        solver = {**solver0, "OutputFilename": out}
+        if previous_restart is not None:
+            # each rung restarts from the last; rampSteadyStateSolver, if
+            # set, is how the later rungs reach their steady state
+            solver.update(restart=True, RestartFile=previous_restart)
+            if ramp_solver is not None:
+                solver["SteadyStateSolver"] = ramp_solver
+        print(
+            f"target ramp {k}/{steps}: "
+            f"nTarget = {rung['nTarget']:.4g}, TTarget = {rung['TTarget']:.4g}"
+        )
+        st = make_transport({"Stellarator": rung, "Solver": solver})
+        if not bool(st.run()):
+            raise RuntimeError(
+                f"the initial MaNTA solve did not converge on target ramp rung "
+                f"{k}/{steps}"
+            )
+        previous_restart = out + ".restart.nc"
+    return st
+
+
+def has_source_scalars(st_config):
+    return bool(st_config["SourceScalars"])
+
+
+def accepted_state_exists(cfg):
+    return os.path.exists(outputs(cfg)["acc_restart"])

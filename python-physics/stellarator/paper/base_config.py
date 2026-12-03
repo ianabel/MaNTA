@@ -1,6 +1,6 @@
 """The defaults and the rules behind the named runs in configs.py.
 
-A run of desc-optimize-aux-power.py is BASE with its entry in configs.CONFIGS
+A run of desc-optimize.py (or desc-fixed-point.py) is BASE with its entry in configs.CONFIGS
 merged over it, section by section: an entry names only what differs, so
 
     "my_run": {"inherits": "eq_aux_high_col", "target_density": 3.0,
@@ -26,7 +26,7 @@ the free-form sections in OPEN_SECTIONS, which are handed on to MaNTA or DESC
 as they stand and may add keys of their own.
 
 The configuration's name is also the run's name: outputs are
-stellarator_opt<name>*, <name>_all_equilibria.h5, <name>_aux_power_history.npy,
+stellarator_opt<name>*, <name>_all_equilibria.h5, <name>_<function>_history.npy,
 <name>_config.json and figs/<name>*, unless "eq_name" says otherwise. So
 --append on a name picks up where that name's last run stopped.
 
@@ -43,6 +43,9 @@ belongs in configs.py.
 
 import copy
 
+# what objective.function may be
+from objective_configs import OBJECTIVES
+
 BASE = {
     "description": "",
     # output prefix; None: the configuration's name
@@ -55,8 +58,11 @@ BASE = {
     # --test-flux)
     "test_flux": False,
     # --- the operating point ----------------------------------------------
-    # The solve holds the particle and heated-channel content of the initial
-    # profile fixed; these are that profile's axis values (n0 units, keV).
+    # With source_scalars, the solve holds the particle and heated-channel
+    # content of the initial profile fixed; these are that profile's axis
+    # values (n0 units, keV). Without, the sources are the stellarator
+    # section's as given, and the targets only set the initial profile (and
+    # its edge values, the boundary conditions).
     # target_density only with evolve_density: with the density fixed, there
     # is no particle content to hold, and its profile is given instead as
     # stellarator.n0 (axis) and stellarator.EdgeDensity (at rho_upper).
@@ -73,6 +79,10 @@ BASE = {
     },
     # False: one scalar, the ion heating; the density is the fixed profile
     "evolve_density": True,
+    # the source heights as unknowns, holding the content at the targets
+    # (MaNTA's SourceScalars); None: as the objective's entry in
+    # objective_configs.py says
+    "source_scalars": None,
     # "Ion" heats with NBI, "Electron" with ECH (needs evolve_density; set
     # stellarator.ECHPower to a nonzero initial guess)
     "heating_channel": "Ion",
@@ -96,11 +106,31 @@ BASE = {
     # MaNTA's <J.B> by initial_steps Landreman & Catto (2012) eq. C3 steps
     # (each an equilibrium solve), and a residual pulls <J.B> to MaNTA's at
     # its nodes. weight is per row, on the mismatch over MaNTA's peak |<J.B>|,
-    # against the heating term's power_weight. Needs evolve_density.
+    # against the objective term's weight. Needs evolve_density.
     "bootstrap_consistency": {
         "enabled": False,
         "weight": 0.1,
         "initial_steps": 3,
+    },
+    # --- fixed-point self-consistency (desc-fixed-point.py) ------------------
+    # The boundary held fixed: solve MaNTA on the equilibrium, set DESC's
+    # pressure and current from MaNTA's, re-solve the equilibrium, repeat.
+    "fixed_point": {
+        "max_iter": 10,
+        # stop when MaNTA's pressure and <J.B> change by less than this
+        # (L2, relative) from one iteration to the next
+        "tol": 1e-3,
+        # DESC's new profile = relaxation * MaNTA's + (1 - relaxation) *
+        # DESC's last; below 1 if the bootstrap current, which feeds back
+        # through iota, makes the iteration oscillate
+        "relaxation": 1.0,
+        "pressure": True,
+        # None: whenever evolve_density (there is no bootstrap current
+        # without it)
+        "bootstrap": None,
+        # Landreman & Catto current steps per iteration, each an
+        # equilibrium solve
+        "current_steps": 1,
     },
     # --- DESC ---------------------------------------------------------------
     "desc": {
@@ -134,9 +164,13 @@ BASE = {
     },
     # --- the objective ------------------------------------------------------
     "objective": {
-        # times 1/P0, so the heating term is about this at the start
-        "power_weight": 10.0,
-        # a failed MaNTA solve returns this times P0
+        # a key of objective_configs.OBJECTIVES, which says what MaNTA's G
+        # is and whether DESC minimises or maximises it
+        "function": "aux_power",
+        # the MaNTA term is its residual (G, or 1 / G) over the residual at
+        # the start, r0, times this: about this at the start
+        "weight": 10.0,
+        # a failed MaNTA solve reads as a residual of this times r0
         "failure_factor": 1e3,
         "mirror_ratio_bounds": (0.0, 0.2),
         "mirror_ratio_weight": 10.0,
@@ -166,7 +200,8 @@ BASE = {
     # The StellaratorConfig dict, less what the runner fills in from the
     # operating point above (n0, T0, nTarget, TTarget, EdgeDensity,
     # EdgeTemperature, evolveDensity, HeatingChannel, useITGProxy,
-    # SourceScalars).
+    # SourceScalars). With source_scalars the source heights here are the
+    # unknowns' initial guesses; without, they are the sources.
     "stellarator": {
         "ParticleSourceCenter": 0.6,
         # with evolve_density, the initial guess of a scalar unknown
@@ -232,6 +267,16 @@ BASE = {
         "PseudoTransientSERFloor": 2.0,
     },
 }
+
+def objective_spec(cfg):
+    """OBJECTIVES' entry for the configuration's objective, with
+    source_scalars resolved."""
+    spec = dict(OBJECTIVES[cfg["objective"]["function"]])
+    if cfg["source_scalars"] is not None:
+        spec["source_scalars"] = cfg["source_scalars"]
+    spec["function"] = cfg["objective"]["function"]
+    return spec
+
 
 # sections that take keys BASE does not list
 OPEN_SECTIONS = {"stellarator", "manta_initial", "manta", "desc.tight_solve"}
@@ -338,6 +383,24 @@ FIXED_DENSITY_KEYS = {"n0", "EdgeDensity"}
 
 
 def _check(cfg):
+    function = cfg["objective"]["function"]
+    if function not in OBJECTIVES:
+        raise ValueError(
+            f"objective.function {function!r}: one of {', '.join(OBJECTIVES)}"
+        )
+    scalars = objective_spec(cfg)["source_scalars"]
+    if function == "aux_power" and not scalars:
+        raise ValueError(
+            "aux_power needs source_scalars: with the sources fixed, the "
+            "heating is the input NBIPower / ECHPower, a constant"
+        )
+    if function == "stored_energy" and scalars:
+        raise ValueError(
+            "stored_energy with source_scalars holds the content it would "
+            "maximise fixed"
+        )
+    if function == "itg_flux" and not cfg["use_itg"]:
+        raise ValueError("itg_flux needs use_itg")
     st = cfg["stellarator"]
     owned = sorted(RUNNER_SETS & set(st))
     if owned:
@@ -376,5 +439,83 @@ def _check(cfg):
             "bootstrap_consistency needs evolve_density: without electrons "
             "MaNTA carries no bootstrap current"
         )
+    if cfg["fixed_point"]["bootstrap"] and not cfg["evolve_density"]:
+        raise ValueError(
+            "fixed_point.bootstrap needs evolve_density: without electrons "
+            "MaNTA carries no bootstrap current"
+        )
     if cfg["pressure_consistency"]["error_metric"] not in ("beta", "relative"):
         raise ValueError("pressure_consistency.error_metric is beta or relative")
+
+
+def cli(description, append_flag=False):
+    """The command line both drivers take, parsed before their heavy imports
+    so --list and --show answer at once:
+
+        <script> <name> [stage] [--show] [--test-flux] [--append]
+        <script> --list
+
+    Exits for --list and --show. Returns (args, cfg, run_label), with
+    TEST_STELLARATOR set in the environment when the run uses the test
+    flux; run_label is "name" or "name:k"."""
+    import argparse
+    import json
+    import os
+    import sys
+
+    from configs import CONFIGS
+
+    parser = argparse.ArgumentParser(
+        description=description
+        + " The run is a named entry of configs.py, over base_config.py."
+    )
+    parser.add_argument("name", nargs="?", help="a key of configs.CONFIGS")
+    parser.add_argument(
+        "index",
+        nargs="?",
+        type=int,
+        help="the stage to run, for a configuration that is a list of stages",
+    )
+    parser.add_argument("--list", action="store_true", help="list the configurations")
+    parser.add_argument(
+        "--show", action="store_true", help="print the resolved configuration and exit"
+    )
+    if append_flag:
+        parser.add_argument(
+            "--append",
+            action="store_true",
+            help="continue from the last equilibrium of this configuration's family",
+        )
+    parser.add_argument(
+        "--test-flux",
+        action="store_true",
+        help="run with the analytic test flux (TEST_STELLARATOR=true), not yancc",
+    )
+    args = parser.parse_args()
+
+    if args.list:
+        for key in sorted(CONFIGS):
+            entry = CONFIGS[key]
+            n = stage_count(entry)
+            first = entry[0] if n is not None else entry
+            stages = f"[{n} stages]" if n is not None else ""
+            print(f"{key:30s} {stages:12s} {first.get('description', '')}")
+        sys.exit(0)
+    if args.name is None:
+        parser.error("name a configuration (--list shows them)")
+    if args.index is None:
+        # "name:k" as well as "name k"
+        args.name, args.index = split_name(args.name)
+    cfg = get_config(args.name, args.index)
+    run_label = args.name if args.index is None else f"{args.name}:{args.index}"
+    if getattr(args, "append", False):
+        cfg["append"] = True
+    if args.test_flux:
+        cfg["test_flux"] = True
+    if args.show:
+        print(json.dumps(cfg, indent=2))
+        sys.exit(0)
+    print(f"configuration {run_label}")
+    if cfg["test_flux"]:
+        os.environ["TEST_STELLARATOR"] = "true"
+    return args, cfg, run_label

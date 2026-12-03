@@ -1,8 +1,8 @@
-"""The named runs of desc-optimize-aux-power.py.
+"""The named runs of desc-optimize.py and desc-fixed-point.py.
 
-    python desc-optimize-aux-power.py <name>          # run one
-    python desc-optimize-aux-power.py --list          # what is here
-    python desc-optimize-aux-power.py <name> --show   # the resolved dict, then exit
+    python desc-optimize.py <name>          # run one
+    python desc-optimize.py --list          # what is here
+    python desc-optimize.py <name> --show   # the resolved dict, then exit
 
 Each entry lists only what differs from base_config.BASE (or from the entry
 it "inherits"); base_config.py documents every key and the merge rules.
@@ -19,14 +19,28 @@ CONFIGS = {
         # 0: eq_aux_high_col at n0 = 1e19 (n = 5e19, ten times lower), on
         # yancc's 17 x 17 surface grid
         {
-            "description": "eq_aux_high_col at n0 = 1e19; yancc 17x17 -> 33x53",
+            "description": "eq_aux_high_col at n0 = 1e19; yancc 17x17 -> 33x53 -> consistent",
             "inherits": "eq_aux_high_col",
             "n0_norm": 1e19,
             "yancc": {"ntheta": 17, "nzeta": 17},
             "desc": {"max_it": 20},
         },
         # 1: continues stage 0 on the 33 x 53 surface grid
-        {"yancc": {"ntheta": 33, "nzeta": 53}, "desc": {"max_it": 10}},
+        # needs to run on multiple nodes, but we can use a higher batch size
+        {
+            "yancc": {"ntheta": 33, "nzeta": 53},
+            "desc": {"max_it": 10},
+            "stellarator": {"batch_size": 24, "nchunks": 2},
+        },
+        # 2: continues stage 1 with DESC's pressure and current made
+        # consistent with MaNTA's, weighted ten times their defaults (1, 0.1)
+        # against the heating. Each row weighs objective.weight times its
+        # own weight, so lowering objective.weight would lower them all alike.
+        {
+            "pressure_consistency": {"enabled": True, "weight": 10.0},
+            "bootstrap_consistency": {"enabled": True, "weight": 1.0},
+            "desc": {"max_it": 5},
+        },
     ],
     "eq_aux_itg_test": {
         "description": "ITG on, density fixed, T = 10 keV; under the test flux",
