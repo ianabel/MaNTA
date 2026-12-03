@@ -35,18 +35,18 @@ def load_and_rescale(name):
 
 # Magnetic field on a flux surface (here from a BOOZ_XFORM file).
 
-eqs_high = desc.io.load("eq9_all_equilibria.h5")
-eqs_low = desc.io.load("eq8_all_equilibria.h5")
+eqs_high = desc.io.load("eq7_all_equilibria.h5")
+eqs_low = desc.io.load("eq_aux_all_equilibria.h5")
 
 # The MaNTA run behind each optimisation: desc-optimize-stored-energy.py's
 # first run, <fname>_acc.nc, on the family's initial equilibrium, which is
 # therefore the one V' is taken from; and the Normalization it was run with
 # (n0 in m^-3, T0 in eV)
-# manta_runs = {
-#     "A": ("stellarator_opteq6.nc", eqs_high[0], {"n0": 1e19, "T0": 1000.0}),
-#     "B": ("stellarator_opteq8.nc", eqs_low[0], {"n0": 1e19, "T0": 1000.0}),
-# }
-manta_runs = {}
+manta_runs = {
+    "A": ("stellarator_opteq7.nc", eqs_high[0], {"n0": 1e19, "T0": 1000.0}),
+    "B": ("stellarator_opteq_aux.nc", eqs_low[0], {"n0": 1e19, "T0": 1000.0}),
+}
+# manta_runs = {}
 plot_single_row = True
 
 # MaNTA's ion species, DeuteriumTritium in ion_species.py: mass 2.5, charge 1

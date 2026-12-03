@@ -24,7 +24,7 @@ the axis nu*.) An x marks a solve that did not converge.
 
 # The equilibrium to scan: a DESC file, and which equilibrium of the family
 # (-1 the final one, 0 the initial one). Ignored for a file holding one.
-EQ_FILE = "eq8_all_equilibria.h5"
+EQ_FILE = "eq6_all_equilibria.h5"
 EQ_INDEX = -1
 
 import argparse
@@ -158,9 +158,19 @@ def main():
 
     if args.out:
         np.savez(
-            args.out, eq_file=EQ_FILE, eq_index=EQ_INDEX, rho=np.array(rhos),
-            resolutions=np.array(tags), nustar=nustars, nuhat=nuhat, D11=D, residual=res,
-            converged=ok, wall=wall, nustar_per_nuhat=nustar_per_nuhat, er=args.er,
+            args.out,
+            eq_file=EQ_FILE,
+            eq_index=EQ_INDEX,
+            rho=np.array(rhos),
+            resolutions=np.array(tags),
+            nustar=nustars,
+            nuhat=nuhat,
+            D11=D,
+            residual=res,
+            converged=ok,
+            wall=wall,
+            nustar_per_nuhat=nustar_per_nuhat,
+            er=args.er,
         )
         print(f"wrote {args.out}")
 
@@ -173,8 +183,12 @@ def main():
         plt.rcParams.update({"font.family": "serif", "font.size": 10})
         colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
         fig, axs = plt.subplots(
-            2, len(rhos), figsize=(3.6 * len(rhos), 6.0), sharex=True,
-            squeeze=False, layout="constrained",
+            2,
+            len(rhos),
+            figsize=(3.6 * len(rhos), 6.0),
+            sharex=True,
+            squeeze=False,
+            layout="constrained",
             gridspec_kw={"height_ratios": [2, 1]},
         )
         for b, rho in enumerate(rhos):

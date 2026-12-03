@@ -79,7 +79,7 @@ import manta as MaNTA
 
 eq_name = "eq_itg_flux"  # what this run writes
 fname = "stellarator_opt" + eq_name
-append = False
+append = True
 use_default = True
 
 ITG_N_ALPHA = 4
@@ -134,7 +134,7 @@ st_config = {
     "ParticleSourceHeight": 0.02,
     "ParticleSourceWidth": 0.6,
     "NBICenter": 0.0,
-    "NBIPower": 400.0,
+    "NBIPower": 1600.0,
     "NBIWidth": 0.1,
     "ECHCenter": 0.0,
     "ECHPower": 0.0,
@@ -144,7 +144,7 @@ st_config = {
     "ADCoefficient": 0.0,
     "n0": 0.4,
     "T0": 1.0,
-    "alpha": 8.0,
+    "alpha": 6.0,
     "FusionFactor": 0.01,
     "evolveDensity": False,
     "useITGProxy": True,  # NN ITG heat flux (itg_wrapper.py); needs ITG_NN_DIR
@@ -183,8 +183,9 @@ itg_alpha = itg_field_lines(ITG_N_ALPHA)
 nodes = rho_upper - 1.0 / np.logspace(1, npoints - 1, base=base, num=npoints - 4)
 nodes = np.concatenate(([0, 0.05, 0.15, 0.3], nodes, [rho_upper]))
 
-nodes = np.linspace(0.05, 0.99 * rho_upper, npoints - 1)
-nodes = np.concatenate(([0.0], nodes, [rho_upper]))
+# nodes = np.linspace(0.2, 0.99 * rho_upper, npoints - 1)
+# nodes = np.concatenate(([0.0], nodes, [rho_upper]))
+nodes = [0.0, 0.05, 0.2, 0.4, 0.6, 0.85, 0.9]
 print(nodes)
 
 # the initial run, from a cold start; it writes the accepted state the first
@@ -355,11 +356,11 @@ itg_builder = make_itg_builder(
 )
 
 config = normalized({"Stellarator": st_config, "Solver": initial_solver_config})
-if initial_run:
-    st = StellaratorTransport(
-        config, yancc_wrapper=yancc_wrapper, itg=itg_at(itg_builder, eq.params_dict)
-    )
-    st.run()
+# if initial_run:
+st = StellaratorTransport(
+    config, yancc_wrapper=yancc_wrapper, itg=itg_at(itg_builder, eq.params_dict)
+)
+st.run()
 
 points_np = np.asarray(points)
 # Appending onto a consistency run: its pressure is already the power series

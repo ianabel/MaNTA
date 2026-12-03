@@ -76,17 +76,17 @@ import manta as MaNTA
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
 
-eq_name = "eq_aux"
+eq_name = "eq_aux_high_col"
 fname = "stellarator_opt" + eq_name
 # with append, start from the last equilibrium of eq_name's family; without,
 # from eq_in's last, or from the default surface below when eq_in is None
 append = False
-eq_in = "eq9_all_equilibria.h5"
+eq_in = None
 
 # --- the operating point --------------------------------------------------
 # Axis values of the initial profile whose content the solve holds fixed
-TARGET_DENSITY = 10e19  # m^-3
-TARGET_TEMPERATURE = 5e3  # eV
+TARGET_DENSITY = 5.0  # in units of n0
+TARGET_TEMPERATURE = 3.0  # in units of T0 (keV)
 evolve_density = True  # False: one scalar, the ion heating; density is fixed
 heating_channel = (
     "Ion"  # "Ion" heats with NBI, "Electron" with ECH (needs evolve_density)
@@ -114,7 +114,7 @@ free_modes = 4
 # squares of every row, consistency residuals included, so it works; it only
 # has to learn the curvature lsq-exact gets from J^T J)
 optimizer = "proximal-lsq-exact"
-max_it = 8
+max_it = 20
 
 # the MaNTA solve before optimising: always on a fresh start, and on an
 # append when there is no accepted state to restart from yet
@@ -133,7 +133,7 @@ nodes = np.concatenate(
 
 # Normalisation: lengths and field from the initial equilibrium (below), and
 # density in 1e19 m^-3 as in the stored-energy driver; T0 is 1 keV
-N0_NORM = 1e19
+N0_NORM = 1e20
 T0_NORM_EV = 1000.0
 
 
@@ -143,26 +143,26 @@ def make_config():
     return {
         "ParticleSourceCenter": 0.6,
         # with evolve_density, the initial guess of a scalar unknown
-        "ParticleSourceHeight": 1.2,
+        "ParticleSourceHeight": 1.0,
         "ParticleSourceWidth": 0.6,
         "NBICenter": 0.0,
         # with heating_channel = "Ion", the initial guess of the scalar
-        "NBIPower": 250.0,
+        "NBIPower": 400.0,
         "NBIWidth": 0.15,
         "ECHCenter": 0.0,
         # with heating_channel = "Electron", the initial guess of the scalar
         "ECHPower": 250.0 if heating_channel == "Electron" else 0.0,
         "ECHWidth": 0.1,
-        "EdgeTemperature": 1.0,
-        "EdgeDensity": 1.0,
+        "EdgeTemperature": TARGET_TEMPERATURE * 0.25,
+        "EdgeDensity": TARGET_DENSITY * 0.25,
         "ADCoefficient": 0.0,
         # the axis values of the initial profile, which sets the targets
         # "n0": 5.0,
         # "T0": 1.0,
-        "n0": 0.5 * TARGET_DENSITY / N0_NORM,
-        "T0": 0.5 * TARGET_TEMPERATURE / T0_NORM_EV,
-        "nTarget": TARGET_DENSITY / N0_NORM,
-        "TTarget": TARGET_TEMPERATURE / T0_NORM_EV,
+        "n0": TARGET_DENSITY,
+        "T0": 0.25 * TARGET_TEMPERATURE,
+        "nTarget": TARGET_DENSITY,
+        "TTarget": TARGET_TEMPERATURE,
         "FusionFactor": 1.0,
         "evolveDensity": evolve_density,
         "SourceScalars": True,
@@ -209,8 +209,10 @@ points = MaNTA.getNodes(nodes, degree)
 points_np = np.asarray(points)
 
 yancc_rho = jnp.array(points)
-yancc_ntheta = 21
-yancc_nzeta = 27
+yancc_ntheta = 17
+yancc_nzeta = 17
+# yancc_ntheta = 33
+# yancc_nzeta = 43
 yancc_res = {"na": 45, "nx": 7, "pitch_grid": "adaptive"}
 
 pressure_rho = jnp.concatenate([jnp.zeros(1), yancc_rho, jnp.ones(1)])
@@ -288,7 +290,7 @@ itg_builder = make_itg_builder(
 # geometrically from the initial profile's own n0, T0 -- where the constraints
 # hold at the start -- to nTarget, TTarget, each rung restarting from the last.
 # The last rung writes the _acc restart the objective starts from.
-target_ramp_steps = 2
+target_ramp_steps = 3
 
 
 def ramp_rung(k):
@@ -340,7 +342,7 @@ print(f"auxiliary heating at the start: G = {P0:.6e}")
 
 # the scale: the objective is about 1 at the start, so the weight below sets
 # its share against the geometry terms directly
-power_weight = 20.0 / P0
+power_weight = 10.0 / P0
 # a failed solve must read as far worse than any converged point
 failure_value = 1e3 * P0
 

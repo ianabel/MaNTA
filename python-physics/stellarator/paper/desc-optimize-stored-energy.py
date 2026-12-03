@@ -121,7 +121,7 @@ def make_config(Spi=300.0, Sn=1.2):
 # False reads them as numbers in the new units. keep_physics = False
 
 keep_physics = False
-append = False
+append = True
 # the cold MaNTA solve before optimising. Appending usually skips it; then the
 # consistency options need the loaded equilibrium to come from a consistency
 # run, whose profiles they continue (see below)
@@ -165,7 +165,7 @@ beta_error_tol = 1e-2
 # 8 fixes both; None keeps the M = N = 4 below.
 # desc_resolution = 6
 # desc_resolution = 8 if consistency else None
-desc_resolution = 4
+desc_resolution = 8
 #
 # every equilibrium solve, including each trial point's inside the proximal
 # projection, converged to this: at DESC's default tolerance the interior
