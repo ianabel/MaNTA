@@ -81,7 +81,7 @@ def main():
     p.add_argument("--rho", default="0.1,0.5,0.8")
     p.add_argument(
         "--resolutions",
-        default="45,17,17:45,33,33:91,43,71:171,43,71",
+        default="45,17,17:45,33,53:91,43,71:171,43,71",
         help="na,ntheta,nzeta[,a|u][:...]; the last is the reference",
     )
     p.add_argument(
@@ -115,8 +115,10 @@ def main():
 
     rhos = [float(r) for r in args.rho.split(",")]
     resolutions = parse_resolutions(args.resolutions, args.grid)
-    tags = [f"{na},{nt},{nz} {'adaptive' if g == 'a' else 'uniform'}"
-            for na, nt, nz, g in resolutions]
+    tags = [
+        f"{na},{nt},{nz} {'adaptive' if g == 'a' else 'uniform'}"
+        for na, nt, nz, g in resolutions
+    ]
 
     # the nu axis is sharded over devices, as in compare_nc_regimes.py; the
     # count has to divide evenly
@@ -129,7 +131,12 @@ def main():
 
     def d11(nu, field, pitchgrid, erhohat):
         sol, info = solve_mdke(
-            field, pitchgrid, erhohat, nu, verbose=0, rtol=args.rtol,
+            field,
+            pitchgrid,
+            erhohat,
+            nu,
+            verbose=0,
+            rtol=args.rtol,
             multigrid_options=mg,
         )
         return sol.get("Dij")[0, 0], info["res1"], info["success1"]

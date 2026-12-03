@@ -281,9 +281,13 @@ objective_weight = cfg["objective"]["weight"] / r0
 _r_fail = cfg["objective"]["failure_factor"] * r0
 failure_value = 1.0 / _r_fail if maximise else _r_fail
 
-if consistency and not initial_run and not resolved and not (
-    (continue_pressure or not pressure_consistency)
-    and (continue_current or not bootstrap_consistency)
+if (
+    consistency
+    and not initial_run
+    and not (
+        (continue_pressure or not pressure_consistency)
+        and (continue_current or not bootstrap_consistency)
+    )
 ):
     # Switching consistency on part-way -- appending onto a run (a stage)
     # without it -- starts DESC's profiles from MaNTA's at the accepted
@@ -621,7 +625,7 @@ eq, info_out = eq.optimize(
     ftol=desc_cfg["ftol"],
     xtol=desc_cfg["xtol"],
     gtol=desc_cfg["gtol"],
-    options={"solve_options": desc_cfg["tight_solve"]},
+    options={"min_trust_radius": 1e-6, "solve_options": desc_cfg["tight_solve"]},
     verbose=3,
     copy=True,
 )

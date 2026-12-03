@@ -65,8 +65,8 @@ CONFIGS = {
         # the fixed density profile: 1e20 on the axis, a quarter at the edge
         "stellarator": {"NBIWidth": 0.3, "alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.25},
         "yancc": {
-            "ntheta": 17,
-            "nzeta": 17,
+            "ntheta": 23,
+            "nzeta": 23,
         },
     },
     "eq_aux_itg_test": {
@@ -74,7 +74,7 @@ CONFIGS = {
         "test_flux": True,
         "evolve_density": False,
         "use_itg": True,
-        "pressure_consistency": {"enabled": False},
+        "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
         "target_temperature": 10.0,
         "grid": {"npoints": 6, "atol": 1e-4},
         # straight to the target, no intermediate rungs
@@ -86,6 +86,6 @@ CONFIGS = {
             "nzeta": 33,
         },
         # iota held above 0.3, as desc-optimize-itg-flux.py does
-        "objective": {"iota_bounds": (0.3, None), "iota_weight": 20.0},
+        "objective": {"iota_bounds": (0.3, None), "iota_weight": 100.0},
     },
 }
