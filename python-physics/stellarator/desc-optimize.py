@@ -138,9 +138,6 @@ beta_error_tol = pc["beta_error_tol"]
 bc = cfg["bootstrap_consistency"]
 bootstrap_consistency = bc["enabled"]
 bootstrap_weight = bc["weight"]
-# MaNTA's nodes outside bootstrap_consistency.rho_min: the only ones the
-# current is fitted to and compared at
-jb_keep = points_np >= bc["rho_min"]
 consistency = pressure_consistency or bootstrap_consistency
 
 desc_cfg = cfg["desc"]
@@ -155,6 +152,11 @@ initial_run = not append or not aux_setup.accepted_state_exists(cfg)
 rho_upper = cfg["grid"]["rho_upper"]
 nodes, points = aux_setup.grid(cfg)
 points_np = np.asarray(points)
+# MaNTA's nodes outside bootstrap_consistency.rho_min: the only ones the
+# current is fitted to and compared at
+# and, with exclude_edge_cell, inside MaNTA's last cell
+jb_rho_max = nodes[-2] if bc["exclude_edge_cell"] else np.inf
+jb_keep = (points_np >= bc["rho_min"]) & (points_np <= jb_rho_max)
 
 st_config = aux_setup.stellarator_config(cfg)
 initial_solver_config, _ = aux_setup.initial_solver_config(cfg, nodes)
@@ -356,14 +358,14 @@ elif bootstrap_consistency:
     jb0 = np.asarray(st.getBootstrapCurrent())
     j_ref = float(np.abs(jb0[jb_keep]).max())
     for _k in range(bc["initial_steps"]):
-        eq.c_l = current_from_JdotB(eq, jb0, points_np, bc["rho_min"])
+        eq.c_l = current_from_JdotB(eq, jb0, points_np, bc["rho_min"], jb_rho_max)
         aux_setup.solve_tight(eq, cfg)
         _jd = JdotB_at(eq, points_np)
         _e = _jd[jb_keep] - jb0[jb_keep]
         print(
             f"current step {_k}: L2 <J.B> error "
             f"{np.linalg.norm(_e) / np.linalg.norm(jb0[jb_keep]):.3e} "
-            f"(rho >= {bc['rho_min']})"
+            f"(rho in [{bc['rho_min']}, {jb_rho_max:.3g}])"
         )
     print("   rho      MaNTA <J.B>    DESC <J.B>")
     for _r, _m, _d, _k in zip(points_np, jb0, _jd, jb_keep):
@@ -482,7 +484,8 @@ def objective_from_user_fun(grid, data, params=None, desc_jb=None):
         errors["pressure"] = (manta_pressure, desc_p)
     if bootstrap_consistency:
         manta_jb = out[2]
-        # rows inside rho_min kept, at zero, so the row count is fixed
+        # rows outside [rho_min, jb_rho_max] kept, at zero, so the row
+        # count is fixed
         residuals.append(
             r0 * bootstrap_weight * jnp.where(jb_keep, manta_jb - desc_jb, 0.0) / j_ref
         )
@@ -548,6 +551,9 @@ def fun_mirror_ratio(grid, data):
     return grid.compress(data["mirror ratio"])
 
 
+# forward-mode chunking for the geometry terms; see objective.jac_chunk_size
+geometry_chunk = cfg["objective"]["jac_chunk_size"]
+
 obj_mirror_ratio = ObjectiveFromUser(
     fun=fun_mirror_ratio,
     thing=eq,
@@ -555,6 +561,7 @@ obj_mirror_ratio = ObjectiveFromUser(
     bounds=tuple(cfg["objective"]["mirror_ratio_bounds"]),
     weight=cfg["objective"]["mirror_ratio_weight"],
     name="my mirror ratio",
+    jac_chunk_size=geometry_chunk,
 )
 
 eqfam = EquilibriaFamily(eq)
@@ -577,12 +584,18 @@ iota_objectives = (
             ),
             weight=cfg["objective"]["iota_weight"],
             grid=yancc_desc_grid,
+            jac_chunk_size=geometry_chunk,
         )
     ]
 )
 objectives = [
     obj_mirror_ratio,
-    Volume(eq=eq, target=V0, weight=cfg["objective"]["volume_weight"]),
+    Volume(
+        eq=eq,
+        target=V0,
+        weight=cfg["objective"]["volume_weight"],
+        jac_chunk_size=geometry_chunk,
+    ),
     *iota_objectives,
     ObjectiveFromUserWithParams(
         (
@@ -595,8 +608,17 @@ objectives = [
         weight=objective_weight,
         grid=yancc_desc_grid,
         deriv_mode="rev",
-        # every row in one chunk; see paper/desc-optimize-itg-flux.py
-        **(dict(jac_chunk_size=manta_rows) if consistency else {}),
+        # objective.manta_chunk_fraction of the rows in one chunk (all, by
+        # default); see paper/desc-optimize-itg-flux.py
+        **(
+            dict(
+                jac_chunk_size=max(
+                    1, int(np.ceil(cfg["objective"]["manta_chunk_fraction"] * manta_rows))
+                )
+            )
+            if consistency
+            else {}
+        ),
     ),
 ]
 objective = ObjectiveFunction(objectives, deriv_mode="blocked")

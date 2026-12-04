@@ -88,6 +88,9 @@ if not 0.0 < relax <= 1.0:
 
 rho_upper = cfg["grid"]["rho_upper"]
 nodes, points = aux_setup.grid(cfg)
+# the <J.B> fit and mismatch use only [rho_min, the last cell's inner edge]
+bc_rho_min = cfg["bootstrap_consistency"]["rho_min"]
+bc_rho_max = nodes[-2] if cfg["bootstrap_consistency"]["exclude_edge_cell"] else np.inf
 points_np = np.asarray(points)
 st_config = aux_setup.stellarator_config(cfg)
 initial_solver_config, _ = aux_setup.initial_solver_config(cfg, nodes)
@@ -234,7 +237,7 @@ for k in range(1, fp["max_iter"] + 1):
         jb_target = relax * jb + (1 - relax) * JdotB_at(eq, points_np)
         for _ in range(fp["current_steps"]):
             eq.c_l = current_from_JdotB(
-                eq, jb_target, points_np, cfg["bootstrap_consistency"]["rho_min"]
+                eq, jb_target, points_np, bc_rho_min, bc_rho_max
             )
             aux_setup.solve_tight(eq, cfg)
     else:
@@ -243,7 +246,7 @@ for k in range(1, fp["max_iter"] + 1):
     p_mis = (
         rel_change(p_target, desc_pressure_at_nodes(eq)) if do_pressure else np.nan
     )
-    jb_keep = points_np >= cfg["bootstrap_consistency"]["rho_min"]
+    jb_keep = (points_np >= bc_rho_min) & (points_np <= bc_rho_max)
     jb_mis = (
         rel_change(jb_target[jb_keep], JdotB_at(eq, points_np)[jb_keep])
         if do_bootstrap

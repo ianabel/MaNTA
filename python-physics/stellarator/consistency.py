@@ -47,15 +47,26 @@ def linear_edge(rho_last, p_last, n=4):
     return rho_edge, p_last * (1.0 - rho_edge) / (1.0 - rho_last)
 
 
-def current_from_JdotB(e, jb, rho, rho_min=0.0):
+def current_from_JdotB(e, jb, rho, rho_min=0.0, rho_max=np.inf):
     """Current profile coefficients [c_0, ..., c_L] (DESC's 2 pi / mu_0 I, A)
     whose parallel current is <J.B> = jb at rho: Landreman & Catto (2012) eq.
     C3, as DESC's "current Redl" uses it with the Redl <J.B>, fitted with
     c_0 = c_1 = 0. Its perpendicular term reads the current itself, so it is
-    iterated with equilibrium solves. Points inside rho_min are left out of
-    the fit: near the axis jb and DESC's averages are both noise."""
-    keep = np.asarray(rho) >= rho_min
-    rho, jb = np.asarray(rho)[keep], np.asarray(jb)[keep]
+    iterated with equilibrium solves.
+
+    Only points in [rho_min, rho_max] are used: near the axis jb and DESC's
+    averages are both noise, and so is MaNTA's jb in its last cell.
+
+    C3 gives dI/drho at each point. That is integrated over the points
+    (trapezoid) and the polynomial fitted to I itself, not to dI/drho:
+    integration averages away point-to-point noise in jb that a fit to the
+    derivative weighs in full, and it pins c_2 -- which alone sets the
+    on-axis <J.B> -- by the current enclosed, not by a fitted slope. The
+    integral starts at the first point used, so I there is one more unknown
+    of the fit (zero when that point is the axis)."""
+    rho, jb = np.asarray(rho, dtype=float), np.asarray(jb, dtype=float)
+    keep = (rho >= rho_min) & (rho <= rho_max)
+    rho, jb = rho[keep], jb[keep]
     g = LinearGrid(rho=rho, M=e.M_grid, N=e.N_grid, NFP=e.NFP, sym=e.sym)
     d = e.compute(["psi_r", "p_r", "current", "<|B|^2>"], grid=g)
     c = lambda k: np.asarray(g.compress(d[k]))
@@ -63,11 +74,15 @@ def current_from_JdotB(e, jb, rho, rho_min=0.0):
     current_r = -mu_0 * c("current") / c("<|B|^2>") * c("p_r") + 2 * np.pi * c(
         "psi_r"
     ) * jb / c("<|B|^2>")
-    XX = np.vander(rho, e.L + 1)[:, :-1]
-    c_r = np.pad(np.linalg.lstsq(XX, current_r, rcond=None)[0], (0, 1))
-    current = np.polyval(np.polyint(c_r), rho)
+    # I(rho) - I(rho[0]), by the trapezoid rule over the points
+    dI = np.concatenate(
+        ([0.0], np.cumsum(0.5 * (current_r[1:] + current_r[:-1]) * np.diff(rho)))
+    )
+    # sum_k c_k rho^k - I(rho[0]) = dI, for c_2 .. c_L and I(rho[0])
     XX = np.fliplr(np.vander(rho, e.L + 1)[:, :-2])  # rho^2 .. rho^L
-    return np.pad(np.linalg.lstsq(XX, current, rcond=None)[0], (2, 0))
+    XX = np.column_stack([XX, -np.ones_like(rho)])
+    coeffs = np.linalg.lstsq(XX, dI, rcond=None)[0][:-1]
+    return np.pad(coeffs, (2, 0))
 
 
 def JdotB_at(e, rho):

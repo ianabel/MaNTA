@@ -139,11 +139,14 @@ BASE = {
         "initial_steps": 3,
         # MaNTA nodes inside this radius are left out of the current fit,
         # the <J.B> error and the objective's <J.B> rows (and the fixed-point
-        # driver's): near the axis both the bootstrap current (the DKE's
-        # epsilon -> 0) and DESC's surface average (psi_r -> 0) are noise,
-        # which dominated the L2 error and fed back into the equilibrium.
-        # The fitted current has c_0 = c_1 = 0, which fixes the axis anyway
-        "rho_min": 0.1,
+        # driver's). 0, all of them: the fit is to the enclosed current, to
+        # which the axis nodes add almost nothing (psi_r -> 0) but I(0) = 0.
+        # The 3e6 on-axis <J.B> once taken for axis noise was the old fit's,
+        # to dI/drho, which let the edge cell's noise set c_2
+        "rho_min": 0.0,
+        # likewise MaNTA's last cell, where its <J.B> swings node to node
+        # (+2e5 to -3.5e5 across the last 0.012 in rho on eq_aux_low_col)
+        "exclude_edge_cell": True,
     },
     # --- fixed-point self-consistency (desc-fixed-point.py) ------------------
     # The boundary held fixed: solve MaNTA on the equilibrium, set DESC's
@@ -213,6 +216,16 @@ BASE = {
         # for no bound on that side; None altogether for no iota term
         "iota_bounds": None,
         "iota_weight": 20.0,
+        # Jacobian chunking. The geometry terms (mirror ratio, volume, iota)
+        # take forward mode, jac_chunk_size tangents at a time: unchunked,
+        # the iota and mirror-ratio terms push every parameter at once over
+        # yancc's 3-D grid, a 27.6 GiB transpose with the ITG on (as
+        # paper/desc-optimize-itg-flux.py chunked them, at 16)
+        "jac_chunk_size": 16,
+        # the MaNTA term, under self-consistency a vector: the fraction of
+        # its rows pulled back at once (1, all of them, is fastest; each row
+        # is a pullback through yancc and the ITG geometry)
+        "manta_chunk_fraction": 1.0,
     },
     # --- MaNTA's grid and tolerances ----------------------------------------
     "grid": {
@@ -533,6 +546,13 @@ def _check(cfg):
     if cfg["pressure_consistency"]["error_metric"] not in ("beta", "relative"):
         raise ValueError("pressure_consistency.error_metric is beta or relative")
     _resolve_grid(cfg["grid"])
+    o = cfg["objective"]
+    if not (isinstance(o["jac_chunk_size"], int) and o["jac_chunk_size"] >= 1):
+        raise ValueError(f"objective.jac_chunk_size {o['jac_chunk_size']!r}: a positive integer")
+    if not 0 < o["manta_chunk_fraction"] <= 1:
+        raise ValueError(
+            f"objective.manta_chunk_fraction {o['manta_chunk_fraction']!r}: in (0, 1]"
+        )
     if not 0 <= cfg["bootstrap_consistency"]["rho_min"] < cfg["grid"]["rho_upper"]:
         raise ValueError(
             f"bootstrap_consistency.rho_min "
