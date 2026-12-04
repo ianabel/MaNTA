@@ -180,6 +180,32 @@ def change_desc_resolution(eq, cfg):
         eq.change_resolution(L=r, M=r, N=r, L_grid=2 * r, M_grid=2 * r, N_grid=2 * r)
 
 
+def optimiser_start(eq0, cfg, points):
+    """The equilibrium a fresh desc-optimize.py run starts its MaNTA solves
+    from, rebuilt from the family's first member: the zero pressure on the
+    physics nodes, desc.resolution, the free current under bootstrap
+    consistency, and the tight solve when either applies. The saved
+    family's first member is the equilibrium before all of that (loosely
+    solved, at the surface's own resolution), so analysing it directly gives
+    a geometry the optimiser never saw. Mirrors desc-optimize.py's
+    non-append branch."""
+    import jax.numpy as jnp
+    from desc.profiles import SplineProfile
+
+    eq = eq0.copy()
+    rho = jnp.concatenate([jnp.zeros(1), jnp.asarray(points), jnp.ones(1)])
+    eq.pressure = SplineProfile(jnp.zeros_like(rho), rho)
+    change_desc_resolution(eq, cfg)
+    bootstrap = cfg["bootstrap_consistency"]["enabled"]
+    if bootstrap:
+        from consistency import free_current
+
+        eq.current = free_current(eq)
+    if cfg["desc"]["resolution"] is not None or bootstrap:
+        solve_tight(eq, cfg)
+    return eq
+
+
 def solve_tight(eq, cfg):
     """An equilibrium solve to desc.tight_solve, with room for 500 steps."""
     eq.solve(

@@ -92,6 +92,10 @@ rho_upper = cfg["grid"]["rho_upper"]
 # first equilibrium. The ITG flux takes its gyro-Bohm value at these a and
 # B0, so this sets the flux itself, not only its units.
 normalization = {"n0": cfg["n0_norm"], **field_norm_from_eq(eq_initial)}
+# the state the optimiser's first solve saw (aux_setup.optimiser_start), not
+# the family's raw first member: that is loosely solved at the surface's own
+# resolution, ~1000x the start's force error, and its profiles come out noisy
+eq_initial = aux_setup.optimiser_start(eq_initial, cfg, aux_setup.grid(cfg)[1])
 params = StellaratorParams(
     StellaratorConfig(rhoUpper=rho_upper, **st_config),
     **normalization_args(normalization),

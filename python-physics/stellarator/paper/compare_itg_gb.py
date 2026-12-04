@@ -103,6 +103,9 @@ yancc_rho = jnp.array(points)
 yancc_ntheta, yancc_nzeta, yancc_res = aux_setup.yancc_settings(cfg)
 # the optimiser's normalisation, from the family's first equilibrium
 normalization = {"n0": cfg["n0_norm"], **field_norm_from_eq(eq_init)}
+# the state the optimiser's first solve saw, not the family's raw first
+# member (loosely solved, at the surface's own resolution: a noisy geometry)
+eq_init = aux_setup.optimiser_start(eq_init, cfg, points)
 objective = base_config.objective_spec(cfg)["manta"]
 itg_alpha = itg_field_lines(cfg["itg_field_lines"])
 
