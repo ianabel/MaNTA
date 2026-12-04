@@ -24,6 +24,15 @@ public:
 	void AddTextVariable(std::string name, std::string description, std::string units, std::string text);
 
 	void SetOutputGrid(std::vector<double> const &gridpoints);
+	std::vector<double> const &OutputGrid() const { return gridpoints; }
+
+	// A variable of a group on the output grid, its first slice given as values
+	// at the OutputGrid() points rather than as a function of x; and a later
+	// slice of the same. For values computed for all the points at once.
+	void AddValues(std::string const &groupName, std::string const &name, std::string const &description,
+				   std::string const &units, std::vector<double> const &values);
+	void AppendValues(std::string const &groupName, size_t tIndex, std::string const &name,
+					  std::vector<double> const &values);
 
 	void AddTimeSeries(std::string name, std::string description, std::string units, double initialValue);
 	void AddTimeSeries(std::string groupName, std::string name, std::string description, std::string units, double initialValue);

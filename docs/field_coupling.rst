@@ -603,7 +603,13 @@ The solver holds the answer as a **cache, not as unknowns**:
   where IDA reads it as local error; a model that cannot meet them returns
   ``false`` and is warned about, by name.
 * The geometry slots are written to the model's output group at every slice,
-  from the cached equilibrium at the slice's state.
+  at all the output points in one ``Geometry`` call. A slice is written at a
+  state the solve may never have evaluated -- IDA interpolates to the output
+  times -- and its equilibrium is then **solved for the output alone**,
+  warm-started from the solve's and cached apart from it, so a run takes the
+  same steps, bit for bit, with output on as with it off. The case's
+  diagnostics read their geometry the same way. ``WriteGeometry = false``
+  leaves the slots out, and makes no call for them.
 * **No adjoint** is solved through it, and a run asking for one -- or for the
   ``"Objective"`` steady test, which needs one -- is refused. A gradient with
   the field frozen would be wrong by the field's share: a third of the
