@@ -10,7 +10,25 @@ Each entry lists only what differs from base_config.BASE (or from the entry
 it "inherits"); ../base_config.py documents every key and the merge rules.
 """
 
+def _random(i):
+    """Configuration A's physics (eq_aux_high_col) from random boundary i of
+    random_equilibria2.h5, which ../generate_random_eqs.py writes here: M, N
+    = 4 surfaces at R0 = 10 m, rescaled to <B> = 5.87 T, NFP drawn from 1-10.
+    The paper's figure 5 (section 5.4) shows three of them optimised."""
+    return [
+        {
+            "description": f"random boundary {i} at configuration A's operating point",
+            "inherits": "eq_aux_high_col:0",
+            "eq_in": "random_equilibria2.h5",
+            "eq_in_index": i,
+        },
+        {"desc": {"free_modes": 8, "max_it": 10}},
+    ]
+
+
 CONFIGS = {
+    # random_equilibria2.h5 holds generate_random_eqs.py's N_EQS = 5
+    **{f"eq_random{i}": _random(i) for i in range(5)},
     "eq_aux_high_col": [
         {
             "description": "NBI-heated ions at n = 5, T = 3 from the default surface",

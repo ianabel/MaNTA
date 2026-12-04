@@ -1316,23 +1316,29 @@ class StellaratorTransport(MaNTA.TransportSystem):
             return variable_index(Channel.Density, params)
         return variable_index(heated_channel(params), params)
 
+    @staticmethod
+    def scalar_target(params, s, x, vp_interp):
+        """u_init of scalar s's channel at x under the targets: params with the
+        initial profile's n0, T0 replaced by nTarget, TTarget. The one
+        definition of G_s's target -- _scalar_target evaluates it, and
+        dScalarG_dp differentiates it in V' with jax.grad."""
+        params = eqx.tree_at(
+            lambda p: (p.config.n0, p.config.T0),
+            params,
+            (params.config.nTarget, params.config.TTarget),
+        )
+        channel = StellaratorTransport.scalar_channel(s, params)
+        return StellaratorTransport._initial_value(
+            params, jnp.asarray(int(channel)), jnp.asarray(x, dtype=float), vp_interp
+        )
+
     def _scalar_target(self, s, abscissae):
         """u_init of scalar s's channel at the abscissae; fixed for a case
         (the initial profile and V' do not move), so cached."""
         key = (int(s), tuple(float(x) for x in abscissae))
         if key not in self._scalar_targets:
-            params = eqx.tree_at(
-                lambda p: (p.config.n0, p.config.T0),
-                self.params,
-                (self.params.config.nTarget, self.params.config.TTarget),
-            )
             self._scalar_targets[key] = np.asarray(
-                self._initial_value_jit(
-                    params,
-                    jnp.asarray(int(self.scalar_channel(s, self.params))),
-                    jnp.asarray(abscissae, dtype=float),
-                    self.vp_interp,
-                )
+                self.scalar_target(self.params, int(s), abscissae, self.vp_interp)
             )
         return self._scalar_targets[key]
 
@@ -1671,6 +1677,7 @@ class StellaratorAdjointProblem(MaNTA.AdjointProblem):
         # already holds this object.
         self.node_weights = None if node_weights is None else jnp.asarray(node_weights)
         self.vp_interp = transport_system.vp_interp
+        self.points = transport_system.points
 
         self.params = transport_system.params
         # from the spec: 3 and 2 with evolveDensity, 4 and 1 when Er is
@@ -1759,26 +1766,34 @@ class StellaratorAdjointProblem(MaNTA.AdjointProblem):
 
     def dScalarG_dp(self, s, states, states_dot, abscissae, weights, phi_boundary, t):
         """dG_s/dp, (np, nPoints): G_s reads the parameters only through its
-        target, sum_j w_j u_init(x_j), and u_init = V' f(x) with f the initial
-        profile (InitialValue), so the only nonzero row is V''s:
-        dG_s/dV'_m = -w_m f(x_m). Column m is physics node m, which ScalarG's
-        abscissae are on the plain scheme the case insists on."""
+        target, sum_j w_j u_init(x_j) under nTarget, TTarget (scalar_target),
+        and that only through V', so the only nonzero row is V''s: jax.grad of
+        the target in the node V' -- derived, not written out, so it cannot
+        drift from what ScalarG evaluates (a hand-written -w f once used the
+        initial profile's n0, T0 and was ~7x off for aux_power). Column m is
+        physics node m, which ScalarG's abscissae are on the plain scheme the
+        case insists on."""
         x = np.asarray(abscissae, dtype=float)
         if len(x) != self.npoints:
             raise RuntimeError(
                 f"ScalarG has {len(x)} abscissae against {self.npoints} physics "
                 "nodes; dScalarG_dp takes them to be the same points"
             )
-        w = np.asarray(weights).ravel()
-        channel = StellaratorTransport.scalar_channel(s, self.params)
-        u_init = StellaratorTransport._initial_value_jit(
-            self.params, jnp.asarray(int(channel)), jnp.asarray(x), self.vp_interp
-        )
-        f = np.asarray(u_init) / np.asarray(self.vp_interp(x))
+        w = jnp.asarray(weights).ravel()
+        points = jnp.asarray(self.points)
+
+        def G_of_vp(vp):
+            # G_s = w . (u - target): only the target reads the parameters, and
+            # only through V', interpolated as the case interpolates it
+            vp_interp = interpax.Akima1DInterpolator(points, vp, check=False)
+            target = StellaratorTransport.scalar_target(self.params, s, x, vp_interp)
+            return -jnp.dot(w, target)
+
+        dG_dvp = jax.grad(G_of_vp)(jnp.asarray(self.vp_interp(points)))
         out = np.zeros((self.np, len(x)))
         # per node the parameters ravel as (field, V', V'', ITG geometry); see
         # dgFndp. V' follows the field's np_field - 2 entries.
-        out[self.np_field - 2, :] = -w * f
+        out[self.np_field - 2, :] = np.asarray(dG_dvp)
         return out
 
     @Physics_Decorator
