@@ -47,12 +47,15 @@ def linear_edge(rho_last, p_last, n=4):
     return rho_edge, p_last * (1.0 - rho_edge) / (1.0 - rho_last)
 
 
-def current_from_JdotB(e, jb, rho):
+def current_from_JdotB(e, jb, rho, rho_min=0.0):
     """Current profile coefficients [c_0, ..., c_L] (DESC's 2 pi / mu_0 I, A)
     whose parallel current is <J.B> = jb at rho: Landreman & Catto (2012) eq.
     C3, as DESC's "current Redl" uses it with the Redl <J.B>, fitted with
     c_0 = c_1 = 0. Its perpendicular term reads the current itself, so it is
-    iterated with equilibrium solves."""
+    iterated with equilibrium solves. Points inside rho_min are left out of
+    the fit: near the axis jb and DESC's averages are both noise."""
+    keep = np.asarray(rho) >= rho_min
+    rho, jb = np.asarray(rho)[keep], np.asarray(jb)[keep]
     g = LinearGrid(rho=rho, M=e.M_grid, N=e.N_grid, NFP=e.NFP, sym=e.sym)
     d = e.compute(["psi_r", "p_r", "current", "<|B|^2>"], grid=g)
     c = lambda k: np.asarray(g.compress(d[k]))

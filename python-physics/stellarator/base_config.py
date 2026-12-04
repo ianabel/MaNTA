@@ -137,6 +137,13 @@ BASE = {
         "enabled": False,
         "weight": 0.1,
         "initial_steps": 3,
+        # MaNTA nodes inside this radius are left out of the current fit,
+        # the <J.B> error and the objective's <J.B> rows (and the fixed-point
+        # driver's): near the axis both the bootstrap current (the DKE's
+        # epsilon -> 0) and DESC's surface average (psi_r -> 0) are noise,
+        # which dominated the L2 error and fed back into the equilibrium.
+        # The fitted current has c_0 = c_1 = 0, which fixes the axis anyway
+        "rho_min": 0.1,
     },
     # --- fixed-point self-consistency (desc-fixed-point.py) ------------------
     # The boundary held fixed: solve MaNTA on the equilibrium, set DESC's
@@ -526,6 +533,11 @@ def _check(cfg):
     if cfg["pressure_consistency"]["error_metric"] not in ("beta", "relative"):
         raise ValueError("pressure_consistency.error_metric is beta or relative")
     _resolve_grid(cfg["grid"])
+    if not 0 <= cfg["bootstrap_consistency"]["rho_min"] < cfg["grid"]["rho_upper"]:
+        raise ValueError(
+            f"bootstrap_consistency.rho_min "
+            f"{cfg['bootstrap_consistency']['rho_min']!r}: in [0, rho_upper)"
+        )
 
 
 def _resolve_grid(g):

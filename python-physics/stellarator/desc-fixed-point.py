@@ -233,7 +233,9 @@ for k in range(1, fp["max_iter"] + 1):
     if do_bootstrap:
         jb_target = relax * jb + (1 - relax) * JdotB_at(eq, points_np)
         for _ in range(fp["current_steps"]):
-            eq.c_l = current_from_JdotB(eq, jb_target, points_np)
+            eq.c_l = current_from_JdotB(
+                eq, jb_target, points_np, cfg["bootstrap_consistency"]["rho_min"]
+            )
             aux_setup.solve_tight(eq, cfg)
     else:
         aux_setup.solve_tight(eq, cfg)
@@ -241,7 +243,12 @@ for k in range(1, fp["max_iter"] + 1):
     p_mis = (
         rel_change(p_target, desc_pressure_at_nodes(eq)) if do_pressure else np.nan
     )
-    jb_mis = rel_change(jb_target, JdotB_at(eq, points_np)) if do_bootstrap else np.nan
+    jb_keep = points_np >= cfg["bootstrap_consistency"]["rho_min"]
+    jb_mis = (
+        rel_change(jb_target[jb_keep], JdotB_at(eq, points_np)[jb_keep])
+        if do_bootstrap
+        else np.nan
+    )
     history["p_mismatch"].append(p_mis)
     history["jb_mismatch"].append(jb_mis)
     print(f"DESC against its targets: pressure {p_mis:.3e}, <J.B> {jb_mis:.3e}")

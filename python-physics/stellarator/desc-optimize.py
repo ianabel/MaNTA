@@ -138,6 +138,9 @@ beta_error_tol = pc["beta_error_tol"]
 bc = cfg["bootstrap_consistency"]
 bootstrap_consistency = bc["enabled"]
 bootstrap_weight = bc["weight"]
+# MaNTA's nodes outside bootstrap_consistency.rho_min: the only ones the
+# current is fitted to and compared at
+jb_keep = points_np >= bc["rho_min"]
 consistency = pressure_consistency or bootstrap_consistency
 
 desc_cfg = cfg["desc"]
@@ -347,19 +350,24 @@ if pressure_consistency:
 
 # after the pressure, which the current's perpendicular term reads
 if continue_current:
-    j_ref = float(np.abs(JdotB_at(eq, points_np)).max())
+    j_ref = float(np.abs(JdotB_at(eq, points_np)[jb_keep]).max())
     print("current: continuing the loaded equilibrium's current profile")
 elif bootstrap_consistency:
     jb0 = np.asarray(st.getBootstrapCurrent())
-    j_ref = float(np.abs(jb0).max())
+    j_ref = float(np.abs(jb0[jb_keep]).max())
     for _k in range(bc["initial_steps"]):
-        eq.c_l = current_from_JdotB(eq, jb0, points_np)
+        eq.c_l = current_from_JdotB(eq, jb0, points_np, bc["rho_min"])
         aux_setup.solve_tight(eq, cfg)
         _jd = JdotB_at(eq, points_np)
+        _e = _jd[jb_keep] - jb0[jb_keep]
         print(
             f"current step {_k}: L2 <J.B> error "
-            f"{np.linalg.norm(_jd - jb0) / np.linalg.norm(jb0):.3e}"
+            f"{np.linalg.norm(_e) / np.linalg.norm(jb0[jb_keep]):.3e} "
+            f"(rho >= {bc['rho_min']})"
         )
+    print("   rho      MaNTA <J.B>    DESC <J.B>")
+    for _r, _m, _d, _k in zip(points_np, jb0, _jd, jb_keep):
+        print(f"  {_r:.3f}  {_m:12.4e}  {_d:12.4e}{'' if _k else '  (left out)'}")
 
 if (pressure_consistency and not continue_pressure) or (
     bootstrap_consistency and not continue_current
@@ -474,7 +482,10 @@ def objective_from_user_fun(grid, data, params=None, desc_jb=None):
         errors["pressure"] = (manta_pressure, desc_p)
     if bootstrap_consistency:
         manta_jb = out[2]
-        residuals.append(r0 * bootstrap_weight * (manta_jb - desc_jb) / j_ref)
+        # rows inside rho_min kept, at zero, so the row count is fixed
+        residuals.append(
+            r0 * bootstrap_weight * jnp.where(jb_keep, manta_jb - desc_jb, 0.0) / j_ref
+        )
         errors["<J.B>"] = (manta_jb, desc_jb)
     if errors and not any(
         isinstance(v, jax.core.Tracer) for pair in errors.values() for v in pair
