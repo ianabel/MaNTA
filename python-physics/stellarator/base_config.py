@@ -223,9 +223,11 @@ BASE = {
         # paper/desc-optimize-itg-flux.py chunked them, at 16)
         "jac_chunk_size": 16,
         # the MaNTA term, under self-consistency a vector: the fraction of
-        # its rows pulled back at once (1, all of them, is fastest; each row
-        # is a pullback through yancc and the ITG geometry)
-        "manta_chunk_fraction": 1.0,
+        # its rows pulled back at once. Each row is a pullback through yancc
+        # and the ITG geometry: eq_aux_itg_test on CPU peaked at 21.2 GB with
+        # one row, 24.8 GB with two, so ~3.6 GB a row over ~18 GB fixed (all
+        # 35 rows at once would be ~140 GB), in about the same time
+        "manta_chunk_fraction": 0.1,
     },
     # --- MaNTA's grid and tolerances ----------------------------------------
     "grid": {
