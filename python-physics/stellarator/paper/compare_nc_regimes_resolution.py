@@ -81,7 +81,7 @@ def main():
     p.add_argument("--rho", default="0.1,0.5,0.8")
     p.add_argument(
         "--resolutions",
-        default="45,17,17:45,33,53:91,43,71:171,43,71",
+        default="45,17,17:65,33,33:91,43,71:171,43,71",
         help="na,ntheta,nzeta[,a|u][:...]; the last is the reference",
     )
     p.add_argument(

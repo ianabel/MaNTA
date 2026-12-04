@@ -17,6 +17,13 @@ CONFIGS = {
             "target_density": 5.0,
             "target_temperature": 3.0,
             "heating_channel": "Ion",
+            "target_ramp_steps": 1,
+            "pressure_consistency": {
+                "enabled": True,
+                "weight": 1.0,
+                "beta_error_tol": 1e-3,
+            },
+            "bootstrap_consistency": {"enabled": True, "weight": 1.0},
         },
         {"desc": {"free_modes": 8, "max_it": 10}},
         {
@@ -25,7 +32,7 @@ CONFIGS = {
             "stellarator": {"batch_size": 24, "nchunks": 2},
         },
     ],
-    "eq_aux_low_col": [
+    "eq_aux": [
         # 0: eq_aux_high_col at n0 = 1e19 (n = 5e19, ten times lower), on
         # yancc's 17 x 17 surface grid
         {
@@ -38,9 +45,9 @@ CONFIGS = {
         # 1: continues stage 0 on the 33 x 53 surface grid
         # needs to run on multiple nodes, but we can use a higher batch size
         {
-            "yancc": {"ntheta": 33, "nzeta": 53},
-            "desc": {"free_modes": 8, "max_it": 10},
-            "stellarator": {"batch_size": 24, "nchunks": 2},
+            "yancc": {"ntheta": 33, "nzeta": 37, "na": 65},
+            "desc": {"free_modes": 8, "max_it": 5},
+            "stellarator": {"batch_size": 16, "nchunks": 3},
         },
         # 2: continues stage 1 with DESC's pressure and current made
         # consistent with MaNTA's, weighted ten times their defaults (1, 0.1)
@@ -52,6 +59,21 @@ CONFIGS = {
             "desc": {"max_it": 5},
         },
     ],
+    "eq_aux_low_col_sc": {
+        "description": "NBI-heated ions at n = 5, T = 3 from the default surface",
+        "target_density": 5.0,
+        "target_temperature": 3.0,
+        "heating_channel": "Ion",
+        "yancc": {"ntheta": 33, "nzeta": 53},
+        "desc": {"free_modes": 8, "max_it": 20},
+        "stellarator": {"batch_size": 16, "nchunks": 3},
+        "pressure_consistency": {
+            "enabled": False,
+            "weight": 1.0,
+            "beta_error_tol": 1e-3,
+        },
+        "bootstrap_consistency": {"enabled": False, "weight": 1.0},
+    },
     "eq_aux_itg": {
         "description": "ITG on, density fixed, T = 10 keV; under the test flux",
         "evolve_density": False,
@@ -63,10 +85,11 @@ CONFIGS = {
         # straight to the target, no intermediate rungs
         "target_ramp_steps": 1,
         # the fixed density profile: 1e20 on the axis, a quarter at the edge
+        "desc": {"free_modes": 8, "max_it": 10},
         "stellarator": {"NBIWidth": 0.15, "alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.5},
         "yancc": {
-            "ntheta": 23,
-            "nzeta": 23,
+            "ntheta": 33,
+            "nzeta": 43,
         },
     },
     "eq_aux_itg_test": {
@@ -81,7 +104,7 @@ CONFIGS = {
         "target_temperature": 10.0,
         "grid": {"npoints": 6, "atol": 1e-4},
         # straight to the target, no intermediate rungs
-        "target_ramp_steps": 1,
+        "target_ramp_steps": 4,
         # the fixed density profile: 1e20 on the axis, half at the edge. A
         # quarter made a/Ln ~ a/LT outside rho 0.6 (20 at the edge, outside
         # the network's training box), which stabilised the ITG
