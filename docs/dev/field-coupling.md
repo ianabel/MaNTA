@@ -284,7 +284,7 @@ coincide and otherwise a second `Geometry` call on the *same* cached equilibrium
 `InitialScalarDerivative` has a four-argument overload carrying `t`, which the
 Python trampoline overrides to hand the same state (`TransportSystem::nodalStates`).
 The scalar rows' coupling comes from `ScalarGPrime` itself: its `dG` has
-geometry rows (`GlobalStateMatrix::add(..., nGeom)`), so a `manta.jax` case,
+geometry rows (`FunctionalDerivativeArray::add(..., nGeom)`), so a `manta.jax` case,
 whose gradient is over a state that now carries `Geometry`, returns
 `dG_s/d(geometry)` with no change of its own. That is read out as
 `ScalarCouplingDerivatives::dGdGeometry` at tiers 1 and 2 and enters as C's

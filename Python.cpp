@@ -47,9 +47,17 @@ namespace detail {
 // GlobalState still does: it is the vectorised/JAX path's currency, where a
 // dict of (nPoints, nVars) arrays is what the numpy and JAX code actually
 // wants.
-template <> struct type_caster<GlobalState> {
+//
+// One caster for both kinds (State.hpp): they differ only in "Scalars". For a
+// state it is the (nScalars,) vector of global unknowns. For a derivative it
+// is d(row)/d(mu) at every point, (nPoints, nScalars), and a 1-D array there
+// -- what every derivative dict carried before it could be per point -- is
+// read as "not supplied": the block stays empty and the solver asks the
+// pointwise dSources_dScalars instead.
+template <bool PerPointScalars> struct type_caster<GlobalStateT<PerPointScalars>> {
 public:
-  PYBIND11_TYPE_CASTER(GlobalState, const_name("dict[Sequence[float]]"));
+  using Value = GlobalStateT<PerPointScalars>;
+  PYBIND11_TYPE_CASTER(Value, const_name("dict[Sequence[float]]"));
 
   bool load(handle src, bool) {
     py::dict d = py::cast<py::dict>(src);
@@ -79,9 +87,14 @@ public:
       value.setVariableDot(py::cast<Matrix>(d["VariableDot"]).transpose());
 
     auto scalars = py::cast<py::array_t<double>>(d["Scalars"]);
-    py::buffer_info info = scalars.request();
-    double *data = static_cast<double *>(info.ptr);
-    value.Scalars() = Eigen::Map<Vector>(data, info.size);
+    if constexpr (PerPointScalars) {
+      if (scalars.ndim() == 2)
+        value.Scalars() = py::cast<Matrix>(scalars).transpose();
+    } else {
+      py::buffer_info info = scalars.request();
+      double *data = static_cast<double *>(info.ptr);
+      value.Scalars() = Eigen::Map<Vector>(data, info.size);
+    }
 
     // PYBIND11_TYPE_CASTER default-constructs `value`, so its size members are
     // whatever the default constructor left them. Derive them from the arrays
@@ -92,7 +105,7 @@ public:
     return true;
   }
 
-  static handle cast(const GlobalState &src, return_value_policy /* policy */,
+  static handle cast(const Value &src, return_value_policy /* policy */,
                      handle /* parent */) {
     py::dict d;
     d["Variable"] = src.Variable().transpose();
@@ -104,7 +117,10 @@ public:
     // and an empty array when none does -- which is what a case should test if
     // it wants to know, rather than assuming the run it is in.
     d["VariableDot"] = src.VariableDot().transpose();
-    d["Scalars"] = src.Scalars();
+    if constexpr (PerPointScalars)
+      d["Scalars"] = Matrix(src.Scalars().transpose());
+    else
+      d["Scalars"] = src.Scalars();
     return d.release();
   }
 };
@@ -516,7 +532,7 @@ PYBIND11_MODULE(_manta, m) {
            &TransportSystem::isUpperBoundaryDirichlet)
       .def("ComputePhysics", &TransportSystem::ComputePhysics)
       // Not exposed, for the same reason as ScalarGPrime: its output parameter
-      // is an array of GlobalStateMatrix references, which has no Python type,
+      // is an array of GlobalDerivativeArray references, which has no Python type,
       // so the bound base method was never callable from Python. A vectorised
       // subclass *overrides* it and the trampoline reaches the override
       // directly; binding it only put an unresolvable name in the stub.
@@ -581,14 +597,14 @@ PYBIND11_MODULE(_manta, m) {
            py::overload_cast<Index, State &, const State &, Position, Time>(
                &TransportSystem::AuxGPrime))
       .def("AuxGPrime_v",
-           py::overload_cast<Index, GlobalState &, GlobalState const &,
+           py::overload_cast<Index, GlobalStateDerivative &, GlobalState const &,
                              std::vector<Position> const &, Time>(
                &TransportSystem::AuxGPrime))
       .def("dSources_dPhi", &TransportSystem::dSources_dPhi)
       .def("dSigma_dPhi", &TransportSystem::dSigma_dPhi)
       .def("ScalarG", &TransportSystem::ScalarG)
       // ScalarGPrime is deliberately not exposed: its first two parameters are
-      // GlobalStateMatrix, which has no Python type, so the bound base method
+      // GlobalDerivativeArray, which has no Python type, so the bound base method
       // was never callable. Python subclasses *override* it -- the trampoline
       // reaches the override directly -- and the base default only throws.
       // Leaving it bound put an unresolvable name in the generated stub.
@@ -630,7 +646,7 @@ PYBIND11_MODULE(_manta, m) {
       .def("dgFn_dphi", &AdjointProblem::dgFn_dphi)
       .def("dg", &AdjointProblem::dg)
       // Not exposed: ComputePhysicsDerivatives, dSigma, dSources and dAux. The
-      // first takes an array of GlobalStateMatrix references, which has no
+      // first takes an array of GlobalDerivativeArray references, which has no
       // Python type, as ScalarGPrime does. The other three take a GlobalState
       // out-parameter, which crosses as a dict *copy*: the bound base wrote into
       // it and the caller never saw a value. All four are reached the other

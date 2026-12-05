@@ -49,7 +49,7 @@ inline std::vector<Index> scalarRowsCalcICCannotReach(TransportSystem &problem, 
     const Index nCells = static_cast<Index>(grid.getNCells());
 
     Integrator::Cache integrator;
-    GlobalStateMatrix dG(nScalars), dGdot(nScalars);
+    FunctionalDerivativeArray dG(nScalars), dGdot(nScalars);
     for (Index s = 0; s < nScalars; ++s)
     {
         dG.add(nCells, k, nVars, nScalars, nAux);
@@ -98,7 +98,7 @@ inline double checkScalarDerivative(TransportSystem &problem, DGSoln &y, DGSoln 
     double worst = 0.0;
 
     // What the case says its derivative is -- all scalars, all nodes, one call.
-    GlobalStateMatrix reported(nScalars), reported_dt(nScalars);
+    FunctionalDerivativeArray reported(nScalars), reported_dt(nScalars);
     for (Index s = 0; s < nScalars; ++s)
     {
         reported.add(nCells, k, nVars, nScalars, nAux);

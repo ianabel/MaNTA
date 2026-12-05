@@ -886,7 +886,7 @@ residual row.
 
 Several Jacobian builders exist in pairs -- one taking a pointer-to-member and
 evaluating the physics per node, one reading precomputed batched values out of a
-`GlobalStateMatrix`. The batched forms are what the solver calls; the per-node
+`GlobalDerivativeArray`. The batched forms are what the solver calls; the per-node
 forms are the older code, and `dAux_Mat`'s and `dSourcedPhi_Mat`'s now have no
 callers at all. Keep them anyway: they are independent reference implementations
 of the same block, and comparing the two is what the tests below do. Do not

@@ -34,7 +34,7 @@ public:
 
 	Value ScalarG(Index, GlobalState const &, GlobalState const &,
 				  std::vector<Position> const &, Values const &, Matrix const &, Time) override;
-	void ScalarGPrime(GlobalStateMatrix &, GlobalStateMatrix &, GlobalState const &,
+	void ScalarGPrime(FunctionalDerivativeArray &, FunctionalDerivativeArray &, GlobalState const &,
 					  GlobalState const &, std::vector<Position> const &, Values const &,
 					  Matrix const &, Time) override;
 	void dSources_dScalars(Index, VectorRef, const State &, Position, Time) override;

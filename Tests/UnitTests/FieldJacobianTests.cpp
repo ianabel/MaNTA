@@ -250,7 +250,7 @@ public:
         out(0) = psi(0) - strength * integral;
     }
 
-    void FieldResidualPrime(GlobalStateMatrix &dR, GlobalStateMatrix &, MatrixRef dRdpsi,
+    void FieldResidualPrime(FunctionalDerivativeArray &dR, FunctionalDerivativeArray &, MatrixRef dRdpsi,
                             MatrixRef, Vector const &, Vector const &, GlobalState const &,
                             std::vector<Position> const &, Vector const &weights, Time) override
     {

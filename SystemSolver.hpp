@@ -2302,8 +2302,8 @@ class SystemSolver
         // The clamp's derivative is zero below zero: d(anything)/du is zeroed
         // at every clamped point, so the Jacobian is that of the residual the
         // physics was actually evaluated for.
-        void zeroClampedDerivatives(PhysicsNodes const &nodes, GlobalStateMatrix &dSigma,
-                                    GlobalStateMatrix &dSource, GlobalStateMatrix &dAux) const;
+        void zeroClampedDerivatives(PhysicsNodes const &nodes, GlobalDerivativeArray &dSigma,
+                                    GlobalDerivativeArray &dSource, GlobalDerivativeArray &dAux) const;
         // Resolve the margins against the tolerances, and refuse what cannot
         // run with a bound. Called from initialize()'s unconditional part.
         void resolveBounds();
@@ -2327,7 +2327,7 @@ class SystemSolver
         struct AdjointParameterDerivatives
         {
             PhysicsNodes nodes;
-            GlobalStateMatrix dSigmadp, dSourcedp, dAuxdp;
+            GlobalDerivativeArray dSigmadp, dSourcedp, dAuxdp;
             std::vector<Matrix> dScalarGdp, dFieldRdp;
         };
         AdjointParameterDerivatives adjointParameterDerivatives();
@@ -2350,7 +2350,7 @@ class SystemSolver
         // the adjoint (at alpha = 0) apply one evaluation differently.
         struct FieldCouplingDerivatives
         {
-            GlobalStateMatrix dR{0}, dRdot{0};
+            FunctionalDerivativeArray dR{0}, dRdot{0};
             Matrix dRdpsi, dRddpsidt;
             std::vector<Matrix> A1;
             // A1's scalar rows, (nScalars, nField): dG_s/d(geometry) at the
@@ -2373,7 +2373,7 @@ class SystemSolver
         struct ScalarCouplingDerivatives
         {
             std::vector<Matrix> v;
-            GlobalStateMatrix dG{0}, dGdot{0};
+            FunctionalDerivativeArray dG{0}, dGdot{0};
             Matrix dGdGeometry;
         };
 
@@ -2392,7 +2392,7 @@ class SystemSolver
             std::vector<double> stateDot;
             Time t = 0.0;
             double alpha = 0.0;   // what the forward build applied; see applyFieldCoupling
-            GlobalStateMatrix dSigma{0}, dSource{0}, dAux{0};
+            GlobalDerivativeArray dSigma{0}, dSource{0}, dAux{0};
             FieldCouplingDerivatives field;
             ScalarCouplingDerivatives scalar;
             ReducedBlocks reduced;
@@ -2525,10 +2525,10 @@ class SystemSolver
         // is a different operator's. dSourceDot_vals is left empty unless some
         // variable declares sourceReadsTimeDerivatives.
         PhysicsNodes evaluatePhysicsDerivatives(DGSoln const &Y, DGSoln const &Ydot, Time tEval,
-                                                GlobalStateMatrix &dSigma_vals,
-                                                GlobalStateMatrix &dSource_vals,
-                                                GlobalStateMatrix &dAux_vals,
-                                                GlobalStateMatrix &dSourceDot_vals);
+                                                GlobalDerivativeArray &dSigma_vals,
+                                                GlobalDerivativeArray &dSource_vals,
+                                                GlobalDerivativeArray &dAux_vals,
+                                                GlobalDerivativeArray &dSourceDot_vals);
 
         // One cell's Jacobian block, [ sigma | q | u | aux ] by
         // [ sigma | q | u | aux ], from derivative blocks evaluatePhysicsDerivatives
@@ -2545,10 +2545,10 @@ class SystemSolver
         // evaluatePhysicsDerivatives leaves when no variable declares
         // sourceReadsTimeDerivatives -- contributes nothing and costs nothing.
         Matrix assembleCellMatrix(Index i, DGSoln const &Y,
-                                  GlobalStateMatrix &dSigma_vals,
-                                  GlobalStateMatrix &dSource_vals,
-                                  GlobalStateMatrix &dAux_vals,
-                                  GlobalStateMatrix &dSourceDot_vals, double alphaValue);
+                                  GlobalDerivativeArray &dSigma_vals,
+                                  GlobalDerivativeArray &dSource_vals,
+                                  GlobalDerivativeArray &dAux_vals,
+                                  GlobalDerivativeArray &dSourceDot_vals, double alphaValue);
 
         // Refuse a run whose effective mass matrix, X - (dS/d(udot)) M, is
         // singular, and warn about one that is close to it.
@@ -2569,8 +2569,16 @@ class SystemSolver
         // caller's storage rather than into the members, so that the adjoint can
         // assemble its own alpha = 0 copy from the same evaluation without
         // disturbing the forward solve's.
+        //
+        // `dSource` is the batched source derivative just evaluated at `nodes`
+        // (ComputePhysicsDerivatives' second record). Where a variable's record
+        // carries its per-point scalar block -- the default dSources fills it
+        // from dSources_dScalars, and a batched case may supply it directly --
+        // v is built from that; where it is empty, or `dSource` is null, the
+        // case is asked for dSources_dScalars point by point.
         ScalarCouplingDerivatives evaluateScalarCoupling(DGSoln const &Y, DGSoln const &Ydot,
-                                                         PhysicsNodes const &nodes, Time tEval);
+                                                         PhysicsNodes const &nodes, Time tEval,
+                                                         GlobalDerivativeArray const *dSource);
         void applyScalarCoupling(ScalarCouplingDerivatives const &d, double alphaValue,
                                  std::vector<DGSoln> &v_map, std::vector<DGSoln> &w_map,
                                  Matrix &N_out);
@@ -2805,7 +2813,12 @@ class SystemSolver
         // function for both schemes: the scalars do not enter the
         // postprocessing, so the superconvergent case needs no chain matrix,
         // only the star nodes and A9.
-        void dSources_dScalars_Mat(Matrix &, PhysicsNodes const &nodes, Index, Time);
+        //
+        // The nodal dS/dmu comes from `dSource[var]`'s per-point scalar block
+        // when it is filled, and from the pointwise hook otherwise; see
+        // evaluateScalarCoupling.
+        void dSources_dScalars_Mat(Matrix &, PhysicsNodes const &nodes,
+                                   GlobalDerivativeArray const *dSource, Index, Time);
 
         // d(sigma_hat_i, S_i, G_a)/d(geometry) at every physics node of the
         // grid: one (nGeom, nNodes) matrix per variable in `sigma` and
@@ -2874,7 +2887,7 @@ class SystemSolver
         void dPhi_Mat(Matrix &, std::vector<Eigen::Ref<Matrix>> const dX_dZ, DGSoln const &, Index );
 
         void dAux_Mat(Eigen::Ref<Matrix>, DGSoln const &, Index );
-        void dAux_Mat(Eigen::Ref<Matrix>, GlobalStateMatrix&, DGSoln const &, Index );
+        void dAux_Mat(Eigen::Ref<Matrix>, GlobalDerivativeArray&, DGSoln const &, Index );
 
         // Takes the nodal values of one dg/dZ, batched, and weights them. The
         // pointwise sibling that took a member-function pointer and integrated it
@@ -3155,7 +3168,7 @@ class SystemSolver
         // cell), as dkh(v, p * perCell + m): what the Jacobian chains d tau / dy
         // through.
         Matrix nodalKappaOverH(std::vector<Position> const &points,
-                               GlobalStateMatrix &dSigma_vals, Matrix *dkh = nullptr) const;
+                               GlobalDerivativeArray &dSigma_vals, Matrix *dkh = nullptr) const;
         // nodalKappaOverH at the state Y: one batched ComputePhysicsDerivatives on
         // the physics nodes.
         Matrix nodalKappaOverHAt(DGSoln const &Y, Time tEval);
@@ -3196,7 +3209,7 @@ class SystemSolver
         // difference in each component of the nodal state -- every node at once,
         // since kappa at a node depends only on that node's state.
         TauJacobian nodalTauJacobian(DGSoln const &Y, PhysicsNodes const &nodes,
-                                     GlobalStateMatrix &dSigma_vals, Matrix &kh, Time tEval);
+                                     GlobalDerivativeArray &dSigma_vals, Matrix &kh, Time tEval);
 
         // Set both copies of tau from Y, for a frozen tau. Under TauKappa::Nodal,
         // from the last Jacobian build's kappa when there is one.

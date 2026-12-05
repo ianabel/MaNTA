@@ -108,12 +108,12 @@ public:
   }
 
   virtual void ComputePhysicsDerivatives(
-      std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS>
+      std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS>
           &&out,
       GlobalState const &states, std::vector<Position> const &abscissae) {
-    GlobalStateMatrix &dSigma_vals = out[0];
-    GlobalStateMatrix &dSource_vals = out[1];
-    GlobalStateMatrix &dAux_vals = out[2];
+    GlobalDerivativeArray &dSigma_vals = out[0];
+    GlobalDerivativeArray &dSource_vals = out[1];
+    GlobalDerivativeArray &dAux_vals = out[2];
     for (Index i = 0; i < dSigma_vals.size(); i++) {
       dSigma(i, dSigma_vals[i], states, abscissae);
       dSources(i, dSource_vals[i], states, abscissae);
@@ -181,7 +181,7 @@ public:
   virtual void dSources_dp(Index i, Index pIndex, Value &, const State &s,
                            Position x) = 0;
 
-  virtual void dSigma(Index i, GlobalState &out, GlobalState const &states,
+  virtual void dSigma(Index i, GlobalStateDerivative &out, GlobalState const &states,
                       std::vector<Position> const &abscissae) {
     for (size_t j = 0; j < states.size(); ++j) {
       for (Index pIndex = 0; pIndex < getNpInternal(); ++pIndex) {
@@ -191,7 +191,7 @@ public:
       }
     }
   }
-  virtual void dSources(Index i, GlobalState &out, GlobalState const &states,
+  virtual void dSources(Index i, GlobalStateDerivative &out, GlobalState const &states,
                         std::vector<Position> const &abscissae) {
     for (size_t j = 0; j < states.size(); ++j) {
       for (Index pIndex = 0; pIndex < getNpInternal(); ++pIndex) {
@@ -202,7 +202,7 @@ public:
     }
   }
 
-  virtual void dAux(Index i, GlobalState &out, GlobalState const &states,
+  virtual void dAux(Index i, GlobalStateDerivative &out, GlobalState const &states,
                     std::vector<Position> const &abscissae) {
     for (size_t j = 0; j < states.size(); ++j) {
       for (Index pIndex = 0; pIndex < getNpInternal(); ++pIndex) {

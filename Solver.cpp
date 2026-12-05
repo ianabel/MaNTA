@@ -289,7 +289,7 @@ void SystemSolver::initialize()
 	// yJac and dydtJac, and before IDACalcIC, which is what would otherwise fail.
 	if (fieldModel)
 	{
-		GlobalStateMatrix dR(nField), dRdot(nField);
+		FunctionalDerivativeArray dR(nField), dRdot(nField);
 		for (Index f = 0; f < nField; ++f)
 		{
 			dR.add(nCells, k, nVars, nScalars, nAux);

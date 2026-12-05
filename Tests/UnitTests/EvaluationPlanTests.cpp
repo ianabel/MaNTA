@@ -119,7 +119,7 @@ public:
         calls.push_back({EvaluationEntry::ComputePhysics, x, plans.size()});
         return TransportSystem::ComputePhysics(states, x, t);
     }
-    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalStateMatrix>,
+    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalDerivativeArray>,
                                               NPHYSICS_FUNCTIONS> &&out,
                                    GlobalState const &states, std::vector<Position> const &x,
                                    Time t) override
@@ -127,7 +127,7 @@ public:
         calls.push_back({EvaluationEntry::ComputePhysicsDerivatives, x, plans.size()});
         TransportSystem::ComputePhysicsDerivatives(std::move(out), states, x, t);
     }
-    void ComputeSourceTimeDerivatives(GlobalStateMatrix &out, GlobalState const &states,
+    void ComputeSourceTimeDerivatives(GlobalDerivativeArray &out, GlobalState const &states,
                                       std::vector<Position> const &x, Time t) override
     {
         calls.push_back({EvaluationEntry::ComputeSourceTimeDerivatives, x, plans.size()});
@@ -188,7 +188,7 @@ public:
         calls.push_back({EvaluationEntry::ScalarG, x, plans.size()});
         return y.Scalars()(0) - 0.5;
     }
-    void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &, GlobalState const &,
+    void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &, GlobalState const &,
                       GlobalState const &, std::vector<Position> const &x, Values const &,
                       Matrix const &, Time) override
     {

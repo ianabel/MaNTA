@@ -52,8 +52,8 @@ void SystemSolver::clampForPhysics(PhysicsNodes &nodes) const
             }
 }
 
-void SystemSolver::zeroClampedDerivatives(PhysicsNodes const &nodes, GlobalStateMatrix &dSigma,
-                                          GlobalStateMatrix &dSource, GlobalStateMatrix &dAux) const
+void SystemSolver::zeroClampedDerivatives(PhysicsNodes const &nodes, GlobalDerivativeArray &dSigma,
+                                          GlobalDerivativeArray &dSource, GlobalDerivativeArray &dAux) const
 {
     for (auto const &[v, p] : nodes.clamped)
     {

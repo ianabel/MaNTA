@@ -453,7 +453,8 @@ void SystemSolver::assembleFieldCoupling(DGSoln const &Y, DGSoln const &Ydot,
                                          double alphaValue)
 {
     const ScalarCouplingDerivatives scalar =
-        nScalars > 0 ? evaluateScalarCoupling(Y, Ydot, nodes, tEval) : ScalarCouplingDerivatives{};
+        nScalars > 0 ? evaluateScalarCoupling(Y, Ydot, nodes, tEval, nullptr)
+                     : ScalarCouplingDerivatives{};
     applyFieldCoupling(evaluateFieldCoupling(Y, Ydot, nodes, tEval, scalar), alphaValue);
 }
 
@@ -463,8 +464,8 @@ SystemSolver::evaluateFieldCoupling(DGSoln const &Y, DGSoln const &Ydot,
                                     ScalarCouplingDerivatives const &scalar)
 {
     FieldCouplingDerivatives d;
-    d.dR = GlobalStateMatrix(nField);
-    d.dRdot = GlobalStateMatrix(nField);
+    d.dR = FunctionalDerivativeArray(nField);
+    d.dRdot = FunctionalDerivativeArray(nField);
     for (Index f = 0; f < nField; ++f)
     {
         d.dR.add(nCells, k, nVars, nScalars, nAux);
@@ -1775,7 +1776,7 @@ Matrix SystemSolver::faceKappaOverH(FaceStates const &faces, Time tEval)
     // One batched call for all 2 nCells faces. It computes the source and aux
     // derivatives too, which are not wanted -- the price of reusing the one
     // derivative interface every case, C++ or Python, already implements.
-    GlobalStateMatrix dSigma_vals(nVars), dSource_vals(nVars), dAux_vals(nAux);
+    GlobalDerivativeArray dSigma_vals(nVars), dSource_vals(nVars), dAux_vals(nAux);
     for (Index v = 0; v < nVars; v++)
     {
         dSigma_vals.add(nCells, 1, nVars, nScalars, nAux);
@@ -1834,13 +1835,13 @@ namespace
 // d sigma_hat / d (everything) at `states`, through the one batched derivative
 // entry point every case implements. The source and aux derivatives come with
 // it and are not wanted.
-GlobalStateMatrix sigmaDerivativesAt(TransportSystem *problem, GlobalState const &states,
+GlobalDerivativeArray sigmaDerivativesAt(TransportSystem *problem, GlobalState const &states,
                                      std::vector<Position> const &points, Index nCells,
                                      Index nVars, Index nScalars, Index nAux, Time tEval)
 {
     // GlobalState's second argument is a per-cell point count minus one.
     const Index perCellK = static_cast<Index>(points.size()) / nCells - 1;
-    GlobalStateMatrix dSigma_vals(nVars), dSource_vals(nVars), dAux_vals(nAux);
+    GlobalDerivativeArray dSigma_vals(nVars), dSource_vals(nVars), dAux_vals(nAux);
     for (Index v = 0; v < nVars; v++)
     {
         dSigma_vals.add(nCells, perCellK, nVars, nScalars, nAux);
@@ -1855,7 +1856,7 @@ GlobalStateMatrix sigmaDerivativesAt(TransportSystem *problem, GlobalState const
 } // namespace
 
 Matrix SystemSolver::nodalKappaOverH(std::vector<Position> const &points,
-                                     GlobalStateMatrix &dSigma_vals, Matrix *dkh) const
+                                     GlobalDerivativeArray &dSigma_vals, Matrix *dkh) const
 {
     const Index perCell = static_cast<Index>(points.size()) / nCells;
     Matrix kh(nVars, 2 * nCells);
@@ -1934,7 +1935,7 @@ Matrix SystemSolver::nodalKappaOverH(std::vector<Position> const &points,
 Matrix SystemSolver::nodalKappaOverHAt(DGSoln const &Y, Time tEval)
 {
     const PhysicsNodes nodes = physicsNodesAt(Y, tEval);
-    GlobalStateMatrix dSigma_vals =
+    GlobalDerivativeArray dSigma_vals =
         sigmaDerivativesAt(problem, nodes.states, nodes.points, nCells, nVars, nScalars, nAux, tEval);
     return nodalKappaOverH(nodes.points, dSigma_vals);
 }
@@ -2069,7 +2070,7 @@ SystemSolver::TauJacobian SystemSolver::faceTauJacobian(DGSoln const &Y, FaceSta
 }
 
 SystemSolver::TauJacobian SystemSolver::nodalTauJacobian(DGSoln const &Y, PhysicsNodes const &nodes,
-                                                         GlobalStateMatrix &dSigma_vals, Matrix &kh,
+                                                         GlobalDerivativeArray &dSigma_vals, Matrix &kh,
                                                          Time tEval)
 {
     const Index perCell = static_cast<Index>(nodes.points.size()) / nCells;
@@ -2114,7 +2115,7 @@ SystemSolver::TauJacobian SystemSolver::nodalTauJacobian(DGSoln const &Y, Physic
             delta(m) = 1e-7 * (1.0 + std::abs((*field)(row, m)));
             (*field)(row, m) += delta(m);
         }
-        GlobalStateMatrix dPerturbed = sigmaDerivativesAt(problem, perturbed, nodes.points, nCells,
+        GlobalDerivativeArray dPerturbed = sigmaDerivativesAt(problem, perturbed, nodes.points, nCells,
                                                           nVars, nScalars, nAux, tEval);
         for (Index v = 0; v < nVars; v++)
             for (Index m = 0; m < nPoints; m++)
@@ -2406,10 +2407,10 @@ void SystemSolver::assignSigmaFromFlux(DGSoln &Y, Time tEval)
 // solver cannot detect from its answers, only from its iteration counts.
 SystemSolver::PhysicsNodes
 SystemSolver::evaluatePhysicsDerivatives(DGSoln const &Y, DGSoln const &Ydot, Time tEval,
-                                         GlobalStateMatrix &dSigma_vals,
-                                         GlobalStateMatrix &dSource_vals,
-                                         GlobalStateMatrix &dAux_vals,
-                                         GlobalStateMatrix &dSourceDot_vals)
+                                         GlobalDerivativeArray &dSigma_vals,
+                                         GlobalDerivativeArray &dSource_vals,
+                                         GlobalDerivativeArray &dAux_vals,
+                                         GlobalDerivativeArray &dSourceDot_vals)
 {
     // At the residual's nodes and state -- u* on the star nodes with the
     // superconvergent scheme -- and with the geometry filled, for the same reason
@@ -2461,10 +2462,10 @@ SystemSolver::evaluatePhysicsDerivatives(DGSoln const &Y, DGSoln const &Ydot, Ti
 // no other difference between the forward solve's block and the one the
 // algebraic-derivative solve wants.
 Matrix SystemSolver::assembleCellMatrix(Index i, DGSoln const &Y,
-                                        GlobalStateMatrix &dSigma_vals,
-                                        GlobalStateMatrix &dSource_vals,
-                                        GlobalStateMatrix &dAux_vals,
-                                        GlobalStateMatrix &dSourceDot_vals, double alphaValue)
+                                        GlobalDerivativeArray &dSigma_vals,
+                                        GlobalDerivativeArray &dSource_vals,
+                                        GlobalDerivativeArray &dAux_vals,
+                                        GlobalDerivativeArray &dSourceDot_vals, double alphaValue)
 {
     Eigen::MatrixXd NLq(nVars * (k + 1), nVars * (k + 1));
     Eigen::MatrixXd NLu(nVars * (k + 1), nVars * (k + 1));
@@ -2474,7 +2475,7 @@ Matrix SystemSolver::assembleCellMatrix(Index i, DGSoln const &Y,
     Eigen::MatrixXd Sudot(nVars * (k + 1), nVars * (k + 1));
 
     // Zero width is how evaluatePhysicsDerivatives says "no variable declared
-    // sourceReadsTimeDerivatives"; GlobalStateMatrix::Variable would index an
+    // sourceReadsTimeDerivatives"; GlobalDerivativeArray::Variable would index an
     // empty m_data otherwise, since its nVars comes from the constructor rather
     // than from what was added.
     const bool haveSourceDot = dSourceDot_vals.size() > 0;
@@ -2654,10 +2655,10 @@ void SystemSolver::checkEffectiveMassMatrix(DGSoln const &Y, DGSoln const &Ydot,
     if (!problem->anySourceReadsTimeDerivatives())
         return;
 
-    GlobalStateMatrix dSigma_vals(nVars);
-    GlobalStateMatrix dSource_vals(nVars);
-    GlobalStateMatrix dAux_vals(nAux);
-    GlobalStateMatrix dSourceDot_vals(nVars);
+    GlobalDerivativeArray dSigma_vals(nVars);
+    GlobalDerivativeArray dSource_vals(nVars);
+    GlobalDerivativeArray dAux_vals(nAux);
+    GlobalDerivativeArray dSourceDot_vals(nVars);
 
     evaluatePhysicsDerivatives(Y, Ydot, tEval, dSigma_vals, dSource_vals, dAux_vals,
                                dSourceDot_vals);
@@ -2751,7 +2752,8 @@ void SystemSolver::checkEffectiveMassMatrix(DGSoln const &Y, DGSoln const &Ydot,
 // The scalar coupling, as the case reports it. See the declaration.
 SystemSolver::ScalarCouplingDerivatives
 SystemSolver::evaluateScalarCoupling(DGSoln const &Y, DGSoln const &Ydot,
-                                     PhysicsNodes const &nodes, Time tEval)
+                                     PhysicsNodes const &nodes, Time tEval,
+                                     GlobalDerivativeArray const *dSource)
 {
     ScalarCouplingDerivatives out;
 
@@ -2762,7 +2764,7 @@ SystemSolver::evaluateScalarCoupling(DGSoln const &Y, DGSoln const &Ydot,
     for (Index i = 0; i < nCells; ++i)
     {
         Matrix v_tmp(nVars * U_DOF, nScalars);
-        dSources_dScalars_Mat(v_tmp, nodes, i, tEval);
+        dSources_dScalars_Mat(v_tmp, nodes, dSource, i, tEval);
         out.v.push_back(std::move(v_tmp));
     }
 
@@ -2772,8 +2774,8 @@ SystemSolver::evaluateScalarCoupling(DGSoln const &Y, DGSoln const &Ydot,
     // carries geometry, and dG_s/d(state) has geometry rows for the case to
     // report dG_s/d(geometry) in; dG_s/d(state_dot) has none, since nothing
     // reads a geometry's time derivative.
-    out.dG = GlobalStateMatrix(nScalars);
-    out.dGdot = GlobalStateMatrix(nScalars);
+    out.dG = FunctionalDerivativeArray(nScalars);
+    out.dGdot = FunctionalDerivativeArray(nScalars);
     for (Index s = 0; s < nScalars; s++)
     {
       out.dG.add(nCells, k, nVars, nScalars, nAux, nGeom);
@@ -2852,13 +2854,13 @@ void SystemSolver::updateMatricesForJacSolve()
     updateBoundaryConditions(jt);
     // We know where the jacobian is to be evaluated -- yJac
     // std::cerr << "Updating Jacobian at t=" << jt << std::endl;
-    GlobalStateMatrix dSigma_vals(nVars);
-    GlobalStateMatrix dSource_vals(nVars);
-    GlobalStateMatrix dAux_vals(nAux);
+    GlobalDerivativeArray dSigma_vals(nVars);
+    GlobalDerivativeArray dSource_vals(nVars);
+    GlobalDerivativeArray dAux_vals(nAux);
     // Zero-width unless some variable asked, which is what assembleCellMatrix
-    // reads as "there is no dS/d(udot) block": GlobalStateMatrix takes its width
+    // reads as "there is no dS/d(udot) block": GlobalDerivativeArray takes its width
     // from the constructor rather than from what was added to it.
-    GlobalStateMatrix dSourceDot_vals(problem->anySourceReadsTimeDerivatives() ? nVars : 0);
+    GlobalDerivativeArray dSourceDot_vals(problem->anySourceReadsTimeDerivatives() ? nVars : 0);
 
     const PhysicsNodes nodes =
         evaluatePhysicsDerivatives(yJac, dydtJac, jt, dSigma_vals, dSource_vals, dAux_vals,
@@ -2919,7 +2921,7 @@ void SystemSolver::updateMatricesForJacSolve()
           w_map.emplace_back(nVars, grid, k, N_VGetArrayPointer(w[i]), nScalars, nAux, nField);
       }
 
-      scalarCoupling = evaluateScalarCoupling(yJac, dydtJac, nodes, jt);
+      scalarCoupling = evaluateScalarCoupling(yJac, dydtJac, nodes, jt, &dSource_vals);
       applyScalarCoupling(scalarCoupling, alpha, v_map, w_map, N_global);
     }
 
@@ -4189,9 +4191,9 @@ SystemSolver::adjointDerivativesAt(DGSoln const &Y, DGSoln const &Ydot, Time tEv
 
     PhysicsDerivatives &rec = adjointDerivatives;
     const Index derivK = superconvergent ? k + 1 : k;
-    rec.dSigma = GlobalStateMatrix(nVars);
-    rec.dSource = GlobalStateMatrix(nVars);
-    rec.dAux = GlobalStateMatrix(nAux);
+    rec.dSigma = GlobalDerivativeArray(nVars);
+    rec.dSource = GlobalDerivativeArray(nVars);
+    rec.dAux = GlobalDerivativeArray(nAux);
     for (Index var = 0; var < nVars; var++)
     {
         rec.dSigma.add(nCells, derivK, nVars, nScalars, nAux);
@@ -4210,7 +4212,7 @@ SystemSolver::adjointDerivativesAt(DGSoln const &Y, DGSoln const &Ydot, Time tEv
     if (nScalars > 0)
     {
         rec.stateDot.assign(Ydot.data(), Ydot.data() + Ydot.getDoF());
-        rec.scalar = evaluateScalarCoupling(Y, Ydot, nodes, tEval);
+        rec.scalar = evaluateScalarCoupling(Y, Ydot, nodes, tEval, &rec.dSource);
     }
     if (fieldModel)
     {
@@ -4424,9 +4426,9 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
     Ag_transpose_cellwise.clear();
     adjointMXSolvers.resize(nCells);
 
-    GlobalStateMatrix &dSigma_vals = src.dSigma;
-    GlobalStateMatrix &dSource_vals = src.dSource;
-    GlobalStateMatrix &dAux_vals = src.dAux;
+    GlobalDerivativeArray &dSigma_vals = src.dSigma;
+    GlobalDerivativeArray &dSource_vals = src.dSource;
+    GlobalDerivativeArray &dAux_vals = src.dAux;
 
     // M is remade from the derivative blocks rather than read back out of the
     // forward factorisation: that one is of MX at the build's alpha, and the
@@ -5670,8 +5672,8 @@ SystemSolver::AdjointParameterDerivatives SystemSolver::adjointParameterDerivati
     // State::geom exactly as SigmaFn does. Without the geometry the adjoint's F_p
     // is the derivative of a different function from the one the solver
     // converged, and the symptom is a plausible wrong gradient beside a correct G.
-    AdjointParameterDerivatives dFdp{physicsNodesAt(y, jt), GlobalStateMatrix(nVars),
-                                     GlobalStateMatrix(nVars), GlobalStateMatrix(nAux), {}, {}};
+    AdjointParameterDerivatives dFdp{physicsNodesAt(y, jt), GlobalDerivativeArray(nVars),
+                                     GlobalDerivativeArray(nVars), GlobalDerivativeArray(nAux), {}, {}};
     std::vector<Position> const &points = dFdp.nodes.points;
     GlobalState const &states = dFdp.nodes.states;
 
@@ -5767,9 +5769,9 @@ void SystemSolver::accumulateAdjointGradients(Index gIndex)
 // own the sequence is init, zero, solve, accumulate, and the block stays zeroed.
 void SystemSolver::accumulateAdjointGradients(Index gIndex, AdjointParameterDerivatives &dFdp)
 {
-    GlobalStateMatrix &dSigmadp = dFdp.dSigmadp;
-    GlobalStateMatrix &dSourcedp = dFdp.dSourcedp;
-    GlobalStateMatrix &dAuxdp = dFdp.dAuxdp;
+    GlobalDerivativeArray &dSigmadp = dFdp.dSigmadp;
+    GlobalDerivativeArray &dSourcedp = dFdp.dSourcedp;
+    GlobalDerivativeArray &dAuxdp = dFdp.dAuxdp;
 
     // The explicit half, dG/dp|explicit, seeded here rather than for every
     // objective before the loop. An objective owns its own rows of G_p and
@@ -6211,7 +6213,7 @@ int SystemSolver::getErrorWeights(N_Vector y_sundials, N_Vector ewt_sundials)
                 double dS = maxQ[v] > 0.0 ? dQ * maxS[v] / maxQ[v] : dQ;
                 if (localKappa)
                 {
-                    GlobalState const &dSigma = jacobianDerivatives.dSigma[v];
+                    GlobalStateDerivative const &dSigma = jacobianDerivatives.dSigma[v];
                     double worst = 0.0;
                     for (Index j = 0; j < nPhys; ++j)
                     {

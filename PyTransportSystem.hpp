@@ -154,7 +154,8 @@ public:
   // resize the solver's block under it. An empty slice is a zero one: the dict
   // has to carry every key (the caster reads them all), but a case need not
   // build a block of zeros it has no entries for.
-  static void assignBatched(GlobalState &out, GlobalState const &in, std::string_view hook) {
+  static void assignBatched(GlobalStateDerivative &out, GlobalStateDerivative const &in,
+                            std::string_view hook) {
     auto put = [&](Matrix &dst, Matrix const &src, const char *slice) {
       if (src.size() == 0)
         return;
@@ -169,6 +170,17 @@ public:
     put(out.Derivative(), in.Derivative(), "Derivative");
     put(out.Flux(), in.Flux(), "Flux");
     put(out.Aux(), in.Aux(), "Aux");
+    // The per-point dS/dmu, when the dict carries it, (points, nScalars). Not
+    // through put: the solver's block is born empty rather than pre-sized, so
+    // it is checked against the variables' point count instead.
+    if (in.hasScalarDerivatives()) {
+      if (in.Scalars().cols() != out.Variable().cols())
+        throw std::runtime_error(std::string(hook) + " returned per-point \"Scalars\" for " +
+                                 std::to_string(in.Scalars().cols()) + " points; it must be (" +
+                                 std::to_string(out.Variable().cols()) +
+                                 ", nScalars), (points, scalars) like the states.");
+      out.Scalars() = in.Scalars();
+    }
   }
 
   // A batched value hook's result, checked for one value per point.
@@ -286,7 +298,7 @@ public:
     return out;
   }
   void ComputePhysicsDerivatives(
-      std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS>
+      std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS>
           &&out,
       GlobalState const &states, std::vector<Position> const &abscissae,
       Time time) override {
@@ -299,13 +311,17 @@ public:
                                                  abscissae, time);
       return;
     }
-    std::array<std::vector<GlobalState>, NPHYSICS_FUNCTIONS> temp =
+    // Derivatives, so each dict may carry its scalars per point: "Scalars" of
+    // shape (points, nScalars) is the source's dS/dmu at every node, which the
+    // solver then takes from here rather than asking dSources_dScalars. The
+    // 1-D "Scalars" every dict used to carry is read as "not supplied".
+    std::array<std::vector<GlobalStateDerivative>, NPHYSICS_FUNCTIONS> temp =
         _override(states, abscissae, time)
-            .cast<std::array<std::vector<GlobalState>, NPHYSICS_FUNCTIONS>>();
+            .cast<std::array<std::vector<GlobalStateDerivative>, NPHYSICS_FUNCTIONS>>();
 
-    GlobalStateMatrix &dflux = out[0];
-    GlobalStateMatrix &dsource = out[1];
-    GlobalStateMatrix &daux = out[2];
+    GlobalDerivativeArray &dflux = out[0];
+    GlobalDerivativeArray &dsource = out[1];
+    GlobalDerivativeArray &daux = out[2];
 
     for (Index var = 0; var < nVars; ++var) {
       dflux[var] = temp[0][var];
@@ -327,7 +343,7 @@ public:
   // through to the base, which loops over the pointwise dSources_dudot, so a
   // vectorised case that supplies neither gets the zero block and the
   // "declared but zero" warning the solver prints at startup.
-  void ComputeSourceTimeDerivatives(GlobalStateMatrix &out,
+  void ComputeSourceTimeDerivatives(GlobalDerivativeArray &out,
                                     GlobalState const &states,
                                     std::vector<Position> const &abscissae,
                                     Time time) override {
@@ -342,7 +358,7 @@ public:
     }
 
     auto temp =
-        _override(states, abscissae, time).cast<std::vector<GlobalState>>();
+        _override(states, abscissae, time).cast<std::vector<GlobalStateDerivative>>();
 
     if (static_cast<Index>(temp.size()) != nVars)
       throw std::runtime_error(
@@ -572,14 +588,14 @@ public:
     }
   };
 
-  void dSigma(Index i, GlobalState &out, GlobalState const &states,
+  void dSigma(Index i, GlobalStateDerivative &out, GlobalState const &states,
               std::vector<Position> const &abscissae, Time time) override {
     if (!initialized)
       initializeOverrides();
     try {
       py::gil_scoped_acquire gil;
       if (auto *f = optional_override("dSigma")) {
-        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalState>(), "dSigma");
+        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalStateDerivative>(), "dSigma");
         return;
       }
       TransportSystem::dSigma(i, out, states, abscissae, time); // the pointwise hooks
@@ -590,14 +606,14 @@ public:
     }
   };
 
-  void dSources(Index i, GlobalState &out, GlobalState const &states,
+  void dSources(Index i, GlobalStateDerivative &out, GlobalState const &states,
                 std::vector<Position> const &abscissae, Time time) override {
     if (!initialized)
       initializeOverrides();
     try {
       py::gil_scoped_acquire gil;
       if (auto *f = optional_override("dSources")) {
-        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalState>(), "dSources");
+        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalStateDerivative>(), "dSources");
         return;
       }
       TransportSystem::dSources(i, out, states, abscissae, time); // the pointwise hooks
@@ -651,14 +667,14 @@ public:
     return f(i, view(s), x, t).cast<Value>();
   }
 
-  void AuxGPrime(Index i, GlobalState &out, GlobalState const &states,
+  void AuxGPrime(Index i, GlobalStateDerivative &out, GlobalState const &states,
                  std::vector<Position> const &abscissae, Time time) override {
     if (!initialized)
       initializeOverrides();
     try {
       py::gil_scoped_acquire gil;
       if (auto *f = optional_override("AuxGPrime_v")) {
-        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalState>(), "AuxGPrime_v");
+        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalStateDerivative>(), "AuxGPrime_v");
         return;
       }
       TransportSystem::AuxGPrime(i, out, states, abscissae, time); // the pointwise hook
@@ -747,7 +763,7 @@ public:
         .cast<Value>();
   }
 
-  void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot, GlobalState const &y,
+  void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot, GlobalState const &y,
                     GlobalState const &ydot, std::vector<Position> const &abscissae,
                     Values const &weights, Matrix const &phiBoundary, Time t) override {
     if (!initialized)

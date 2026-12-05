@@ -496,11 +496,11 @@ public:
     return out;
   };
 
-  virtual void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS>&&  out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  virtual void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS>&&  out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
-    GlobalStateMatrix& dSigma_vals = out[0];
-    GlobalStateMatrix& dSource_vals = out[1];
-    GlobalStateMatrix& dAux_vals = out[2];
+    GlobalDerivativeArray& dSigma_vals = out[0];
+    GlobalDerivativeArray& dSource_vals = out[1];
+    GlobalDerivativeArray& dAux_vals = out[2];
     for (Index i = 0; i < nVars; i++)
     {
         dSigma(i, dSigma_vals[i], states, abscissae, time);
@@ -512,7 +512,7 @@ public:
     }
   }
 
-  virtual void dSigma(Index i, GlobalState &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  virtual void dSigma(Index i, GlobalStateDerivative &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
     for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
     {
@@ -524,13 +524,21 @@ public:
   }
 
   // Geometry does not join this batched wrapper, or dSigma's above: both loop
-  // over GlobalStateMatrix's Variable/Derivative/Flux/Aux slices, and there is
+  // over GlobalDerivativeArray's Variable/Derivative/Flux/Aux slices, and there is
   // deliberately no Geometry slice yet -- see the comment on
   // GlobalState::Geometry in State.hpp. dSigmaFn_dGeometry/dSources_dGeometry
   // are pointwise-only for now; whatever assembles the A1 coupling block calls
   // them directly rather than through here.
-  virtual void dSources(Index i, GlobalState &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  //
+  // With global scalars it also fills out's per-point scalar block from the
+  // pointwise dSources_dScalars, so the scalar coupling reaches the solver the
+  // same way for every case: through this record. A batched override that
+  // leaves the block empty is asked for dSources_dScalars point by point
+  // instead (SystemSolver::evaluateScalarCoupling).
+  virtual void dSources(Index i, GlobalStateDerivative &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
+    if (nScalars > 0)
+      out.zeroScalarDerivatives();
     for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
     {
       dSources_du(i, out.Variable(j), states[j], abscissae[j], time);
@@ -538,12 +546,14 @@ public:
       dSources_dsigma(i, out.Flux(j), states[j], abscissae[j], time);
       if (nAux > 0)
         dSources_dPhi(i, out.Aux(j), states[j], abscissae[j], time);
+      if (nScalars > 0)
+        dSources_dScalars(i, out.Scalars().col(j), states[j], abscissae[j], time);
     }
   }
 
   /*
       d(S)/d(udot) for every variable at once, into the *Variable* slice of its
-      own GlobalStateMatrix.
+      own GlobalDerivativeArray.
 
       A separate pass rather than a fourth entry in ComputePhysicsDerivatives,
       and deliberately: that array's width is part of the interface a Python or
@@ -556,14 +566,14 @@ public:
       shape dS_i/du_j has and lands in the same block of the cell matrix -- one
       factor of alpha apart. See SystemSolver::assembleCellMatrix.
   */
-  virtual void ComputeSourceTimeDerivatives(GlobalStateMatrix &out, GlobalState const &states,
+  virtual void ComputeSourceTimeDerivatives(GlobalDerivativeArray &out, GlobalState const &states,
                                             std::vector<Position> const &abscissae, Time time)
   {
     for (Index i = 0; i < nVars; ++i)
       dSourcesDot(i, out[i], states, abscissae, time);
   }
 
-  virtual void dSourcesDot(Index i, GlobalState &out, GlobalState const &states,
+  virtual void dSourcesDot(Index i, GlobalStateDerivative &out, GlobalState const &states,
                            std::vector<Position> const &abscissae, Time time)
   {
     if (!sourceReadsTimeDerivatives(i))
@@ -676,7 +686,7 @@ public:
       d/d(sigma DOF j of the last cell) = phiBoundary(j, 1) -- since the nodes
       need not include the endpoints.
   */
-  virtual void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot,
+  virtual void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot,
                             GlobalState const &y, GlobalState const &ydot,
                             std::vector<Position> const &abscissae, Values const &weights,
                             Matrix const &phiBoundary, Time t)
@@ -744,7 +754,7 @@ public:
     throw std::logic_error("nAux > 0 but no G derivative provided");
   }
 
-  virtual void AuxGPrime(Index i, GlobalState &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  virtual void AuxGPrime(Index i, GlobalStateDerivative &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
     for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
     {

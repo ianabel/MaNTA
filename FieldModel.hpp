@@ -91,7 +91,7 @@ public:
     /// would land in the A2 coupling row at the wrong DOFs entirely, and
     /// nothing would say so -- A2 is only ever applied, never assembled or
     /// printed.
-    virtual void FieldResidualPrime(GlobalStateMatrix &dR, GlobalStateMatrix &dRdot,
+    virtual void FieldResidualPrime(FunctionalDerivativeArray &dR, FunctionalDerivativeArray &dRdot,
                                     MatrixRef dRdpsi, MatrixRef dRddpsidt,
                                     Vector const &psi, Vector const &dpsidt,
                                     GlobalState const &states, std::vector<Position> const &points,
