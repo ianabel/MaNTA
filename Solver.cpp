@@ -165,6 +165,7 @@ void SystemSolver::initialize()
 	// the count of states refused for them. Per run, beside the sweep counts,
 	// for the same reason.
 	resolveBounds();
+	resolveNewtonStepLimits();
 	fieldSweepFallbacks = 0;
 	fieldAdjointSweeps = 0;
 	fieldAdjointFellBack = false;
@@ -1640,6 +1641,16 @@ int JacSetup(sunrealtype tt, sunrealtype cj, N_Vector yy, N_Vector yp, N_Vector 
 	System->setAlpha(cj);
 	System->setJacEvalY(yy, yp);
 	System->updateBoundaryConditions(tt);
-	System->updateMatricesForJacSolve();
+	try
+	{
+		System->updateMatricesForJacSolve();
+	}
+	catch (NonFiniteJacobian const &e)
+	{
+		// Recoverable: IDA cuts its step and retries from the last accepted
+		// state, which is the answer to a predictor that left the case's domain.
+		logmsg<LOG_LEVEL::WARNING>("{} IDA will retry with a smaller step.", e.what());
+		return 1;
+	}
 	return 0;
 }

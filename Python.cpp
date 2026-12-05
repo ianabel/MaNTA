@@ -275,7 +275,8 @@ PYBIND11_MODULE(_manta, m) {
                        std::string units, BoundaryCondition lower,
                        BoundaryCondition upper,
                        bool source_reads_time_derivatives, VariableBound bound,
-                       std::optional<double> bound_epsilon) {
+                       std::optional<double> bound_epsilon,
+                       std::optional<double> max_newton_step) {
              return FieldSpec{std::move(name),
                               std::move(description),
                               std::move(units),
@@ -283,14 +284,16 @@ PYBIND11_MODULE(_manta, m) {
                               upper,
                               source_reads_time_derivatives,
                               bound,
-                              bound_epsilon};
+                              bound_epsilon,
+                              max_newton_step};
            }),
            py::arg("name"), py::arg("description") = "", py::arg("units") = "",
            py::arg("lower") = BoundaryCondition(BoundaryKind::Dirichlet),
            py::arg("upper") = BoundaryCondition(BoundaryKind::Dirichlet),
            py::arg("source_reads_time_derivatives") = false,
            py::arg("bound") = VariableBound::Uncontrolled,
-           py::arg("bound_epsilon") = std::optional<double>{})
+           py::arg("bound_epsilon") = std::optional<double>{},
+           py::arg("max_newton_step") = std::optional<double>{})
       .def_readwrite("bound", &FieldSpec::bound,
                      "Positive keeps u > bound_epsilon; NonNegative keeps u >= "
                      "-bound_epsilon and hands the physics max(u, 0). "
@@ -299,6 +302,10 @@ PYBIND11_MODULE(_manta, m) {
                      "The bound's margin. None takes the default: 0 for "
                      "Positive, the variable's absolute tolerance for "
                      "NonNegative.")
+      .def_readwrite("max_newton_step", &FieldSpec::maxNewtonStep,
+                     "The largest change one Newton correction may make to the value "
+                     "at any node, in its own units; a larger component is clipped "
+                     "to it. None, the default, limits nothing.")
       .def_readwrite("name", &FieldSpec::name)
       .def_readwrite("description", &FieldSpec::description)
       .def_readwrite("units", &FieldSpec::units)
@@ -312,27 +319,39 @@ PYBIND11_MODULE(_manta, m) {
 
   py::class_<ScalarSpec>(m, "Scalar")
       .def(py::init([](std::string name, std::string description,
-                       std::string units, bool differential) {
+                       std::string units, bool differential,
+                       std::optional<double> max_newton_step) {
              return ScalarSpec{std::move(name), std::move(description),
-                               std::move(units), differential};
+                               std::move(units), differential, max_newton_step};
            }),
            py::arg("name"), py::arg("description") = "", py::arg("units") = "",
-           py::arg("differential") = false)
+           py::arg("differential") = false,
+           py::arg("max_newton_step") = std::optional<double>{})
       .def_readwrite("name", &ScalarSpec::name)
       .def_readwrite("description", &ScalarSpec::description)
       .def_readwrite("units", &ScalarSpec::units)
-      .def_readwrite("differential", &ScalarSpec::differential);
+      .def_readwrite("differential", &ScalarSpec::differential)
+      .def_readwrite("max_newton_step", &ScalarSpec::maxNewtonStep,
+                     "The largest change one Newton correction may make to the "
+                     "scalar, in its own units; a larger one is clipped to it. "
+                     "None, the default, limits nothing.");
 
   py::class_<AuxSpec>(m, "Aux")
       .def(py::init([](std::string name, std::string description,
-                       std::string units) {
+                       std::string units,
+                       std::optional<double> max_newton_step) {
              return AuxSpec{std::move(name), std::move(description),
-                            std::move(units)};
+                            std::move(units), max_newton_step};
            }),
-           py::arg("name"), py::arg("description") = "", py::arg("units") = "")
+           py::arg("name"), py::arg("description") = "", py::arg("units") = "",
+           py::arg("max_newton_step") = std::optional<double>{})
       .def_readwrite("name", &AuxSpec::name)
       .def_readwrite("description", &AuxSpec::description)
-      .def_readwrite("units", &AuxSpec::units);
+      .def_readwrite("units", &AuxSpec::units)
+      .def_readwrite("max_newton_step", &AuxSpec::maxNewtonStep,
+                     "The largest change one Newton correction may make to the value "
+                     "at any node, in its own units; a larger component is clipped "
+                     "to it. None, the default, limits nothing.");
 
   // The Python half of SystemSpec.hpp's numberedFields/Scalars/Aux: a spec
   // whose entries are called Var0, Scalar0, AuxVariable0 and so on. Those are
