@@ -1176,15 +1176,10 @@ void SystemSolver::integrate(double tFinal)
 			// it on success -- so a diagnostic hook differentiating it here is
 			// reading the initial condition's rate of change, not this state's.
 			//
-			// Stamped STEADY_STATE_TIME like a converged one. Nothing in the
-			// file distinguishes the two; the exception and the exit status do.
+			// Written exactly as a converged one is. Nothing in the file
+			// distinguishes the two; the exception and the exit status do.
 			logmsg<LOG_LEVEL::ERROR>("Steady solve failed; writing the last state reached to the output.");
-			ApplyDirichletBCs(y, t0);
-			if (writeDatFile)
-				print(out0, STEADY_STATE_TIME, nOut, Y, true);
-			if (writeOutput)
-				WriteTimeslice(STEADY_STATE_TIME);
-			closeOutputFiles();
+			writeBeforeFailing([this] { writeSteadyState(); });
 			throw;
 		}
 
@@ -1225,24 +1220,24 @@ void SystemSolver::integrate(double tFinal)
 
 		if (ErrorChecker::check_retval(&retval, "IDASolve", 1))
 		{
-			// try to emit final data
-			if (writeDatFile)
-				print(out0, tret, nOut, true);
-			if (debugDat)
-      {
-	      residual(tret, Y, dYdt, res);
-        IDAEwtSet(Y, wgt, IDA_mem);
-        std::println(res_out, "# Residual norm at t = {:g} is {:g}", tret,
-                     N_VWrmsNorm(res, wgt));
-        printOnNodes(res_out, tret, res);
-        printOnNodes(dydt_out, tret, dYdt);
-      }
-			if (writeOutput)
-				WriteTimeslice(tret);
-			if (writeDatFile)
-				out0.close();
-			if (writeOutput)
-				nc_output.Close();
+			// Emit the state IDA stopped at, then the error.
+			writeBeforeFailing(
+				[this]
+				{
+					if (writeDatFile)
+						print(out0, tret, nOut, true);
+					if (debugDat)
+					{
+						residual(tret, Y, dYdt, res);
+						IDAEwtSet(Y, wgt, IDA_mem);
+						std::println(res_out, "# Residual norm at t = {:g} is {:g}", tret,
+									 N_VWrmsNorm(res, wgt));
+						printOnNodes(res_out, tret, res);
+						printOnNodes(dydt_out, tret, dYdt);
+					}
+					if (writeOutput)
+						WriteTimeslice(tret, tret);
+				});
 
 			// A step IDA could not take because every attempt breached a bound
 			// is the one failure here the solver can name.
@@ -1270,7 +1265,7 @@ void SystemSolver::integrate(double tFinal)
 			printOnNodes(res_out, tret, res);
 		}
 		if (writeOutput)
-			WriteTimeslice(tret);
+			WriteTimeslice(tret, tret);
 
 		// The steady solvers' own SteadyStateTest, at the state IDA returned;
 		// see timeMarchIsSteady.
@@ -1349,8 +1344,10 @@ void SystemSolver::integrate(double tFinal)
 // else, so this is also what gives a steady run its diagnostics rather than
 // leaving initialiseDiagnostics and finaliseDiagnostics to bracket nothing.
 //
-// STEADY_STATE_TIME, not tret: see its definition. Deliberately no
-// IDAGetNumSteps report -- IDA never ran.
+// Stamped STEADY_STATE_TIME, not tret: see its definition. Evaluated at t0, the
+// time the solve froze its inputs at, which is also the time WriteRestartFile
+// writes the same state against. Deliberately no IDAGetNumSteps report -- IDA
+// never ran.
 void SystemSolver::writeSteadyState()
 {
 	// See the call in the time loop. A steady solve evaluates everything at t0,
@@ -1372,7 +1369,7 @@ void SystemSolver::writeSteadyState()
 		printOnNodes(res_out, STEADY_STATE_TIME, res);
 	}
 	if (writeOutput)
-		WriteTimeslice(STEADY_STATE_TIME);
+		WriteTimeslice(STEADY_STATE_TIME, t0);
 }
 
 // Everything a run does once its final state is in Y, whichever route reached
@@ -1466,6 +1463,36 @@ void SystemSolver::closeOutputFiles()
 	}
 	if (writeOutput)
 		nc_output.Close();
+}
+
+void SystemSolver::writeBeforeFailing(std::function<void()> const &write) noexcept
+{
+	try
+	{
+		write();
+	}
+	catch (std::exception const &e)
+	{
+		logmsg<LOG_LEVEL::ERROR>("Writing the failed run's last state failed too; the run's own error follows.\n  {}",
+								 e.what());
+	}
+	catch (...)
+	{
+		logmsg<LOG_LEVEL::ERROR>("Writing the failed run's last state failed too; the run's own error follows.");
+	}
+
+	try
+	{
+		closeOutputFiles();
+	}
+	catch (std::exception const &e)
+	{
+		logmsg<LOG_LEVEL::ERROR>("Closing the failed run's output files failed.\n  {}", e.what());
+	}
+	catch (...)
+	{
+		logmsg<LOG_LEVEL::ERROR>("Closing the failed run's output files failed.");
+	}
 }
 
 void SystemSolver::captureState()

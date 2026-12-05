@@ -300,9 +300,9 @@ void SystemSolver::writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval
 						   });
 }
 
-void SystemSolver::WriteTimeslice(double tNew)
+void SystemSolver::WriteTimeslice(double tLabel, Time tEval)
 {
-	size_t tIndex = nc_output.AddTimeSlice(tNew);
+	size_t tIndex = nc_output.AddTimeSlice(tLabel);
 
 	if (postprocessor)
 		postprocessor->computeUStar(y);
@@ -323,9 +323,9 @@ void SystemSolver::WriteTimeslice(double tNew)
 	for (Index i = 0; i < nScalars; ++i)
 		nc_output.AppendToTimeSeries(problem->getScalarName(i), y.Scalar(i), tIndex);
 
-	writeFieldTimeslice(nc_output, tIndex, tNew);
+	writeFieldTimeslice(nc_output, tIndex, tEval);
 
-	problem->writeDiagnostics(y, dydt, tNew, nc_output, tIndex);
+	problem->writeDiagnostics(y, dydt, tEval, nc_output, tIndex);
 }
 
 // The objectives, their gradients and their adjoint states, at the end of a run

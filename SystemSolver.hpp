@@ -120,7 +120,9 @@ class SystemSolver
         // the initial condition in every case, and reads as the flag it is.
         //
         // So a steady run's .nc holds exactly two slices: t = 0, the initial
-        // condition, and t = 1, the answer. docs/running.rst says so.
+        // condition, and t = 1, the answer. docs/running.rst says so. Only the
+        // stamp is 1: the answer's geometry and diagnostics are evaluated at
+        // t0, where the solve froze its inputs and the restart file is written.
         static constexpr double STEADY_STATE_TIME = 1.0;
 
         void setSteadyMode(SteadyMode mode) { steadyMode = mode; };
@@ -842,6 +844,12 @@ class SystemSolver
         // failure paths too -- a run that dies still has to leave a readable
         // .nc behind.
         void closeOutputFiles();
+
+        // What a failed run writes before its error propagates: `write`, then
+        // every output file closed. Never throws. The caller is about to rethrow
+        // the run's own failure, and a throw from here would replace it with an
+        // output error and leave the files open, so one is logged and dropped.
+        void writeBeforeFailing(std::function<void()> const &write) noexcept;
 
         // Copy the current state into yJac, which is where "the solution" is
         // read from: `y` is a non-owning view over Y and dangles after
@@ -3200,7 +3208,10 @@ class SystemSolver
         NetCDFIO nc_output;
         NetCDFIO restart_file;
         void initialiseNetCDF(std::string const &fname, size_t nOut);
-        void WriteTimeslice(double tNew);
+        // A slice stamped tLabel in the file, its geometry and diagnostics
+        // evaluated at tEval. The two differ only on a steady solve, whose
+        // slice is stamped STEADY_STATE_TIME and whose physics is at t0.
+        void WriteTimeslice(double tLabel, Time tEval);
         void WriteRestartFile(std::string const &fname, N_Vector const &Y, N_Vector const &dYdt, size_t nOut);
         void WriteAdjoints();
 
@@ -3213,7 +3224,7 @@ class SystemSolver
         // Both take the file, because the same group is written to <stem>.nc and
         // to <stem>.restart.nc, and both take the time, because geometry is a
         // function of (psi, x, t) and the two files are written at different
-        // times: the t0 slice against t0, a timeslice against its own tNew, the
+        // times: the t0 slice against t0, a timeslice against its own tEval, the
         // restart file against the time the run reached.
         void initialiseFieldOutput(NetCDFIO &file, Time tEval);
         void writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval);
