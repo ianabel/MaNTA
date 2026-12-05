@@ -90,7 +90,8 @@ With a :doc:`field model <field_coupling>` attached, both ``<stem>.nc`` and
   the way a global scalar is;
 * one **spatial variable per geometry slot**, from the spec's ``geometry``,
   sampled at the same ``OutputPoints`` positions as ``u`` at every output time —
-  these *are* functions of :math:`x`, so they are written the way ``u`` is;
+  these *are* functions of :math:`x`, so they are written the way ``u`` is —
+  unless ``WriteGeometry = false``;
 * a group attribute ``label``, the spec's name for the spatial coordinate its
   geometry is expressed against. MaNTA does not interpret it; recording it is
   what lets a reader know what the run's :math:`x` meant.

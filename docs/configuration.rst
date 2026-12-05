@@ -420,6 +420,12 @@ Output
      - Write ``<stem>.nc`` and ``<stem>.restart.nc``. Turn it off for a run whose
        result is read out of the process rather than off disk — an optimisation
        sweep evaluating an objective, say.
+   * - ``WriteGeometry``
+     - ``true``
+     - With a field or equilibrium model attached, write its geometry slots
+       into that output (see :ref:`coupled-output`). Off, the model's group
+       keeps the field's unknowns and its label, and no geometry is evaluated
+       for output.
    * - ``WriteDatFile``
      - ``false``
      - Also write the plain-text gnuplot output ``<stem>.dat``.
