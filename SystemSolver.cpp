@@ -327,6 +327,7 @@ void SystemSolver::setEquilibriumModel(std::shared_ptr<EquilibriumModel> model, 
     reducedBlocks = {};
     nGeom = equilibriumModel ? equilibriumModel->nGeometry() : (fieldModel ? fieldModel->nGeometry() : 0);
     equilibriumCache = {};
+    outputEquilibriumCache = {};
 }
 
 // See the declaration. The input is compared byte for byte, not to a tolerance:
@@ -354,6 +355,35 @@ Equilibrium const &SystemSolver::equilibriumAt(DGSoln const &Y, Time t)
     return *equilibriumCache.eq;
 }
 
+// See the declaration. Byte for byte, as equilibriumAt is.
+Equilibrium const &SystemSolver::outputEquilibriumAt(DGSoln const &Y, Time t)
+{
+    if (Y.data() == nullptr)
+        throw std::logic_error("outputEquilibriumAt: the state has no memory mapped, so it cannot key the cache");
+
+    const size_t n = static_cast<size_t>(nCells) * static_cast<size_t>((3 * nVars + nAux) * (k + 1));
+    auto at = [&](EquilibriumCache const &c)
+    {
+        return c.eq && c.t == t && c.input.size() == n &&
+               std::memcmp(c.input.data(), Y.data(), n * sizeof(double)) == 0;
+    };
+    if (at(equilibriumCache))
+        return *equilibriumCache.eq;
+    if (at(outputEquilibriumCache))
+        return *outputEquilibriumCache.eq;
+
+    ++outputEquilibriumSolves;
+    // Warm-started from the solve's equilibrium, the nearest the run has to
+    // this state; a solve that has not started yet leaves the last output's.
+    Equilibrium const *warm = equilibriumCache.eq ? equilibriumCache.eq.get() : outputEquilibriumCache.eq.get();
+    std::shared_ptr<Equilibrium const> next = equilibriumModel->Solve(
+        geometryInputAt(Y), Y.getPoints(), integrator.integrationWeights(Y.getBasis(), grid), t, warm);
+    outputEquilibriumCache.input.assign(Y.data(), Y.data() + n);
+    outputEquilibriumCache.t = t;
+    outputEquilibriumCache.eq = std::move(next);
+    return *outputEquilibriumCache.eq;
+}
+
 void SystemSolver::geometryAt(VectorRef out, DGSoln const &Y, Position x, Time t)
 {
     if (fieldModel)
@@ -361,9 +391,28 @@ void SystemSolver::geometryAt(VectorRef out, DGSoln const &Y, Position x, Time t
     else if (equilibriumModel)
     {
         Matrix g = Matrix::Zero(nGeom, 1);
-        equilibriumModel->Geometry(g, equilibriumAt(Y, t), {x});
+        equilibriumModel->Geometry(g, outputEquilibriumAt(Y, t), {x});
         out = g.col(0);
     }
+}
+
+Matrix SystemSolver::geometryAt(DGSoln const &Y, std::vector<Position> const &points, Time t)
+{
+    Matrix g = Matrix::Zero(nGeom, static_cast<Eigen::Index>(points.size()));
+    if (fieldModel)
+    {
+        const Vector psi = Y.getField();
+        Vector col(nGeom);
+        for (size_t j = 0; j < points.size(); ++j)
+        {
+            col.setZero();
+            fieldModel->Geometry(col, psi, points[j], t);
+            g.col(static_cast<Eigen::Index>(j)) = col;
+        }
+    }
+    else if (equilibriumModel)
+        equilibriumModel->Geometry(g, outputEquilibriumAt(Y, t), points);
+    return g;
 }
 
 // See the declaration for why this is once per residual rather than once per

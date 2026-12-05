@@ -75,7 +75,11 @@ only when that changes, warm-starts it from the last, and fills `State::geom`
 from it in `evaluateGeometry`. `FieldModelEquilibrium` runs any `FieldModel`
 that way -- Newton on its rows alone -- and is what `geometrySourceFromConfig`
 attaches for `"consistent"`. Four things are load-bearing. **The cache is dropped in
-`initialize()`'s unconditional part**, the `RF_cellwise` trap again: deleting
+`initialize()`'s unconditional part**, with its twin `outputEquilibriumCache`,
+which is what everything outside the residual and the Jacobian reads
+(`geometryAt`: output, diagnostics, a case's initial reads) so that none of
+them replaces the solve's warm start -- output is written at IDA's
+interpolated states, which the solve never evaluated. That is the `RF_cellwise` trap again: deleting
 that moves a reused theta-pinch run by 1.6e-8, and
 `a_reused_tier_zero_theta_pinch_solver_matches_a_fresh_one_bit_for_bit` is the
 guard (the manufactured field's linear row lands on the same bits from any warm

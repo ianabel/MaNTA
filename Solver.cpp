@@ -74,6 +74,8 @@ void SystemSolver::initialize()
 	// cold equilibrium a fresh one would.
 	equilibriumCache = {};
 	equilibriumSolves = 0;
+	outputEquilibriumCache = {};
+	outputEquilibriumSolves = 0;
 	// Tier 1's blocks hold an equilibrium of the last run's; nothing may read
 	// them before this run's first Jacobian build.
 	reducedBlocks = {};

@@ -67,6 +67,7 @@ struct SolverConfig
     bool                     solveAdjoint;
     bool                     WriteAdjoints;
     bool                     WriteOutput;
+    bool                     WriteGeometry;
     bool                     WriteDatFile;
     bool                     WriteDebugDatFiles;
     bool                     zeroFlux;

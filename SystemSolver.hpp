@@ -1286,6 +1286,11 @@ class SystemSolver
         // change what a configuration setting only WriteDatFile does.
         void setWriteOutput(bool in) { writeOutput = in; };
 
+        // Whether that output carries the field or equilibrium model's geometry
+        // slots. Off, the model's group keeps its label and the field's
+        // unknowns, and no Geometry call is made for output.
+        void setWriteGeometry(bool in) { writeGeometry = in; };
+
         // The plain-text .dat files are a gnuplot convenience, not the primary
         // output -- netCDF is. Both default to off so a run writes only its
         // .nc; ask for them explicitly when you want to plot.
@@ -1454,8 +1459,12 @@ class SystemSolver
             return equilibriumModel != nullptr && equilibriumCoupling == EquilibriumCoupling::Reduced;
         };
 
-        // Equilibrium solves this run: one per distinct transport input.
+        // Equilibrium solves this run: one per distinct transport input the
+        // residual and the Jacobian read.
         long getEquilibriumSolves() const { return equilibriumSolves; };
+        // Equilibrium solves made for reads outside the solve (geometryAt) at a
+        // state the solve itself had not reached: output, diagnostics.
+        long getOutputEquilibriumSolves() const { return outputEquilibriumSolves; };
 
         // Why no adjoint is solved for a system with global scalars and a
         // source of geometry. geometrySourceFor refuses a configured run with
@@ -1464,9 +1473,15 @@ class SystemSolver
         static std::string scalarGeometryAdjointRefusal();
 
         // The geometry slots at x for the state Y, from whichever of the field
-        // model and the equilibrium is attached; empty with neither. What the
-        // case's diagnostics and the netCDF field group read.
+        // model and the equilibrium is attached; empty with neither. What
+        // everything outside the residual and the Jacobian reads -- the case's
+        // diagnostics and initial reads, the netCDF field group -- so an
+        // equilibrium comes from outputEquilibriumAt, never from the solve's
+        // cache.
         void geometryAt(VectorRef out, DGSoln const &Y, Position x, Time t);
+        // The same at many points, (slots, points), in one Geometry call for an
+        // equilibrium.
+        Matrix geometryAt(DGSoln const &Y, std::vector<Position> const &points, Time t);
 
         // How the coupled Jacobian is solved once a field model is attached.
         // Iterative is block Gauss-Seidel and is the default; Exact is the
@@ -2930,6 +2945,7 @@ class SystemSolver
 
         // Text output is opt-in; netCDF is what a run produces by default.
         bool writeOutput = true;
+        bool writeGeometry = true;
         bool writeDatFile = false;
         bool writeDebugDatFiles = false;
 
@@ -2995,6 +3011,17 @@ class SystemSolver
         // The cached equilibrium if Y and t are the ones it was solved for, and
         // a new one -- solved, cached and returned -- if not.
         Equilibrium const &equilibriumAt(DGSoln const &Y, Time t);
+
+        // The equilibrium for a read outside the solve: the solve's own when it
+        // is at Y and t, otherwise one solved for these reads alone, warm-started
+        // from the solve's and cached apart from it. Output is written at
+        // states the solve never evaluated -- IDA's interpolated output times --
+        // and solving those into equilibriumCache would replace the solve's
+        // warm start, so a run would take different steps with output on than
+        // with it off. This way it takes the same ones, bit for bit.
+        Equilibrium const &outputEquilibriumAt(DGSoln const &Y, Time t);
+        EquilibriumCache outputEquilibriumCache;
+        long outputEquilibriumSolves = 0;
 
         // The refusals setFieldModel and setEquilibriumModel share: a case that
         // reads no geometry, an output group colliding with a name the file

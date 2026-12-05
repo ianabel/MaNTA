@@ -291,6 +291,9 @@ const std::vector<Entry> &table()
          "integrator rather than the method. Minimum 1."},
         {"WriteOutput", {}, Type::Bool, Category::Solver, false, false, true,
          "Write <stem>.nc and <stem>.restart.nc."},
+        {"WriteGeometry", {}, Type::Bool, Category::Solver, false, false, true,
+         "With a field or equilibrium model, write its geometry slots into that output. "
+         "Off, its group keeps the field's unknowns and its label."},
         {"WriteDatFile", {}, Type::Bool, Category::Solver, false, false, false,
          "Also write the plain-text gnuplot output <stem>.dat."},
         {"WriteDebugDatFiles", {}, Type::Bool, Category::Solver, false, false, false,
