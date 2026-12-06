@@ -10,6 +10,7 @@ Each entry lists only what differs from base_config.BASE (or from the entry
 it "inherits"); ../base_config.py documents every key and the merge rules.
 """
 
+
 def _random(i):
     """Configuration A's physics (eq_aux_high_col) from random boundary i of
     random_equilibria2.h5, which ../generate_random_eqs.py writes here: M, N
@@ -17,6 +18,8 @@ def _random(i):
     The paper's figure 5 (section 5.4) shows three of them optimised."""
     return [
         {
+            "target_density": 1.0,
+            "target_temperature": 3.0,
             "description": f"random boundary {i} at configuration A's operating point",
             "inherits": "eq_aux_high_col:0",
             "eq_in": "random_equilibria2.h5",
@@ -36,18 +39,17 @@ CONFIGS = {
             "target_temperature": 3.0,
             "heating_channel": "Ion",
             "target_ramp_steps": 1,
+        },
+        {
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            "desc": {"free_modes": 8, "max_it": 10},
+            "stellarator": {"batch_size": 24, "nchunks": 2},
             "pressure_consistency": {
                 "enabled": True,
                 "weight": 1.0,
                 "beta_error_tol": 1e-3,
             },
             "bootstrap_consistency": {"enabled": True, "weight": 1.0},
-        },
-        {"desc": {"free_modes": 8, "max_it": 10}},
-        {
-            "yancc": {"ntheta": 33, "nzeta": 33},
-            "desc": {"free_modes": 8, "max_it": 10},
-            "stellarator": {"batch_size": 24, "nchunks": 2},
         },
     ],
     "eq_aux": [
@@ -63,9 +65,15 @@ CONFIGS = {
         # 1: continues stage 0 on the 33 x 53 surface grid
         # needs to run on multiple nodes, but we can use a higher batch size
         {
-            "yancc": {"ntheta": 33, "nzeta": 37, "na": 65},
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
             "desc": {"free_modes": 8, "max_it": 5},
-            "stellarator": {"batch_size": 16, "nchunks": 3},
+            "stellarator": {"batch_size": 24, "nchunks": 2},
+            "pressure_consistency": {
+                "enabled": True,
+                "weight": 1.0,
+                "beta_error_tol": 1e-3,
+            },
+            "bootstrap_consistency": {"enabled": True, "weight": 1.0},
         },
         # 2: continues stage 1 with DESC's pressure and current made
         # consistent with MaNTA's, weighted ten times their defaults (1, 0.1)
@@ -106,8 +114,11 @@ CONFIGS = {
         "desc": {"free_modes": 8, "max_it": 10},
         "stellarator": {"NBIWidth": 0.15, "alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.5},
         "yancc": {
-            "ntheta": 33,
-            "nzeta": 43,
+            "ntheta": 23,
+            "nzeta": 23,
+        },
+        "objective": {
+            "manta_chunk_fraction": 0.5,
         },
     },
     "eq_aux_itg_test": {

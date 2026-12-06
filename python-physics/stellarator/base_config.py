@@ -211,7 +211,7 @@ BASE = {
         "mirror_ratio_bounds": (0.0, 0.2),
         "mirror_ratio_weight": 10.0,
         # the volume is held at the starting equilibrium's
-        "volume_weight": 1000.0,
+        "volume_weight": 100.0,
         # (lower, upper) on the rotational transform at yancc's surfaces, None
         # for no bound on that side; None altogether for no iota term
         "iota_bounds": None,
@@ -550,7 +550,9 @@ def _check(cfg):
     _resolve_grid(cfg["grid"])
     o = cfg["objective"]
     if not (isinstance(o["jac_chunk_size"], int) and o["jac_chunk_size"] >= 1):
-        raise ValueError(f"objective.jac_chunk_size {o['jac_chunk_size']!r}: a positive integer")
+        raise ValueError(
+            f"objective.jac_chunk_size {o['jac_chunk_size']!r}: a positive integer"
+        )
     if not 0 < o["manta_chunk_fraction"] <= 1:
         raise ValueError(
             f"objective.manta_chunk_fraction {o['manta_chunk_fraction']!r}: in (0, 1]"

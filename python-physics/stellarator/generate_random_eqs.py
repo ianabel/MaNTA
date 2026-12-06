@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # NFP is drawn uniformly from this inclusive range for each equilibrium.
-NFP_RANGE = (1, 10)
+NFP_RANGE = (2, 8)
 N_EQS = 5
 N_CROSS_SECTIONS = 4
 
@@ -18,7 +18,7 @@ for i in range(0, N_EQS):
     eq = desc.compat.rescale(eq, B=("<B>", 5.87))
     eq = eq.solve(x_scale="ess")[0]
     eqs.append(eq)
-eqs.save("random_equilibria2.h5")
+eqs.save("random_equilibria3.h5")
 
 
 def cross_section_phis(eq, n=N_CROSS_SECTIONS):
@@ -37,9 +37,7 @@ def cross_section_phis(eq, n=N_CROSS_SECTIONS):
 # coloured by fraction of the field period so panels read the same for any NFP.
 ncols = min(len(eqs), 3)
 nrows = int(np.ceil(len(eqs) / ncols))
-fig, axes = plt.subplots(
-    nrows, ncols, figsize=(4 * ncols, 4 * nrows), squeeze=False
-)
+fig, axes = plt.subplots(nrows, ncols, figsize=(4 * ncols, 4 * nrows), squeeze=False)
 colors = plt.get_cmap("viridis")(np.linspace(0, 0.9, N_CROSS_SECTIONS))
 for i, (eq, ax) in enumerate(zip(eqs, axes.flat)):
     phis = cross_section_phis(eq)
@@ -54,10 +52,10 @@ for i, (eq, ax) in enumerate(zip(eqs, axes.flat)):
             legend=False,
         )
     ax.set_title(f"equilibrium {i} (NFP = {eq.NFP})")
-for ax in axes.flat[len(eqs):]:
+for ax in axes.flat[len(eqs) :]:
     ax.set_visible(False)
 handles, labels = axes.flat[0].get_legend_handles_labels()
 fig.legend(handles, labels, loc="lower center", ncol=N_CROSS_SECTIONS)
 fig.tight_layout(rect=(0, 0.06, 1, 1))
-fig.savefig("random_equilibrium.png", dpi=300)
+fig.savefig("random_equilibrium3.png", dpi=300)
 plt.show()

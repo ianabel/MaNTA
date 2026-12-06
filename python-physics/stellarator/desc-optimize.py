@@ -138,12 +138,9 @@ beta_error_tol = pc["beta_error_tol"]
 bc = cfg["bootstrap_consistency"]
 bootstrap_consistency = bc["enabled"]
 bootstrap_weight = bc["weight"]
-<<<<<<< Updated upstream
 consistency = pressure_consistency or bootstrap_consistency
-=======
 # MaNTA's nodes outside bootstrap_consistency.rho_min: the only ones the
 # current is fitted to and compared at
->>>>>>> Stashed changes
 
 desc_cfg = cfg["desc"]
 free_modes = desc_cfg["free_modes"]
@@ -626,7 +623,8 @@ objectives = [
         **(
             dict(
                 jac_chunk_size=max(
-                    1, int(np.ceil(cfg["objective"]["manta_chunk_fraction"] * manta_rows))
+                    1,
+                    int(np.ceil(cfg["objective"]["manta_chunk_fraction"] * manta_rows)),
                 )
             )
             if consistency
@@ -675,7 +673,11 @@ eq, info_out = eq.optimize(
     ftol=desc_cfg["ftol"],
     xtol=desc_cfg["xtol"],
     gtol=desc_cfg["gtol"],
-    options={"min_trust_radius": 1e-6, "solve_options": desc_cfg["tight_solve"]},
+    options={
+        "initial_trust_radius": 4e-2,
+        "min_trust_radius": 1e-6,
+        "solve_options": desc_cfg["tight_solve"],
+    },
     verbose=3,
     copy=True,
 )
