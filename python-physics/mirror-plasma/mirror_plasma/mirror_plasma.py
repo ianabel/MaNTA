@@ -28,6 +28,11 @@ from manta.jax import (
 import manta as MaNTA
 
 
+# The largest change one Newton correction may make to the ambipolar potential,
+# in T0/e (`buildSpec`).
+AMBIPOLAR_PHI_MAX_STEP = 1.0
+
+
 def buildSpec(config: MirrorPlasmaConfig) -> MaNTA.SystemSpec:
     """The four channels, the ambipolar potential, and the voltage controller.
 
@@ -68,11 +73,18 @@ def buildSpec(config: MirrorPlasmaConfig) -> MaNTA.SystemSpec:
         ),
     ]
 
+    # The ambipolar potential enters the end losses through Boltzmann factors,
+    # so where both losses are exponentially small its constraint is nearly
+    # flat in it, and an unlimited Newton correction to it can be enormous: it
+    # can carry the potential to where the physics' derivatives overflow.
+    # Each correction is therefore limited to AMBIPOLAR_PHI_MAX_STEP (MaNTA's
+    # maxNewtonStep), which near a solution no correction reaches.
     aux = [
         MaNTA.Aux(
             "AmbipolarPhi",
             "electrostatic potential enforcing zero parallel current",
             "T0/e",
+            max_newton_step=AMBIPOLAR_PHI_MAX_STEP,
         )
     ]
 
