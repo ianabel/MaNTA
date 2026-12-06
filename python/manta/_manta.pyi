@@ -52,7 +52,15 @@ class Aux:
     description: str
     name: str
     units: str
-    def __init__(self, name: str, description: str = '', units: str = '') -> None:
+    def __init__(self, name: str, description: str = '', units: str = '', max_newton_step: typing.SupportsFloat | typing.SupportsIndex | None = None) -> None:
+        ...
+    @property
+    def max_newton_step(self) -> float | None:
+        """
+        The largest change one Newton correction may make to the value at any node, in its own units; a larger component is clipped to it. None, the default, limits nothing.
+        """
+    @max_newton_step.setter
+    def max_newton_step(self, arg0: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
         ...
 class Bound:
     """
@@ -423,7 +431,7 @@ class Field:
     name: str
     units: str
     upper: BoundaryCondition
-    def __init__(self, name: str, description: str = '', units: str = '', lower: BoundaryCondition = ..., upper: BoundaryCondition = ..., source_reads_time_derivatives: bool = False, bound: Bound = ..., bound_epsilon: typing.SupportsFloat | typing.SupportsIndex | None = None) -> None:
+    def __init__(self, name: str, description: str = '', units: str = '', lower: BoundaryCondition = ..., upper: BoundaryCondition = ..., source_reads_time_derivatives: bool = False, bound: Bound = ..., bound_epsilon: typing.SupportsFloat | typing.SupportsIndex | None = None, max_newton_step: typing.SupportsFloat | typing.SupportsIndex | None = None) -> None:
         ...
     @property
     def bound(self) -> Bound:
@@ -440,6 +448,14 @@ class Field:
         """
     @bound_epsilon.setter
     def bound_epsilon(self, arg0: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
+        ...
+    @property
+    def max_newton_step(self) -> float | None:
+        """
+        The largest change one Newton correction may make to the value at any node, in its own units; a larger component is clipped to it. None, the default, limits nothing.
+        """
+    @max_newton_step.setter
+    def max_newton_step(self, arg0: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
         ...
     @property
     def source_reads_time_derivatives(self) -> bool:
@@ -631,7 +647,15 @@ class Scalar:
     differential: bool
     name: str
     units: str
-    def __init__(self, name: str, description: str = '', units: str = '', differential: bool = False) -> None:
+    def __init__(self, name: str, description: str = '', units: str = '', differential: bool = False, max_newton_step: typing.SupportsFloat | typing.SupportsIndex | None = None) -> None:
+        ...
+    @property
+    def max_newton_step(self) -> float | None:
+        """
+        The largest change one Newton correction may make to the scalar, in its own units; a larger one is clipped to it. None, the default, limits nothing.
+        """
+    @max_newton_step.setter
+    def max_newton_step(self, arg0: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
         ...
 class State:
     """

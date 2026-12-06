@@ -2848,6 +2848,47 @@ void SystemSolver::applyScalarCoupling(ScalarCouplingDerivatives const &d, doubl
     }
 }
 
+namespace
+{
+// The name of what row `row` of a derivative's `block` is the derivative in:
+// d(...)/d(u of Density), d(...)/d(aux AmbipolarPhi). A block that is not one
+// of the spec's (geometry, a field) is named by index.
+std::string columnName(SystemSpec const &spec, char const *block, Index row)
+{
+    const std::string_view b = block;
+    auto named = [&](auto const &list) -> std::string
+    { return row >= 0 && row < static_cast<Index>(list.size()) ? list[row].name : std::to_string(row); };
+    if (b == "u" || b == "q" || b == "sigma" || b == "udot")
+        return std::format("{} of {}", b, named(spec.variables));
+    if (b == "aux")
+        return std::format("aux {}", named(spec.aux));
+    if (b == "scalars")
+        return std::format("scalar {}", named(spec.scalars));
+    return std::format("{} {}", b, row);
+}
+
+// Throws NonFiniteJacobian when `d` -- one derivative array the case returned,
+// element i the derivative of `rowOf(i)` -- holds an entry that is not finite.
+// One allFinite pass per array on the route that works; the search for where
+// only on the one that does not.
+template <class Array, class RowName>
+void requireFinite(Array const &d, SystemSpec const &spec, RowName rowOf,
+                   std::vector<Position> const &points)
+{
+    const auto bad = d.firstNonFinite();
+    if (!bad)
+        return;
+    auto const &[i, where] = *bad;
+    const std::string at = where.point >= 0 && where.point < static_cast<Index>(points.size())
+                               ? std::format(" at x = {:g} (node {})", points[where.point], where.point)
+                               : std::string{};
+    throw NonFiniteJacobian(std::format(
+        "The case returned a derivative that is not finite: d({})/d({}){}. The state is "
+        "outside the case's domain there, though its residual may still be finite.",
+        rowOf(i), columnName(spec, where.block, where.row), at));
+}
+} // namespace
+
 void SystemSolver::updateMatricesForJacSolve()
 {
     ++nJacBuilds;
@@ -2865,6 +2906,29 @@ void SystemSolver::updateMatricesForJacSolve()
     const PhysicsNodes nodes =
         evaluatePhysicsDerivatives(yJac, dydtJac, jt, dSigma_vals, dSource_vals, dAux_vals,
                                    dSourceDot_vals);
+
+    // A derivative that is not finite is refused here, before tau or a
+    // factorisation reads it. Downstream it need not even show: the reference
+    // BLAS skips a column whose multiplier is zero, so a NaN can vanish from
+    // the correction, and a Newton solve then converges, on its correction, at
+    // a state whose residual is not small. Checked once per build on what the
+    // case returned -- each check is one pass over an array the case has just
+    // spent a whole evaluation filling -- and not on anything the solver
+    // computes from it, which cannot be non-finite from finite inputs except
+    // by overflow.
+    {
+        auto const &spec = problem->spec();
+        auto variable = [&](std::string_view what)
+        {
+            return [&spec, what](Index i) { return std::format("{} of {}", what, spec.variables[i].name); };
+        };
+        requireFinite(dSigma_vals, spec, variable("flux"), nodes.points);
+        requireFinite(dSource_vals, spec, variable("source"), nodes.points);
+        requireFinite(dSourceDot_vals, spec, variable("source"), nodes.points);
+        requireFinite(dAux_vals, spec,
+                      [&spec](Index a) { return std::format("aux constraint {}", spec.aux[a].name); },
+                      nodes.points);
+    }
 
     // tau at the state the Jacobian is built from, and d tau / dy, into MBlocks
     // and the trace blocks before either is read. Under a frozen tau the blocks
@@ -2922,13 +2986,27 @@ void SystemSolver::updateMatricesForJacSolve()
       }
 
       scalarCoupling = evaluateScalarCoupling(yJac, dydtJac, nodes, jt, &dSource_vals);
+      {
+          auto const &spec = problem->spec();
+          const std::vector<Position> basisNodes = yJac.getPoints();
+          requireFinite(scalarCoupling.dG, spec,
+                        [&spec](Index s) { return std::format("scalar constraint {}", spec.scalars[s].name); },
+                        basisNodes);
+          requireFinite(scalarCoupling.dGdot, spec,
+                        [&spec](Index s) { return std::format("scalar constraint {}, by rates,", spec.scalars[s].name); },
+                        basisNodes);
+      }
       applyScalarCoupling(scalarCoupling, alpha, v_map, w_map, N_global);
     }
 
     // Kept, so that an adjoint solve can assemble the same blocks again --
     // transposed, at alpha = 0 -- without asking the case for any of them.
     // Moved rather than copied: nothing above reads them again.
+    // Invalid until the last block is in: a build that throws part of the way
+    // (NonFiniteJacobian from the field rows) must not leave a record whose
+    // state says it is this one.
     PhysicsDerivatives &rec = jacobianDerivatives;
+    rec.valid = false;
     rec.state.assign(yJac.data(), yJac.data() + yJac.getDoF());
     rec.t = jt;
     rec.alpha = alpha;
@@ -2943,6 +3021,16 @@ void SystemSolver::updateMatricesForJacSolve()
     {
         rec.stateDot.assign(dydtJac.data(), dydtJac.data() + dydtJac.getDoF());
         rec.field = evaluateFieldCoupling(yJac, dydtJac, nodes, jt, rec.scalar);
+        {
+            auto const &spec = problem->spec();
+            const std::vector<Position> basisNodes = yJac.getPoints();
+            auto row = [](Index m) { return std::format("field row {}", m); };
+            requireFinite(rec.field.dR, spec, row, basisNodes);
+            requireFinite(rec.field.dRdot, spec, row, basisNodes);
+            if (!rec.field.dRdpsi.allFinite() || !rec.field.dRddpsidt.allFinite())
+                throw NonFiniteJacobian("The field model returned a derivative in its own unknowns "
+                                        "(dR/dpsi or dR/d(psi')) that is not finite.");
+        }
         applyFieldCoupling(rec.field, alpha);
         fieldBlocksHoldAdjoint = false;
     }

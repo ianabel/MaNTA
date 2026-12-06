@@ -6,6 +6,7 @@
 #include <sundials/sundials_types.h>		/* defs of sunrealtype, sunindextype  */
 #include <nvector/nvector_serial.h>
 #include <exception>
+#include <stdexcept>
 #include <filesystem>
 
 #include "PyIntegrator.hpp"
@@ -54,6 +55,19 @@ class FieldModel;
 // and the opaque answer the solver caches from it.
 class EquilibriumModel;
 class Equilibrium;
+
+// A derivative the case returned for the Jacobian is NaN or infinite. Thrown by
+// updateMatricesForJacSolve before any of it reaches a factorisation, naming
+// the derivative and the point. Each solve path answers it as it answers a
+// state outside the case's domain -- IDA cuts its step, the NewtonStep loop
+// undoes the step that led there, KINSOL's is a rejected step -- since that is
+// what it almost always is: a state at which the residual is still finite but
+// some derivative of it has overflowed.
+class NonFiniteJacobian : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
 
 class SystemSolver
 {
@@ -540,6 +554,7 @@ class SystemSolver
             long residualEvals = 0; // every residual call the step made, merit included
             long jacBuilds = 0;     // updateMatricesForJacSolve calls, this step
             long jacSolves = 0;     // solveJacEq calls, this step
+            long limitedCorrections = 0; // correction components clipped (maxNewtonStep), this step
 
             // NewtonStep only. A step is one SUNNonlinSol solve; `undamped` marks
             // one taken at dt = infinity, the only kind that can end the solve.
@@ -588,6 +603,7 @@ class SystemSolver
             long residualEvals = 0; // every residual call, KINSOL's and the merit function's
             long jacBuilds = 0;     // updateMatricesForJacSolve calls
             long jacSolves = 0;     // solveJacEq calls
+            long limitedCorrections = 0; // correction components clipped (maxNewtonStep)
 
             // The last undamped Newton correction, as NewtonStep tests it: its
             // WRMS norm in the error weights, and ss times that. A NewtonStep
@@ -622,6 +638,7 @@ class SystemSolver
                 newtonIters += s.newtonIters;
                 kinFuncEvals += s.kinFuncEvals;
                 kinJacEvals += s.kinJacEvals;
+                limitedCorrections += s.limitedCorrections;
             }
         };
         void readKinStats(SteadyStepStats &s) const;
@@ -862,6 +879,15 @@ class SystemSolver
         // SteadyState.cpp reach them through the user_data pointer.
         int steadyResidual(N_Vector u, N_Vector fval);
         void steadyJacSetup(N_Vector u);
+        // Clips each component of a Newton correction to its unknown's
+        // maxNewtonStep (SystemSpec.hpp, "Newton step limits"), in place, and
+        // returns how many it clipped. A no-op returning 0 when the case limits
+        // nothing. A NaN component is left NaN, so a correction that is not a
+        // number still fails. Public for SunLinSolWrapper.
+        long limitNewtonCorrection(N_Vector correction);
+        // Records that a steady solve's Jacobian build met NonFiniteJacobian,
+        // for the loop to say why it rejected or undid a step.
+        void noteNonFiniteJacobian(std::string_view what);
 
         // The four SUNNonlinSol callbacks of a NewtonStep solve, public for the
         // same reason. Each catches what it calls, since SUNDIALS reaches them
@@ -985,7 +1011,8 @@ class SystemSolver
         void resetCoeffs();
 
         // Creates the MX cellwise matrices used at each Jacobian iteration
-        // Factorization of these matrices is done here
+        // Factorization of these matrices is done here. Throws
+        // NonFiniteJacobian when a derivative the case returned is not finite.
         void updateMatricesForJacSolve();
 
         // dF/dt at fixed (Y, Y') and time tEval: the residual's explicit time
@@ -2178,6 +2205,18 @@ class SystemSolver
         // Y was put back: the step is then not converged, and the loop treats
         // it as it treats any other.
         bool nlsBoundRejected = false;
+        // Set by noteNonFiniteJacobian: a Jacobian build in this step (or this
+        // KINSol call) met a derivative that is not finite. Per step.
+        bool nonFiniteJacobian = false;
+
+        // Per DOF, the largest change a Newton correction may make
+        // (limitNewtonCorrection); +inf for an unlimited DOF, and empty when the
+        // case limits nothing. Built per run by resolveNewtonStepLimits, since
+        // the layout follows the mesh and the degree. The count of clipped
+        // components is monotonic, like nJacSolves.
+        std::vector<double> newtonStepLimit;
+        long nLimitedCorrections = 0;
+        void resolveNewtonStepLimits();
 
         // IDA's nonlinear solver when a variable is bounded: SUNDIALS' Newton,
         // wrapped so that a converged corrector whose result breaches a bound is

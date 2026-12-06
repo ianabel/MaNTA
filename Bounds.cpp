@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <stdexcept>
 
 void SystemSolver::clampForPhysics(PhysicsNodes &nodes) const
@@ -324,4 +325,60 @@ std::string SystemSolver::boundRejectionNote(long since) const
         return {};
     return std::format(" {} states were refused for breaching a bound; the last: {}.",
                        nBoundRejections - since, describe(*lastBoundBreach));
+}
+
+// Newton step limits: FieldSpec/ScalarSpec/AuxSpec::maxNewtonStep, described in
+// SystemSpec.hpp. A per-DOF vector in the solution's own layout -- built through
+// a DGSoln view so that the layout has one authority -- holding each DOF's limit,
+// +inf where there is none. The basis is nodal, so a cell's coefficients are its
+// nodal values and a limit on them is a limit at each node. lambda, u's trace,
+// shares u's limit.
+void SystemSolver::resolveNewtonStepLimits()
+{
+    newtonStepLimit.clear();
+    nLimitedCorrections = 0;
+    SystemSpec const &spec = problem->spec();
+    if (!spec.anyNewtonStepLimit())
+        return;
+
+    newtonStepLimit.assign(DGSoln::getDoF(nVars, nCells, k, nScalars, nAux, nField),
+                           std::numeric_limits<double>::infinity());
+    DGSoln limit(nVars, grid, k, newtonStepLimit.data(), nScalars, nAux, nField);
+    for (Index v = 0; v < nVars; ++v)
+        if (auto const &L = spec.variables[v].maxNewtonStep)
+        {
+            for (Index i = 0; i < nCells; ++i)
+                limit.u(v).getCoeff(i).second.setConstant(*L);
+            limit.lambda(v).setConstant(*L);
+        }
+    for (Index a = 0; a < nAux; ++a)
+        if (auto const &L = spec.aux[a].maxNewtonStep)
+            for (Index i = 0; i < nCells; ++i)
+                limit.Aux(a).getCoeff(i).second.setConstant(*L);
+    for (Index s = 0; s < nScalars; ++s)
+        if (auto const &L = spec.scalars[s].maxNewtonStep)
+            limit.Scalar(s) = *L;
+}
+
+long SystemSolver::limitNewtonCorrection(N_Vector correction)
+{
+    if (newtonStepLimit.empty())
+        return 0;
+    const size_t n = newtonStepLimit.size();
+    if (static_cast<size_t>(N_VGetLength(correction)) != n)
+        throw std::logic_error(std::format("A Newton correction of length {} where the step limits "
+                                           "were built for {}: resolveNewtonStepLimits was not run for "
+                                           "this layout.",
+                                           N_VGetLength(correction), n));
+    double *d = N_VGetArrayPointer(correction);
+    long clipped = 0;
+    for (size_t j = 0; j < n; ++j)
+        // Written so that a NaN fails the test and is left as it is.
+        if (std::abs(d[j]) > newtonStepLimit[j])
+        {
+            d[j] = std::copysign(newtonStepLimit[j], d[j]);
+            ++clipped;
+        }
+    nLimitedCorrections += clipped;
+    return clipped;
 }

@@ -509,6 +509,54 @@ global scalar's ``ScalarG``, which read the state as it is.
    differences it at the nodes, and neither applies the clamp. ``Positive`` has
    no clamp and works with either.
 
+Limiting the Newton step
+------------------------
+
+An unknown that enters the physics through an exponential --- a potential in a
+Boltzmann factor --- can have a Newton correction far too long wherever the
+exponential is flat. One such step can carry it to a value where the physics
+overflows. A bound does not help: the trouble is the size of the step, not the
+side it lands on. Such an unknown declares the largest change one Newton
+correction may make to it:
+
+.. code-block:: cpp
+
+   AuxSpec phi{"phi", "ambipolar potential", "T0/e"};
+   phi.maxNewtonStep = 1.0;
+
+.. code-block:: python
+
+   aux = [manta.Aux("phi", "ambipolar potential", "T0/e", max_newton_step=1.0)]
+
+A variable (``manta.Field``) and a global scalar (``manta.Scalar``) take the
+same argument. A correction component beyond the limit is clipped to it, at
+each node on its own; the rest of the correction is left alone. For a variable
+the limit covers :math:`u` at every node and its trace at every face, not
+:math:`q` or :math:`\sigma`. Circuit simulators limit a junction voltage in the
+same way, for the same reason.
+
+It applies to every Newton correction the solver takes: IDA's corrector and its
+initial-condition solve, KINSOL's steps and the ``NewtonStep`` loop's. A clipped
+step is not the Newton step, but the next one starts from where it landed. Near
+a solution no correction is that large, so the answer does not change; a limit
+much smaller than the unknown's natural variation only slows convergence. The
+steady statistics count the clipped components as ``limited_corrections``,
+and ``SteadyStateStepDiagnostics`` marks each step that clipped any. A limit must be
+positive; ``None`` (the default) limits nothing, and a run that sets none is bit
+for bit what it was.
+
+A derivative that is not finite
+-------------------------------
+
+A case can return a finite residual and a derivative that is NaN or infinite,
+typically where a value has underflowed and its derivative has overflowed. The
+solver checks every derivative the case returns for the Jacobian --- the
+physics, ``ScalarGPrime`` and a field model's --- once per Jacobian build, and
+names the first that is not finite and the point it is at. Each solve then
+treats the state as one outside the case's domain: IDA cuts its step, the
+``NewtonStep`` loop undoes the step that led there, and KINSOL's is a rejected
+step. The check costs one pass over arrays the case has just filled.
+
 Auxiliary variables and global scalars
 --------------------------------------
 

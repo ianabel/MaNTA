@@ -28,6 +28,7 @@ int SunLinSolWrapper::Solve( SUNMatrix A, N_Vector x, N_Vector b )
 	try
 	{
 		solver->solveJacEq( b, x);
+		solver->limitNewtonCorrection( x );
 	}
 	catch ( std::exception &e )
 	{

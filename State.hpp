@@ -4,9 +4,12 @@
 #include "Logging.hpp"
 #include "Types.hpp"
 
+#include <cmath>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #ifdef DEBUG
 // Eigen error messages are very unhelpful so we make our own
@@ -489,6 +492,39 @@ public:
 
   size_t size() const { return static_cast<size_t>(nCells * (k + 1)); }
 
+  /// Where the first entry that is not finite is: the block's name and the
+  /// point (column) it is at, the point being -1 for a state's scalar Vector.
+  /// nullopt when every entry is finite. One pass over the storage when it
+  /// is, which is all a caller pays on the route that works.
+  struct NonFinite
+  {
+    char const *block;
+    Index row;
+    Index point;
+  };
+  std::optional<NonFinite> firstNonFinite() const {
+    auto find = [](Matrix const &m, char const *name) -> std::optional<NonFinite> {
+      if (m.allFinite())
+        return std::nullopt;
+      for (Index p = 0; p < m.cols(); ++p)
+        for (Index r = 0; r < m.rows(); ++r)
+          if (!std::isfinite(m(r, p)))
+            return NonFinite{name, r, p};
+      return std::nullopt;
+    };
+    for (auto [m, name] : {std::pair{&m_Variable, "u"}, {&m_Derivative, "q"}, {&m_Flux, "sigma"},
+                           {&m_Aux, "aux"}, {&m_Geometry, "geometry"}, {&m_VariableDot, "udot"}})
+      if (auto bad = find(*m, name))
+        return bad;
+    if constexpr (PerPointScalars)
+      return find(m_Scalars, "scalars");
+    else
+      for (Index r = 0; r < m_Scalars.size(); ++r)
+        if (!std::isfinite(m_Scalars(r)))
+          return NonFinite{"scalars", r, -1};
+    return std::nullopt;
+  }
+
   Index cellDOF() const { return k; };
   Index getNCells() const { return nCells; };
 
@@ -682,6 +718,14 @@ public:
   }
   Element &operator[](Index var) { return m_data[var]; }
   Element const &operator[](Index var) const { return m_data[var]; }
+
+  /// The first element holding an entry that is not finite, and where in it.
+  std::optional<std::pair<Index, typename Element::NonFinite>> firstNonFinite() const {
+    for (Index i = 0; i < static_cast<Index>(m_data.size()); ++i)
+      if (auto bad = m_data[i].firstNonFinite())
+        return std::pair{i, *bad};
+    return std::nullopt;
+  }
 
   const Index size() const { return nVars; }
 
