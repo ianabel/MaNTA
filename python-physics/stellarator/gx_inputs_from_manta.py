@@ -21,9 +21,24 @@ which reads its equilibrium family, MaNTA's output at the last accepted point
 (stellarator_opt<name>_acc.nc, the last equilibrium's) and, with the density
 fixed, the configuration's density profile (see add_config_args).
 
-writes, for each rho, a directory `gx_runs/rho0.500/` holding `gx.in` and the
-geometry file `eik.nc` it names (a relative name: run GX from that directory),
-plus `gx_runs/summary.csv` with the gradients and the tube's scalars.
+writes, for each rho and field line, a directory `gx_runs/rho0.500/alpha0.785/`
+holding `gx.in` and the geometry file `eik.nc` it names (a relative name: run
+GX from that directory), `gx_runs/summary.csv` with the gradients and the
+tube's scalars, and `gx_runs/run_all.sh`, which runs every one of them in turn
+(from an interactive node: `bash gx_runs/run_all.sh` runs `../gx -n 4`, the
+gx binary beside the runs directory, in each; `GX="/path/to/gx -n 4"`
+overrides it; a run with an output already is skipped, so it can be
+restarted).
+
+Field lines. The optimiser's ITG term averages Q over `itg_field_lines` lines,
+the midpoints alpha_j = (j + 1/2) 2 pi / N (itg_wrapper.itg_field_lines), so
+that average is what GX should check: `--field-lines N`, by default the
+configuration's with --config. In a stellarator-symmetric equilibrium the tube
+at 2 pi - alpha is the one at alpha mirrored, and GX's Q is the same for both,
+so only the lines in [0, pi] are run -- N/2 tubes per rho for even N -- and
+summary.csv's `weight` says how many of the N each stands for.
+compare_gx_nn.py averages them with those weights. Without --config or
+--field-lines, the single line `--alpha` (default 0).
 
 What is changed in the template, and nothing else:
 
@@ -43,7 +58,8 @@ Conventions, all the proxy's (`itg_wrapper.py`):
   poloidal turns, which is what the training database did. The proxy instead
   solves the turns at its innermost rho and holds the toroidal extent fixed, so
   its tubes drift from 75.4 with iota (up to a few percent in Q).
-* `alpha = 0`, `sigma_Bxy = -1`, as the database and the proxy.
+* `sigma_Bxy = -1`, as the database and the proxy; the field line through
+  theta = alpha at zeta = 0 (`theta0 = alpha`), alpha as above.
 
 MaNTA's variables are `V' n` and `(3/2) V' p`, `V'` being DESC's `V_r` over the
 total volume. Under `evolveDensity` every ratio that matters is a ratio of two
@@ -256,6 +272,55 @@ def load_equilibrium(path, index):
     return eq
 
 
+def field_line_runs(n_lines, alpha=0.0):
+    """[(alpha, weight)]: the field lines to run GX on. For N lines, the
+    optimiser's labels (itg_wrapper.itg_field_lines) folded onto [0, pi] by
+    stellarator symmetry (2 pi - alpha is alpha mirrored, with the same GX Q),
+    each with the number of the N it stands for; for None, the one `alpha`."""
+    if n_lines is None:
+        return [(float(alpha), 1)]
+    if n_lines < 1:
+        raise ValueError(f"--field-lines {n_lines}: at least one")
+    labels = (np.arange(n_lines) + 0.5) * 2.0 * np.pi / n_lines
+    folded = np.round(np.minimum(labels, 2.0 * np.pi - labels), 12)
+    distinct, counts = np.unique(folded, return_counts=True)
+    return [(float(a), int(c)) for a, c in zip(distinct, counts)]
+
+
+def write_run_script(out, run_dirs):
+    """out/run_all.sh: GX in each run directory in turn, skipping any that
+    has an output already, so a killed session can be restarted."""
+    path = os.path.join(out, "run_all.sh")
+    dirs = "\n".join(f"  {d}" for d in run_dirs)
+    text = f"""#!/bin/bash
+# Every GX run gx_inputs_from_manta.py wrote here, one after another. From an
+# interactive GPU node:
+#   bash run_all.sh                 # the gx beside this directory, on 4 GPUs
+#   GX="/path/to/gx -n 4" bash run_all.sh
+# A directory holding a *.out.nc already is skipped, so rerunning resumes.
+set -u
+cd "$(dirname "$0")"
+GX=${{GX:-"$(cd .. && pwd)/gx -n 4"}}
+echo "GX command: $GX"
+dirs=(
+{dirs}
+)
+for d in "${{dirs[@]}}"; do
+  if compgen -G "$d/*.out.nc" > /dev/null; then
+    echo "$d: has an output, skipping"
+    continue
+  fi
+  echo "=== $d  $(date)"
+  (cd "$d" && $GX gx.in > gx.log 2>&1) || echo "$d: GX failed, see $d/gx.log"
+done
+echo "all done $(date)"
+"""
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o755)
+    return path
+
+
 def add_config_args(p):
     """--config, --configs and --run-dir: name a desc-optimize.py run instead
     of giving its equilibrium and MaNTA output (and, with the density fixed,
@@ -346,7 +411,19 @@ def main(argv=None):
         default=None,
         help="points along the tube (odd); default the template's ntheta + 1",
     )
-    p.add_argument("--alpha", type=float, default=0.0, help="field line label")
+    p.add_argument(
+        "--alpha",
+        type=float,
+        default=0.0,
+        help="the one field line, without --field-lines or --config",
+    )
+    p.add_argument(
+        "--field-lines",
+        type=int,
+        default=None,
+        help="the optimiser's N field lines (itg_field_lines); default the "
+        "configuration's with --config",
+    )
     p.add_argument("--gx-geometry", default=DEFAULT_GX_GEOMETRY)
     args = p.parse_args(argv)
     eq_file, manta_file, density, (template_file,) = resolve_inputs(p, args, 1)
@@ -363,6 +440,14 @@ def main(argv=None):
     if nz % 2 == 0:
         raise ValueError(f"nz must be odd (write_eik requires it), got {nz}")
 
+    n_lines = args.field_lines
+    if n_lines is None and args.config is not None:
+        import base_config
+
+        n_lines = base_config.get_config(args.config)["itg_field_lines"]
+    lines = field_line_runs(n_lines, args.alpha)
+    print("field lines: " + ", ".join(f"{a:.4f} (x{w})" for a, w in lines))
+
     rho = np.array(sorted(args.rho))
     eq = load_equilibrium(eq_file, args.eq_index)
     prof = manta_profiles(
@@ -372,59 +457,62 @@ def main(argv=None):
     os.makedirs(args.out, exist_ok=True)
     rows = []
     for i, r in enumerate(rho):
-        s = r**2
-        run_dir = os.path.join(args.out, f"rho{r:.3f}")
-        os.makedirs(run_dir, exist_ok=True)
-        eik = "eik.nc"
-        print(f"\nrho = {r:g} (s = {s:g}) -> {run_dir}")
+        for alpha, weight in lines:
+            s = r**2
+            run_dir = os.path.join(args.out, f"rho{r:.3f}", f"alpha{alpha:.3f}")
+            os.makedirs(run_dir, exist_ok=True)
+            eik = "eik.nc"
+            print(f"\nrho = {r:g} (s = {s:g}), alpha = {alpha:.4f} -> {run_dir}")
 
-        fl = gx_geometry.create_eik_from_desc_given_length(
-            eq,
-            s,
-            theta0=args.alpha,
-            zeta0=0.0,
-            nz=nz,
-            length=args.length,
-            sigma_Bxy=-1.0,
-            eik_filename=os.path.join(run_dir, eik),
-        )
+            fl = gx_geometry.create_eik_from_desc_given_length(
+                eq,
+                s,
+                theta0=alpha,
+                zeta0=0.0,
+                nz=nz,
+                length=args.length,
+                sigma_Bxy=-1.0,
+                eik_filename=os.path.join(run_dir, eik),
+            )
 
-        tprim = [prof["a/LTi"][i], prof["a/LTe"][i]]
-        fprim = [prof["a/Ln"][i], prof["a/Ln"][i]]
-        text = make_gx_input(template, eik, s, tprim, fprim)
-        with open(os.path.join(run_dir, "gx.in"), "w") as f:
-            f.write(text)
+            tprim = [prof["a/LTi"][i], prof["a/LTe"][i]]
+            fprim = [prof["a/Ln"][i], prof["a/Ln"][i]]
+            text = make_gx_input(template, eik, s, tprim, fprim)
+            with open(os.path.join(run_dir, "gx.in"), "w") as f:
+                f.write(text)
 
-        lt, ln = prof["a/LTi"][i], prof["a/Ln"][i]
-        outside = not (
-            A_OVER_LT_RANGE[0] < lt <= A_OVER_LT_RANGE[1]
-            and A_OVER_LN_RANGE[0] <= ln <= A_OVER_LN_RANGE[1]
-        )
-        print(
-            f"  a/LTi = {lt:.4g}, a/Ln = {ln:.4g}, "
-            f"iota = {fl.iota:.4g}, shat = {fl.shat:.4g}, "
-            f"poloidal turns = {fl.poloidal_turns:.4g}"
-            + ("  [outside the proxy's training box]" if outside else "")
-        )
-        rows.append(
-            {
-                "rho": r,
-                "s": s,
-                "dir": os.path.relpath(run_dir, args.out),
-                "a/LTi": lt,
-                "a/LTe": prof["a/LTe"][i],
-                "a/Ln": ln,
-                "n": prof["n"][i],
-                "Ti": prof["Ti"][i],
-                "Te": prof["Te"][i],
-                "iota": fl.iota,
-                "shat": fl.shat,
-                "poloidal_turns": fl.poloidal_turns,
-                "length": args.length,
-                "nz": nz,
-                "in_training_box": not outside,
-            }
-        )
+            lt, ln = prof["a/LTi"][i], prof["a/Ln"][i]
+            outside = not (
+                A_OVER_LT_RANGE[0] < lt <= A_OVER_LT_RANGE[1]
+                and A_OVER_LN_RANGE[0] <= ln <= A_OVER_LN_RANGE[1]
+            )
+            print(
+                f"  a/LTi = {lt:.4g}, a/Ln = {ln:.4g}, "
+                f"iota = {fl.iota:.4g}, shat = {fl.shat:.4g}, "
+                f"poloidal turns = {fl.poloidal_turns:.4g}"
+                + ("  [outside the proxy's training box]" if outside else "")
+            )
+            rows.append(
+                {
+                    "rho": r,
+                    "alpha": alpha,
+                    "weight": weight,
+                    "s": s,
+                    "dir": os.path.relpath(run_dir, args.out),
+                    "a/LTi": lt,
+                    "a/LTe": prof["a/LTe"][i],
+                    "a/Ln": ln,
+                    "n": prof["n"][i],
+                    "Ti": prof["Ti"][i],
+                    "Te": prof["Te"][i],
+                    "iota": fl.iota,
+                    "shat": fl.shat,
+                    "poloidal_turns": fl.poloidal_turns,
+                    "length": args.length,
+                    "nz": nz,
+                    "in_training_box": not outside,
+                }
+            )
 
     summary = os.path.join(args.out, "summary.csv")
     with open(summary, "w", newline="") as f:
@@ -437,7 +525,10 @@ def main(argv=None):
                     for k, v in row.items()
                 }
             )
-    print(f"\nwrote {len(rows)} GX inputs under {args.out}/ and {summary}")
+    script = write_run_script(args.out, [row["dir"] for row in rows])
+    print(
+        f"\nwrote {len(rows)} GX inputs under {args.out}/, {summary} and {script}"
+    )
 
 
 if __name__ == "__main__":
