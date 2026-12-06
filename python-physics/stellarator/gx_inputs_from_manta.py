@@ -25,9 +25,9 @@ writes, for each rho and field line, a directory `gx_runs/rho0.500/alpha0.785/`
 holding `gx.in` and the geometry file `eik.nc` it names (a relative name: run
 GX from that directory), `gx_runs/summary.csv` with the gradients and the
 tube's scalars, and `gx_runs/run_all.sh`, which runs every one of them in turn
-(from an interactive node: `bash gx_runs/run_all.sh` runs `../gx -n 4`, the
-gx binary beside the runs directory, in each; `GX="/path/to/gx -n 4"`
-overrides it; a run with an output already is skipped, so it can be
+(from an interactive node: `bash gx_runs/run_all.sh` runs
+`srun -n 4 ../gx/gx gx.in`, the gx checkout beside the runs directory, in
+each; `GX="srun -n 4 /path/to/gx"` overrides it; a run with an output already is skipped, so it can be
 restarted).
 
 Field lines. The optimiser's ITG term averages Q over `itg_field_lines` lines,
@@ -295,12 +295,12 @@ def write_run_script(out, run_dirs):
     text = f"""#!/bin/bash
 # Every GX run gx_inputs_from_manta.py wrote here, one after another. From an
 # interactive GPU node:
-#   bash run_all.sh                 # the gx beside this directory, on 4 GPUs
-#   GX="/path/to/gx -n 4" bash run_all.sh
+#   bash run_all.sh                 # srun -n 4 on ../gx/gx (beside this directory)
+#   GX="srun -n 4 /path/to/gx" bash run_all.sh
 # A directory holding a *.out.nc already is skipped, so rerunning resumes.
 set -u
 cd "$(dirname "$0")"
-GX=${{GX:-"$(cd .. && pwd)/gx -n 4"}}
+GX=${{GX:-"srun -n 4 $(cd .. && pwd)/gx/gx"}}
 echo "GX command: $GX"
 dirs=(
 {dirs}
