@@ -127,6 +127,9 @@ eq_name = out_names["eq_name"]
 fname = out_names["fname"]
 acc_restart = out_names["acc_restart"]
 history_file = out_names["history_file"]
+# the targets the accepted state was solved at
+targets_file = fname + "_acc_targets.json"
+ramped = False
 append = cfg["append"]
 
 pc = cfg["pressure_consistency"]
@@ -249,10 +252,45 @@ elif os.path.exists(history_file):
     # the history holds the residual, so r0 continues from its last value
     r0 = float(np.load(history_file)[-1])
     G0 = 1.0 / r0 if maximise else r0
+    # a later stage with new targets: ramp to them from the accepted state,
+    # whose targets are the sidecar's (written after every ramp) or, for a
+    # run older than it, the previous stage's
+    if os.path.exists(targets_file):
+        with open(targets_file) as f:
+            t = json.load(f)
+        old = None
+        if not (np.isclose(t["nTarget"], st_config["nTarget"])
+                and np.isclose(t["TTarget"], st_config["TTarget"])):
+            old = (t["nTarget"], t["TTarget"])
+    elif args.index:
+        prev_cfg = base_config.get_config(args.name, args.index - 1)
+        prev_cfg["test_flux"] = cfg["test_flux"]
+        old = aux_setup.stage_targets_changed(prev_cfg, cfg)
+    else:
+        old = None
+    if old is not None and aux_setup.has_source_scalars(st_config):
+        print(f"new targets: ramping from nTarget = {old[0]:.4g}, "
+              f"TTarget = {old[1]:.4g} at the accepted state")
+        aux_setup.ramp_solve(
+            cfg,
+            st_config,
+            nodes,
+            lambda c: StellaratorTransport(
+                normalized(c),
+                yancc_wrapper=yancc_wrapper,
+                itg=itg_at(itg_builder, eq_init.params_dict),
+            ),
+            start={"nTarget": old[0], "TTarget": old[1], "restart": acc_restart},
+        )
+        ramped = True
 else:
     raise ValueError(
         f"append without an initial run needs {history_file} for the scale"
     )
+if (initial_run or ramped) and aux_setup.has_source_scalars(st_config) \
+        and jax.process_index() == 0:
+    with open(targets_file, "w") as f:
+        json.dump({k: st_config[k] for k in ("nTarget", "TTarget")}, f)
 print(f"{label} at the start: G = {G0:.6e}")
 
 # --resolve: the accepted state converged under the last run's settings; a
