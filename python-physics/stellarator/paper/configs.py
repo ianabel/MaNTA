@@ -12,8 +12,8 @@ it "inherits"); ../base_config.py documents every key and the merge rules.
 
 def _random(i):
     """Configuration A's physics (eq_aux_high_col) from random boundary i of
-    random_equilibria2.h5, which ../generate_random_eqs.py writes here: M, N
-    = 4 surfaces at R0 = 10 m, rescaled to <B> = 5.87 T, NFP drawn from 1-10.
+    random_equilibria2.h5, which ../generate_random_eqs.py writes here: one
+    surface per NFP in its NFPS (2-6) at R0 = 10 m, rescaled to <B> = 5.87 T.
     The paper's figure 5 (section 5.4) shows three of them optimised."""
     return [
         {
@@ -27,7 +27,8 @@ def _random(i):
 
 
 CONFIGS = {
-    # random_equilibria2.h5 holds generate_random_eqs.py's N_EQS = 5
+    # random_equilibria2.h5 holds one per NFP in generate_random_eqs.py's
+    # NFPS = (2, 3, 4, 5, 6): eq_random<i> is NFP = NFPS[i]
     **{f"eq_random{i}": _random(i) for i in range(5)},
     "eq_aux_high_col": [
         {
