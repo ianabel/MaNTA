@@ -285,8 +285,8 @@ Raised 2026-08-16 in the self-consistent field work, and not rechecked since.
     path that ends the run is acceptable, and make all three follow that.
 
 
-Halve the ITG geometry's DESC cost by stellarator symmetry.
-Raised 2026-12-07; measured, not implemented.
+Make the ITG field-line mirroring exact.
+Raised 2026-12-07; mirroring implemented with an extrapolated end sample.
 
   The optimiser's ITG term (python-physics/stellarator/itg_wrapper.py) averages
   the network's Q over itg_field_lines = 4 field lines, and DESC computes the
@@ -308,12 +308,18 @@ Raised 2026-12-07; measured, not implemented.
   grid leaves out. Filled by wrapping, per-line Q is off 1-6%; by linear
   extrapolation from the last two samples, 1e-4 to 4e-3.
 
+  Implemented that way (itg_wrapper.mirror_plan / mirror_signals, on by
+  default in build_itg_proxy for a symmetric eq): 2 of 4 lines computed,
+  the builder call half the time, averaged Q within 1e-4 (precise_QA) and
+  3e-3 (W7-X) of computing every line, its derivative along a random R_lmn
+  direction within 0.6% and 3.8% -- the extrapolated sample's error, which
+  the derivative feels more than the value.
+
   The exact fix is in DESC (branch cj/itg-proxy): resample onto
   linspace(-pi, pi, 97), whose first 96 points are today's grid (so the
   network's inputs do not change) and whose last is the source tube's +pi
-  end, interpolated rather than extrapolated; return it beside the signals.
-  Then build_itg_proxy computes the lines in [0, pi] only when eq.sym, and
-  ITGFluxBuilder's geometry step fills in the mirrors. Check it by comparing
-  Q on mirrored and directly computed geometry, and the Jacobian against the
-  current all-lines build. Leave the GX side (gx_inputs_from_manta.py) as it
-  is: it already runs only the lines in [0, pi], GX's Q being mirror-invariant.
+  end, interpolated rather than extrapolated; return it beside the signals,
+  and have mirror_signals take sample 0 from it. Check it as above, against
+  build_itg_proxy(..., mirror=False). Leave the GX side
+  (gx_inputs_from_manta.py) as it is: it already runs only the lines in
+  [0, pi], GX's Q being mirror-invariant.
