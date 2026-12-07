@@ -35,13 +35,13 @@ MAX_DRAWS = 30  # per NFP, with FILTER
 # desc.random.random_surface's arguments, NFP aside (NFPS sets it); a tuple
 # is a range drawn from
 SURFACE = dict(
-    M=3,
-    N=3,
-    R0=10.0,
+    M=4,
+    N=4,
+    R0=7.75,
     R_scale=(1.0, 2.0),
     Z_scale=(1.0, 2.0),
-    alpha=(3, 4),
-    beta=(2, 4),
+    alpha=(2, 4),
+    beta=(1, 3),
     sym=True,
 )
 B_AVG = 5.87  # <B> each equilibrium is rescaled to, configuration A's
@@ -51,8 +51,8 @@ B_AVG = 5.87  # <B> each equilibrium is rescaled to, configuration A's
 FILTER = True
 LIMITS = dict(
     aspect=(5.0, 12.0),  # R0 / a
-    iota_min=0.15,  # min over rho of |iota|
-    mirror_max=0.3,  # max over rho of (Bmax - Bmin) / (Bmax + Bmin)
+    iota_min=0.05,  # min over rho of |iota|
+    mirror_max=0.6,  # max over rho of (Bmax - Bmin) / (Bmax + Bmin)
     force_max=1e-2,  # volume-averaged force error, normalised
 )
 
@@ -131,9 +131,7 @@ def cross_section_phis(eq, n=N_CROSS_SECTIONS):
 # coloured by fraction of the field period so panels read the same for any NFP.
 ncols = min(len(eqs), 3)
 nrows = int(np.ceil(len(eqs) / ncols))
-fig, axes = plt.subplots(
-    nrows, ncols, figsize=(4 * ncols, 4 * nrows), squeeze=False
-)
+fig, axes = plt.subplots(nrows, ncols, figsize=(4 * ncols, 4 * nrows), squeeze=False)
 colors = plt.get_cmap("viridis")(np.linspace(0, 0.9, N_CROSS_SECTIONS))
 for i, (eq, ax) in enumerate(zip(eqs, axes.flat)):
     phis = cross_section_phis(eq)
@@ -148,7 +146,7 @@ for i, (eq, ax) in enumerate(zip(eqs, axes.flat)):
             legend=False,
         )
     ax.set_title(f"equilibrium {i} (NFP = {eq.NFP})")
-for ax in axes.flat[len(eqs):]:
+for ax in axes.flat[len(eqs) :]:
     ax.set_visible(False)
 handles, labels = axes.flat[0].get_legend_handles_labels()
 fig.legend(handles, labels, loc="lower center", ncol=N_CROSS_SECTIONS)

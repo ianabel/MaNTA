@@ -17,28 +17,47 @@ def _random(i):
     surface per NFP in its NFPS (2-6) at R0 = 10 m, rescaled to <B> = 5.87 T.
     The paper's figure 5 (section 5.4) shows three of them optimised."""
     return [
+        # initial just to get started, use an easy initial profile to get to
+        {
+            "target_density": 1.0,
+            "target_temperature": 0.5,
+            "description": f"random boundary {i} at configuration A's operating point",
+            "inherits": "eq_aux_high_col:0",
+            "eq_in": "../random_equilibria2.h5",
+            "eq_in_index": i,
+            "manta_initial": {"initialTimestep": 0.1},
+            "initial_profile": {"temperature": 1.0, "edge_temperature": 0.5},
+            "target_ramp_steps": 1,
+            "desc": {"free_modes": 4, "max_it": 5},
+        },
+        # get to real desired stored energy, perform most of the iterations
         {
             "target_density": 1.0,
             "target_temperature": 4.0,
-            "description": f"random boundary {i} at configuration A's operating point",
-            "inherits": "eq_aux_high_col:0",
-            "eq_in": "../random_equilibria3.h5",
-            "eq_in_index": i,
-            "manta_initial": {"initialTimestep": 0.1},
-            "initial_profile": {"temperature": 0.25},
-            "target_ramp_steps": 3,
-            "desc": {"free_modes": 4, "max_it": 10},
-        },
-        {
-            "target_density": 1.0,
-            "target_temperature": 2.0,
             "heating_channel": "Ion",
             "eq_in": f"eq_random{i}_all_equilibria.h5",
             "eq_in_index": -1,
-            "target_ramp_steps": 3,
+            "target_ramp_steps": 6,
+            "initial_profile": {"temperature": 0.25, "edge_temperature": 0.25},
+            "manta_initial": {"rampSteadyStateSolver": "Newton"},
             "desc": {"free_modes": 4, "max_it": 20},
         },
-        {"desc": {"free_modes": 8, "max_it": 10}},
+        # do some iterations at higher resolution
+        {
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            "desc": {"free_modes": 8, "max_it": 10},
+        },
+        # self consistency
+        {
+            "pressure_consistency": {
+                "enabled": True,
+                "weight": 1.0,
+                "beta_error_tol": 1e-3,
+            },
+            "bootstrap_consistency": {"enabled": True, "weight": 1.0},
+            "yancc": {"ntheta": 33, "nzeta": 53, "na": 65},
+            "desc": {"free_modes": 8, "max_it": 4},
+        },
     ]
 
 
@@ -66,7 +85,7 @@ CONFIGS = {
             "bootstrap_consistency": {"enabled": True, "weight": 1.0},
         },
     ],
-    "eq_aux": [
+    "eq_aux_low_col": [
         # 0: eq_aux_high_col at n0 = 1e19 (n = 5e19, ten times lower), on
         # yancc's 17 x 17 surface grid
         {
@@ -89,13 +108,9 @@ CONFIGS = {
             },
             "bootstrap_consistency": {"enabled": True, "weight": 1.0},
         },
-        # 2: continues stage 1 with DESC's pressure and current made
-        # consistent with MaNTA's, weighted ten times their defaults (1, 0.1)
-        # against the heating. Each row weighs objective.weight times its
-        # own weight, so lowering objective.weight would lower them all alike.
+        # final iterations at high resolution
         {
-            "pressure_consistency": {"enabled": True, "weight": 10.0},
-            "bootstrap_consistency": {"enabled": True, "weight": 1.0},
+            "yancc": {"ntheta": 33, "nzeta": 53, "na": 65},
             "desc": {"max_it": 5},
         },
     ],
@@ -126,7 +141,7 @@ CONFIGS = {
             # straight to the target, no intermediate rungs
             "target_ramp_steps": 1,
             # the fixed density profile: 1e20 on the axis, a quarter at the edge
-            "desc": {"free_modes": 8, "max_it": 10},
+            "desc": {"free_modes": 8, "max_it": 20},
             "stellarator": {
                 "NBIWidth": 0.15,
                 "alpha": 6.0,
@@ -140,6 +155,10 @@ CONFIGS = {
             "objective": {
                 "manta_chunk_fraction": 0.5,
             },
+        },
+        {
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            "desc": {"free_modes": 8, "max_it": 10},
         },
         {
             "desc": {"free_modes": 8, "max_it": 4},

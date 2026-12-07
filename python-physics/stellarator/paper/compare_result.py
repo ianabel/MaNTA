@@ -34,11 +34,12 @@ def load(eq, fname):
     return x, n, Ti, Te, Er[-1, :]
 
 
-_eqA = desc.io.load("eq6_all_equilibria.h5")
-_eqB = desc.io.load("eq7_all_equilibria.h5")
+_eqA = desc.io.load("eq_aux_high_col_all_equilibria.h5")
+_eqB = desc.io.load("eq_aux_all_equilibria.h5")
 
-fs = ["stellarator_opteq6.nc", "stellarator_opteq7.nc"]
+fs = ["stellarator_opteq_aux_high_col_acc.nc", "stellarator_opteq_aux_acc.nc"]
 eqs = [_eqA[-1], _eqB[-1]]
+norm = [1.0, 0.1]
 linspecs = ["--", ""]
 fig, ax = plt.subplots(1, 3, figsize=(5.0, 2.0), constrained_layout=True)
 names = ["A", "B"]
@@ -46,26 +47,30 @@ colors = ["r", "b"]
 
 for i in range(0, len(fs)):
     x, n, Ti, Te, Er = load(eqs[i], fs[i])
-    ax[0].plot(x, n * 0.1, colors[i], label=names[i], linewidth=1.5)
+    ax[0].plot(x, n * norm[i], colors[i], label=names[i], linewidth=1.5)
     ax[0].set_xlabel(r"$\rho$")
 
     ax[0].set_ylabel(r"n $(10^{20} m^{-3})$")
     ax[0].set_box_aspect(1)
 
-    ax[1].plot(x, Ti, colors[i] + linspecs[0], label=fr"$T_i$, {names[i]}", linewidth=1.5)
-    ax[1].plot(x, Te, colors[i] + linspecs[1], label=fr"$T_e$, {names[i]}", linewidth=1.5)
+    ax[1].plot(
+        x, Ti, colors[i] + linspecs[0], label=rf"$T_i$, {names[i]}", linewidth=1.5
+    )
+    ax[1].plot(
+        x, Te, colors[i] + linspecs[1], label=rf"$T_e$, {names[i]}", linewidth=1.5
+    )
     ax[1].set_xlabel(r"$\rho$")
     ax[1].set_ylabel("T (keV)")
     ax[1].set_box_aspect(1)
 
-    ax[2].plot(x, Er, colors[i], label = names[i], linewidth=1.5)
+    ax[2].plot(x, Er, colors[i], label=names[i], linewidth=1.5)
     ax[2].set_xlabel(r"$\rho$")
     ax[2].set_ylabel("Er (kV/m)")
     ax[2].set_box_aspect(1)
 ax[0].legend()
 ax[1].legend()
 ax[2].legend()
-ax[2].set_ylim(bottom=-100)
+# ax[2].set_ylim(bottom=-100)
 fig.suptitle("Profiles from optimized stellarator")
 fig.savefig("figs/optimized_profiles.pdf", dpi=500)
 plt.show()

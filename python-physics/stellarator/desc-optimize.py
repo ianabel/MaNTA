@@ -680,7 +680,7 @@ eq, info_out = eq.optimize(
     xtol=desc_cfg["xtol"],
     gtol=desc_cfg["gtol"],
     options={
-        "initial_trust_radius": 4e-2,
+        # "initial_trust_radius": 4e-2,
         "min_trust_radius": 1e-6,
         "solve_options": desc_cfg["tight_solve"],
     },
