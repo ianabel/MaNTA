@@ -35,14 +35,13 @@ MAX_DRAWS = 30  # per NFP, with FILTER
 # desc.random.random_surface's arguments, NFP aside (NFPS sets it); a tuple
 # is a range drawn from
 SURFACE = dict(
-    M=4,
-    N=4,
-    R0=7.75,
-    NFP=(2, 6),
+    M=3,
+    N=3,
+    R0=10.0,
     R_scale=(1.0, 2.0),
     Z_scale=(1.0, 2.0),
-    alpha=(2, 4),
-    beta=(1, 3),
+    alpha=(3, 4),
+    beta=(2, 4),
     sym=True,
 )
 B_AVG = 5.87  # <B> each equilibrium is rescaled to, configuration A's
@@ -53,7 +52,7 @@ FILTER = True
 LIMITS = dict(
     aspect=(5.0, 12.0),  # R0 / a
     iota_min=0.15,  # min over rho of |iota|
-    mirror_max=0.4,  # max over rho of (Bmax - Bmin) / (Bmax + Bmin)
+    mirror_max=0.3,  # max over rho of (Bmax - Bmin) / (Bmax + Bmin)
     force_max=1e-2,  # volume-averaged force error, normalised
 )
 
@@ -90,23 +89,23 @@ def rejection(eq, m):
 
 rng = np.random.default_rng(SEED)
 eqs = EquilibriaFamily()
-for draw in range(1, MAX_DRAWS + 1):
-    surf = desc.random.random_surface(**SURFACE, rng=rng)
-    eq = Equilibrium(M=8, N=8, Psi=0.1, surface=surf)
-    eq = desc.compat.rescale(eq, B=("<B>", B_AVG))
-    eq = eq.solve(x_scale="ess", verbose=0)[0]
-    m = metrics(eq)
-    why = rejection(eq, m) if FILTER else None
-    print(
-        f"draw {draw:3d}  NFP {eq.NFP}  A {m['aspect']:5.2f}  "
-        f"min|iota| {m['iota_min']:.3f}  mirror {m['mirror_max']:.3f}  "
-        f"F {m['force']:.1e}  "
-        + (f"rejected: {why}" if why else f"kept as {len(eqs)}"),
-        flush=True,
-    )
-    if why is None:
-        eqs.append(eq)
-        if len(eqs) == N_EQS:
+for nfp in NFPS:
+    for draw in range(1, MAX_DRAWS + 1):
+        surf = desc.random.random_surface(**SURFACE, NFP=nfp, rng=rng)
+        eq = Equilibrium(M=8, N=8, Psi=0.1, surface=surf)
+        eq = desc.compat.rescale(eq, B=("<B>", B_AVG))
+        eq = eq.solve(x_scale="ess", verbose=0)[0]
+        m = metrics(eq)
+        why = rejection(eq, m) if FILTER else None
+        print(
+            f"NFP {nfp} draw {draw:2d}  A {m['aspect']:5.2f}  "
+            f"min|iota| {m['iota_min']:.3f}  mirror {m['mirror_max']:.3f}  "
+            f"F {m['force']:.1e}  "
+            + (f"rejected: {why}" if why else f"kept as {len(eqs)}"),
+            flush=True,
+        )
+        if why is None:
+            eqs.append(eq)
             break
     else:
         raise SystemExit(
@@ -132,7 +131,9 @@ def cross_section_phis(eq, n=N_CROSS_SECTIONS):
 # coloured by fraction of the field period so panels read the same for any NFP.
 ncols = min(len(eqs), 3)
 nrows = int(np.ceil(len(eqs) / ncols))
-fig, axes = plt.subplots(nrows, ncols, figsize=(4 * ncols, 4 * nrows), squeeze=False)
+fig, axes = plt.subplots(
+    nrows, ncols, figsize=(4 * ncols, 4 * nrows), squeeze=False
+)
 colors = plt.get_cmap("viridis")(np.linspace(0, 0.9, N_CROSS_SECTIONS))
 for i, (eq, ax) in enumerate(zip(eqs, axes.flat)):
     phis = cross_section_phis(eq)
@@ -147,10 +148,10 @@ for i, (eq, ax) in enumerate(zip(eqs, axes.flat)):
             legend=False,
         )
     ax.set_title(f"equilibrium {i} (NFP = {eq.NFP})")
-for ax in axes.flat[len(eqs) :]:
+for ax in axes.flat[len(eqs):]:
     ax.set_visible(False)
 handles, labels = axes.flat[0].get_legend_handles_labels()
 fig.legend(handles, labels, loc="lower center", ncol=N_CROSS_SECTIONS)
 fig.tight_layout(rect=(0, 0.06, 1, 1))
-fig.savefig("random_equilibrium3.png", dpi=300)
+fig.savefig("random_equilibrium.png", dpi=300)
 plt.show()
