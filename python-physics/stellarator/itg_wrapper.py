@@ -325,8 +325,15 @@ def build_itg_proxy(
     solve_length_at_compute=False,
     use_jit=True,
     verbose=0,
+    mirror=True,
 ):
     """Declare and build the NNITGProxy an `ITGFluxBuilder` reads from.
+
+    `mirror`: in a stellarator-symmetric equilibrium (`eq.sym`), a line in
+    (pi, 2 pi) is not computed but rebuilt from its mirror 2 pi - alpha
+    (`mirror_signals`), which roughly halves the geometry's cost -- its
+    compute and its Jacobian -- for the default labels, which come in such
+    pairs. The network still sees every line. `False` computes them all.
 
     `alpha` are the field lines Q is averaged over, `itg_field_lines(
     ITG_N_ALPHA)` when None -- deliberately not DESC's default of the single
@@ -372,11 +379,13 @@ def build_itg_proxy(
 
     if alpha is None:
         alpha = itg_field_lines(ITG_N_ALPHA)
+    alpha = np.atleast_1d(np.asarray(alpha, dtype=float))
+    computed, plan = mirror_plan(alpha, mirror and bool(eq.sym))
 
     obj = NNITGProxy(
         eq=eq,
         rho=rho,
-        alpha=np.atleast_1d(np.asarray(alpha, dtype=float)),
+        alpha=computed,
         model_path=model_path,
         ensemble_dir=ensemble_dir,
         ensemble_csv=ensemble_csv,
@@ -387,7 +396,66 @@ def build_itg_proxy(
         solve_length_at_compute=solve_length_at_compute,
     )
     obj.build(use_jit=use_jit, verbose=verbose)
+    # read by ITGFluxBuilder: None when every line is computed
+    obj._itg_mirror_plan = plan
     return obj
+
+
+# the signals' sign under stellarator symmetry, channel by channel (bmag,
+# gbdrift, cvdrift, gbdrift0/shat, gds2, gds21/shat, gds22/shat^2): the tube
+# at -alpha is the tube at alpha reversed, with gbdrift0 and gds21 negated
+_MIRROR_SIGN = np.array([1.0, 1.0, 1.0, -1.0, 1.0, -1.0, 1.0])
+
+
+def mirror_plan(alpha, mirror):
+    """(the lines to compute, and per requested line (index into them,
+    mirrored?)) -- or (alpha, None) when nothing is mirrored. A line in
+    (pi, 2 pi) is taken from its mirror 2 pi - alpha, computed once however
+    many lines share it."""
+    if not mirror:
+        return alpha, None
+    computed, plan = [], []
+    for a in alpha:
+        a_mod = float(np.mod(a, 2.0 * np.pi))
+        flip = a_mod > np.pi + 1e-12
+        src = 2.0 * np.pi - a_mod if flip else float(a)
+        hit = [j for j, c in enumerate(computed) if np.isclose(np.mod(c, 2 * np.pi), np.mod(src, 2 * np.pi), atol=1e-12)]
+        if hit:
+            j = hit[0]
+        else:
+            j = len(computed)
+            computed.append(src)
+        plan.append((j, flip))
+    if not any(flip for _, flip in plan):
+        return alpha, None
+    return np.asarray(computed), tuple(plan)
+
+
+def mirror_signals(signals, plan):
+    """The requested lines' signals (nrho, len(plan), 7, npoints) from the
+    computed ones (nrho, ncomputed, 7, npoints).
+
+    The mirror of a tube is it reversed along the tube and shifted by one
+    sample, since DESC samples z = -pi + 2 pi j / npoints, the periodic grid
+    the network was trained on, which leaves out +pi: sample j of the mirror
+    is sample (npoints - j) mod npoints of the source, for j > 0. Sample 0 of
+    the mirror is the source's z = +pi, which is not sampled, and is
+    extrapolated linearly from the source's last two. On precise_QA and W7-X
+    the other 95 samples agree with a direct compute to machine precision,
+    and Q per line to 1e-4 - 4e-3 (a wrapped-around sample 0 instead: 1-6%).
+    Exact would need DESC to resample one point further (see TODO).
+    """
+    sign = jnp.asarray(_MIRROR_SIGN)[:, None]
+    out = []
+    for j, flip in plan:
+        src = signals[:, j]
+        if not flip:
+            out.append(src)
+            continue
+        rev = jnp.roll(jnp.flip(src, axis=-1), 1, axis=-1)
+        rev = rev.at[..., 0].set(2.0 * src[..., -1] - src[..., -2])
+        out.append(sign * rev)
+    return jnp.stack(out, axis=1)
 
 
 class ITGFluxBuilder:
@@ -439,14 +507,18 @@ class ITGFluxBuilder:
         Q_floor = np.exp(_LOG_Q_CLIP.get(pre_method, -np.inf))
 
         self.obj = obj
+        plan = getattr(obj, "_itg_mirror_plan", None)
 
         def geometry(params):
             _, info = obj.compute(params, return_signals=True, return_per_alpha=True)
+            signals = jnp.asarray(info["signals"], dtype=float)
+            if plan is not None:
+                signals = mirror_signals(signals, plan)
             # NNITGProxy normalises its signals with the minor radius frozen
             # at build (constants["a"]), so B_ref must use that same a
             a = obj.constants["a"]
             B_ref = 2.0 * jnp.abs(params["Psi"]) / (2.0 * jnp.pi) / a**2
-            return jnp.asarray(info["signals"], dtype=float), jnp.reshape(B_ref, ())
+            return signals, jnp.reshape(B_ref, ())
 
         # one compiled kernel for every params an optimisation visits; the
         # Python flags above are closed over, so they are static

@@ -239,6 +239,12 @@ if initial_run:
     )
     G0 = float(np.ravel(st.G()[0])[0])
     r0 = 1.0 / G0 if maximise else G0
+    # _acc.nc is rewritten at every accepted point; keep the initial solve's
+    # (its source heights, for paper/sources_table.py)
+    if jax.process_index() == 0:
+        import shutil
+
+        shutil.copy(out_names["fname"] + "_acc.nc", out_names["fname"] + "_initial.nc")
 elif os.path.exists(history_file):
     # the history holds the residual, so r0 continues from its last value
     r0 = float(np.load(history_file)[-1])
