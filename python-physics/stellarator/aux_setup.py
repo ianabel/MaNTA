@@ -216,7 +216,7 @@ def solve_tight(eq, cfg):
     )
 
 
-def ramp_solve(cfg, st_config, nodes, make_transport):
+def ramp_solve(cfg, st_config, nodes, make_transport, start=None):
     """The first MaNTA solve, from the initial profile, writing the accepted
     restart. Returns the transport object of the last rung.
 
@@ -229,6 +229,10 @@ def ramp_solve(cfg, st_config, nodes, make_transport):
     where the constraints hold at the start -- to nTarget, TTarget, each rung
     restarting from the last. The last rung writes the _acc restart.
 
+    start: {"nTarget", "TTarget", "restart"} to ramp instead from a solved
+    state (a later stage's new targets, from the accepted restart): the
+    ramp begins at those targets and every rung restarts.
+
     make_transport(config) -> StellaratorTransport, given the {"Stellarator",
     "Solver"} dict, so the caller adds the normalisation and the geometry."""
     # without source scalars there are no targets to ramp: one solve
@@ -236,14 +240,22 @@ def ramp_solve(cfg, st_config, nodes, make_transport):
     fname = outputs(cfg)["fname"]
     solver0, ramp_solver = initial_solver_config(cfg, nodes)
     c = st_config
+    n_from, T_from = (c["n0"], c["T0"]) if start is None else (
+        start["nTarget"], start["TTarget"])
     previous_restart = None
+    if start is not None:
+        # the last rung rewrites the _acc restart: start from a copy of it
+        import shutil
+
+        previous_restart = fname + "_ramp0.restart.nc"
+        shutil.copy(start["restart"], previous_restart)
     st = None
     for k in range(1, steps + 1):
         f = k / steps
         rung = {
             **c,
-            "nTarget": c["n0"] * (c["nTarget"] / c["n0"]) ** f,
-            "TTarget": c["T0"] * (c["TTarget"] / c["T0"]) ** f,
+            "nTarget": n_from * (c["nTarget"] / n_from) ** f,
+            "TTarget": T_from * (c["TTarget"] / T_from) ** f,
         }
         out = fname + ("_acc" if k == steps else f"_ramp{k}")
         solver = {**solver0, "OutputFilename": out}
@@ -260,11 +272,31 @@ def ramp_solve(cfg, st_config, nodes, make_transport):
         st = make_transport({"Stellarator": rung, "Solver": solver})
         if not bool(st.run()):
             raise RuntimeError(
-                f"the initial MaNTA solve did not converge on target ramp rung "
+                f"the MaNTA solve did not converge on target ramp rung "
                 f"{k}/{steps}"
             )
         previous_restart = out + ".restart.nc"
     return st
+
+
+def stage_targets_changed(prev_cfg, cfg):
+    """(previous nTarget, TTarget) when stage cfg changes the source scalars'
+    targets from prev_cfg's, else None. Raises on a change the accepted
+    restart cannot carry."""
+    for key in ("n0_norm", "evolve_density"):
+        if prev_cfg.get(key) != cfg.get(key):
+            raise ValueError(
+                f"stage changes {key} ({prev_cfg.get(key)!r} -> {cfg.get(key)!r}): "
+                "the accepted restart cannot carry that; start a new run"
+            )
+    a, b = stellarator_config(prev_cfg), stellarator_config(cfg)
+    if not has_source_scalars(b):
+        return None
+    if not has_source_scalars(a):
+        raise ValueError("stage switches source scalars on; start a new run")
+    if np.isclose(a["nTarget"], b["nTarget"]) and np.isclose(a["TTarget"], b["TTarget"]):
+        return None
+    return a["nTarget"], a["TTarget"]
 
 
 def has_source_scalars(st_config):
