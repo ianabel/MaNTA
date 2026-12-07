@@ -283,3 +283,37 @@ Raised 2026-08-16 in the self-consistent field work, and not rechecked since.
     solveTransportJac throws, and CoupledFixture's defaulted move constructor
     relies on NRVO to avoid a double free. Decide together whether a leak on a
     path that ends the run is acceptable, and make all three follow that.
+
+
+Halve the ITG geometry's DESC cost by stellarator symmetry.
+Raised 2026-12-07; measured, not implemented.
+
+  The optimiser's ITG term (python-physics/stellarator/itg_wrapper.py) averages
+  the network's Q over itg_field_lines = 4 field lines, and DESC computes the
+  flux-tube geometry of every one: that compute, and its Jacobian, is the cost
+  of each extra line. In a stellarator-symmetric equilibrium the tube at
+  2 pi - alpha is the tube at alpha mirrored, so only the lines in [0, pi]
+  need computing -- half the lines, each at full length and resolution -- and
+  the network still sees all four.
+
+  The mirror of NNITGProxy's signals (nrho, nalpha, 7, 96), checked on
+  precise_QA and W7-X: reverse along the tube, roll by one sample, and negate
+  channels 3 and 5 (gbdrift0/shat, gds21/shat):
+      mirrored = sign * np.roll(signals[..., ::-1], 1, axis=-1)
+  95 of the 96 samples then agree with a direct DESC compute to machine
+  precision. The 96th does not exist in the source: DESC resamples onto
+  z = -pi + 2 pi j / 96 (resample_to_uniform_arclength in
+  desc/compute/_turbulence.py), the periodic grid the network was trained on,
+  and the mirrored tube's first sample is the source's z = +pi, which that
+  grid leaves out. Filled by wrapping, per-line Q is off 1-6%; by linear
+  extrapolation from the last two samples, 1e-4 to 4e-3.
+
+  The exact fix is in DESC (branch cj/itg-proxy): resample onto
+  linspace(-pi, pi, 97), whose first 96 points are today's grid (so the
+  network's inputs do not change) and whose last is the source tube's +pi
+  end, interpolated rather than extrapolated; return it beside the signals.
+  Then build_itg_proxy computes the lines in [0, pi] only when eq.sym, and
+  ITGFluxBuilder's geometry step fills in the mirrors. Check it by comparing
+  Q on mirrored and directly computed geometry, and the Jacobian against the
+  current all-lines build. Leave the GX side (gx_inputs_from_manta.py) as it
+  is: it already runs only the lines in [0, pi], GX's Q being mirror-invariant.

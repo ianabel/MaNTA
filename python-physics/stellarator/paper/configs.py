@@ -19,11 +19,24 @@ def _random(i):
     return [
         {
             "target_density": 1.0,
-            "target_temperature": 3.0,
+            "target_temperature": 4.0,
             "description": f"random boundary {i} at configuration A's operating point",
             "inherits": "eq_aux_high_col:0",
-            "eq_in": "random_equilibria2.h5",
+            "eq_in": "../random_equilibria3.h5",
             "eq_in_index": i,
+            "manta_initial": {"initialTimestep": 0.1},
+            "initial_profile": {"temperature": 0.25},
+            "target_ramp_steps": 3,
+            "desc": {"free_modes": 4, "max_it": 10},
+        },
+        {
+            "target_density": 1.0,
+            "target_temperature": 2.0,
+            "heating_channel": "Ion",
+            "eq_in": f"eq_random{i}_all_equilibria.h5",
+            "eq_in_index": -1,
+            "target_ramp_steps": 3,
+            "desc": {"free_modes": 4, "max_it": 20},
         },
         {"desc": {"free_modes": 8, "max_it": 10}},
     ]
@@ -31,7 +44,7 @@ def _random(i):
 
 CONFIGS = {
     # random_equilibria2.h5 holds generate_random_eqs.py's N_EQS = 5
-    **{f"eq_random{i}": _random(i) for i in range(5)},
+    **{f"eq_random{i}": _random(i) for i in range(10)},
     "eq_aux_high_col": [
         {
             "description": "NBI-heated ions at n = 5, T = 3 from the default surface",
@@ -100,27 +113,38 @@ CONFIGS = {
         },
         "bootstrap_consistency": {"enabled": False, "weight": 1.0},
     },
-    "eq_aux_itg": {
-        "description": "ITG on, density fixed, T = 10 keV; under the test flux",
-        "evolve_density": False,
-        "test_flux": False,
-        "use_itg": True,
-        "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
-        "target_temperature": 10.0,
-        "grid": {"npoints": 9, "atol": 1e-4},
-        # straight to the target, no intermediate rungs
-        "target_ramp_steps": 1,
-        # the fixed density profile: 1e20 on the axis, a quarter at the edge
-        "desc": {"free_modes": 8, "max_it": 10},
-        "stellarator": {"NBIWidth": 0.15, "alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.5},
-        "yancc": {
-            "ntheta": 23,
-            "nzeta": 23,
+    "eq_aux_itg": [
+        {
+            "description": "ITG on, density fixed, T = 10 keV; under the test flux",
+            "evolve_density": False,
+            "test_flux": False,
+            "use_itg": True,
+            "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
+            "target_temperature": 10.0,
+            "grid": {"npoints": 9, "atol": 1e-4},
+            # straight to the target, no intermediate rungs
+            "target_ramp_steps": 1,
+            # the fixed density profile: 1e20 on the axis, a quarter at the edge
+            "desc": {"free_modes": 8, "max_it": 10},
+            "stellarator": {
+                "NBIWidth": 0.15,
+                "alpha": 6.0,
+                "n0": 1.0,
+                "EdgeDensity": 0.5,
+            },
+            "yancc": {
+                "ntheta": 23,
+                "nzeta": 23,
+            },
+            "objective": {
+                "manta_chunk_fraction": 0.5,
+            },
         },
-        "objective": {
-            "manta_chunk_fraction": 0.5,
+        {
+            "desc": {"free_modes": 8, "max_it": 4},
+            "yancc": {"ntheta": 33, "nzeta": 53, "na": 83},
         },
-    },
+    ],
     "eq_aux_itg_test": {
         "description": "ITG on, density fixed, T = 10 keV; under the test flux",
         "test_flux": True,
@@ -144,6 +168,10 @@ CONFIGS = {
             "nzeta": 17,
         },
         # iota held above 0.3, as desc-optimize-itg-flux.py does
-        "objective": {"iota_bounds": (0.3, None), "iota_weight": 100.0},
+        "objective": {
+            "manta_chunk_fraction": 0.2,
+            "iota_bounds": (0.3, None),
+            "iota_weight": 20.0,
+        },
     },
 }

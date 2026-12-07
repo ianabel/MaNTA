@@ -1,24 +1,114 @@
+"""Random boundaries for the paper's random-start optimisations (configs.py's
+eq_random*), solved and filtered, saved as random_equilibria2.h5 in the
+working directory (run it from paper/, where those configs read it).
+
+Surfaces come from desc.random.random_surface, which draws boundary
+coefficients X_mn ~ exp(-alpha (|m| + |n|)) N(1, exp(-beta)). Its defaults
+(alpha, beta from 1-4, either symmetry, NFP to 10) give a share of wild
+shapes, so SURFACE narrows them: fast spectral decay, little scatter,
+stellarator symmetry (which GX's field-line folding, yancc and the ITG
+builder assume), NFP 2-6. Each draw is then solved and kept only if it
+passes LIMITS -- nested surfaces, a converged force balance, an aspect
+ratio, a rotational transform bounded away from zero, and a mirror ratio
+the optimiser's constraint does not already reject -- and redrawn
+otherwise. The generator is seeded, so the set is reproducible.
+"""
+
 import desc
+import desc.compat
+import desc.random
+from desc.equilibrium import EquilibriaFamily, Equilibrium
+from desc.grid import LinearGrid
 from desc.plotting import plot_boundaries
-from desc.equilibrium import Equilibrium, EquilibriaFamily
 import matplotlib.pyplot as plt
 import numpy as np
 
-# NFP is drawn uniformly from this inclusive range for each equilibrium.
-NFP_RANGE = (2, 8)
 N_EQS = 5
 N_CROSS_SECTIONS = 4
+SEED = 0
+MAX_DRAWS = 100
 
+# desc.random.random_surface's arguments; a tuple is a range drawn from
+SURFACE = dict(
+    M=4,
+    N=4,
+    R0=7.75,
+    NFP=(2, 6),
+    R_scale=(1.0, 2.0),
+    Z_scale=(1.0, 2.0),
+    alpha=(2, 4),
+    beta=(1, 3),
+    sym=True,
+)
+B_AVG = 5.87  # <B> each equilibrium is rescaled to, configuration A's
+
+# False: keep every draw (metrics are still printed), so SURFACE's bounds
+# alone shape the set
+FILTER = True
+LIMITS = dict(
+    aspect=(5.0, 12.0),  # R0 / a
+    iota_min=0.15,  # min over rho of |iota|
+    mirror_max=0.4,  # max over rho of (Bmax - Bmin) / (Bmax + Bmin)
+    force_max=1e-2,  # volume-averaged force error, normalised
+)
+
+
+def metrics(eq):
+    """What LIMITS tests, from a solved equilibrium."""
+    rho = np.linspace(0.1, 1.0, 10)
+    grid = LinearGrid(rho=rho, M=2 * eq.M_grid, N=2 * eq.N_grid, NFP=eq.NFP)
+    d = eq.compute(["iota", "mirror ratio"], grid=grid)
+    v = eq.compute(["R0/a", "<|F|>_vol", "<|grad(|B|^2)|/2mu0>_vol"])
+    return {
+        "aspect": float(v["R0/a"]),
+        "iota_min": float(np.min(np.abs(grid.compress(d["iota"])))),
+        "mirror_max": float(np.max(grid.compress(d["mirror ratio"]))),
+        "force": float(v["<|F|>_vol"] / v["<|grad(|B|^2)|/2mu0>_vol"]),
+    }
+
+
+def rejection(eq, m):
+    """Why eq fails LIMITS, or None."""
+    if not eq.is_nested():
+        return "surfaces not nested"
+    lo, hi = LIMITS["aspect"]
+    if not lo <= m["aspect"] <= hi:
+        return f"aspect {m['aspect']:.2f} outside [{lo}, {hi}]"
+    if m["iota_min"] < LIMITS["iota_min"]:
+        return f"min |iota| {m['iota_min']:.3f}"
+    if m["mirror_max"] > LIMITS["mirror_max"]:
+        return f"mirror ratio {m['mirror_max']:.3f}"
+    if m["force"] > LIMITS["force_max"]:
+        return f"force error {m['force']:.2e}"
+    return None
+
+
+rng = np.random.default_rng(SEED)
 eqs = EquilibriaFamily()
-for i in range(0, N_EQS):
-    surf = desc.random.random_surface(
-        M=4, N=4, R0=10, NFP=NFP_RANGE, R_scale=(1.0, 2.0), Z_scale=(1.0, 2.0)
-    )
+for draw in range(1, MAX_DRAWS + 1):
+    surf = desc.random.random_surface(**SURFACE, rng=rng)
     eq = Equilibrium(M=8, N=8, Psi=0.1, surface=surf)
-    eq = desc.compat.rescale(eq, B=("<B>", 5.87))
-    eq = eq.solve(x_scale="ess")[0]
-    eqs.append(eq)
-eqs.save("random_equilibria3.h5")
+    eq = desc.compat.rescale(eq, B=("<B>", B_AVG))
+    eq = eq.solve(x_scale="ess", verbose=0)[0]
+    m = metrics(eq)
+    why = rejection(eq, m) if FILTER else None
+    print(
+        f"draw {draw:3d}  NFP {eq.NFP}  A {m['aspect']:5.2f}  "
+        f"min|iota| {m['iota_min']:.3f}  mirror {m['mirror_max']:.3f}  "
+        f"F {m['force']:.1e}  "
+        + (f"rejected: {why}" if why else f"kept as {len(eqs)}"),
+        flush=True,
+    )
+    if why is None:
+        eqs.append(eq)
+        if len(eqs) == N_EQS:
+            break
+else:
+    raise SystemExit(
+        f"only {len(eqs)} of {N_EQS} accepted in {MAX_DRAWS} draws: loosen LIMITS "
+        "or SURFACE"
+    )
+eqs.save("random_equilibria2.h5")
 
 
 def cross_section_phis(eq, n=N_CROSS_SECTIONS):
