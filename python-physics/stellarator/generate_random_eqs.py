@@ -7,7 +7,9 @@ coefficients X_mn ~ exp(-alpha (|m| + |n|)) N(1, exp(-beta)). Its defaults
 (alpha, beta from 1-4, either symmetry, NFP to 10) give a share of wild
 shapes, so SURFACE narrows them: fast spectral decay, little scatter,
 stellarator symmetry (which GX's field-line folding, yancc and the ITG
-builder assume), NFP 2-6. Each draw is then solved and kept only if it
+builder assume). One equilibrium is made for each NFP in NFPS, so the set
+spans the field-period counts rather than clustering where the filter is
+easiest to pass. Each draw is then solved and kept only if it
 passes LIMITS -- nested surfaces, a converged force balance, an aspect
 ratio, a rotational transform bounded away from zero, and a mirror ratio
 the optimiser's constraint does not already reject -- and redrawn
@@ -23,12 +25,15 @@ from desc.plotting import plot_boundaries
 import matplotlib.pyplot as plt
 import numpy as np
 
-N_EQS = 5
+# one equilibrium per field-period count, in this order: equilibrium i of the
+# file has NFP = NFPS[i] (configs.py's eq_random<i>)
+NFPS = (2, 3, 4, 5, 6)
 N_CROSS_SECTIONS = 4
 SEED = 0
-MAX_DRAWS = 100
+MAX_DRAWS = 30  # per NFP, with FILTER
 
-# desc.random.random_surface's arguments; a tuple is a range drawn from
+# desc.random.random_surface's arguments, NFP aside (NFPS sets it); a tuple
+# is a range drawn from
 SURFACE = dict(
     M=4,
     N=4,
@@ -103,11 +108,11 @@ for draw in range(1, MAX_DRAWS + 1):
         eqs.append(eq)
         if len(eqs) == N_EQS:
             break
-else:
-    raise SystemExit(
-        f"only {len(eqs)} of {N_EQS} accepted in {MAX_DRAWS} draws: loosen LIMITS "
-        "or SURFACE"
-    )
+    else:
+        raise SystemExit(
+            f"NFP {nfp}: nothing accepted in {MAX_DRAWS} draws; loosen LIMITS or "
+            "SURFACE, or drop it from NFPS"
+        )
 eqs.save("random_equilibria2.h5")
 
 
