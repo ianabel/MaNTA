@@ -43,7 +43,7 @@ import numpy as np  # noqa: E402
 
 import base_config  # noqa: E402
 
-CONFIG = "eq_aux_low_col:0"
+CONFIG = "eq_aux:0"
 TOP = 10
 
 

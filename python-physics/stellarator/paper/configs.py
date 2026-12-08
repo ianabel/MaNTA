@@ -29,7 +29,11 @@ def _random(i):
             "eq_in": "../random_equilibria2.h5",
             "eq_in_index": i,
             "manta_initial": {"initialTimestep": 0.1},
-            "initial_profile": {"temperature": 1.0, "edge_temperature": 0.4},
+            "initial_profile": {
+                "temperature": 1.25,
+                # "edge_density": 0.4,
+                "edge_temperature": 0.4,
+            },
             "grid": {
                 "nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)),
             },
@@ -91,7 +95,7 @@ CONFIGS = {
             "bootstrap_consistency": {"enabled": True, "weight": 1.0},
         },
     ],
-    "eq_aux_low_col": [
+    "eq_aux": [
         # 0: eq_aux_high_col at n0 = 1e19 (n = 5e19, ten times lower), on
         # yancc's 17 x 17 surface grid
         {
@@ -120,7 +124,7 @@ CONFIGS = {
         },
         # final iterations at high resolution
         {
-            "yancc": {"ntheta": 33, "nzeta": 53, "na": 65},
+            "yancc": {"ntheta": 33, "nzeta": 53, "na": 55},
             "desc": {"max_it": 5},
         },
     ],

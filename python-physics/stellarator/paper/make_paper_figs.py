@@ -19,18 +19,15 @@ plt.rcParams["figure.autolayout"] = False
 
 # eq_names = ["eq_random0", "eq_random2", "eq_random3"]
 # output_name = "random"
-eq_names = ["eq_itg_flux"]
-eq_names =["eq6", "eq7"]
-output_name = "nc_regimes" #eq_names[0]
+eq_names = ["eq_aux_high_col", "eq_aux"]
+output_name = "nc_regimes"  # eq_names[0]
 # a title over each row, one per eq_names entry; None for no titles
-row_titles = None
-# row_titles = ["High collisionality", "Low collisionality"]
+# row_titles = None
+row_titles = ["Config A: high collisionality", "Config B: low collisionality"]
 
 
 if row_titles is not None and len(row_titles) != len(eq_names):
-    raise ValueError(
-        f"{len(row_titles)} row_titles for {len(eq_names)} eq_names"
-    )
+    raise ValueError(f"{len(row_titles)} row_titles for {len(eq_names)} eq_names")
 
 # the size first: the layout is worked out for the figure's size, and one set
 # after plotting leaves labels cut off and rows overlapping. "constrained",
@@ -50,8 +47,7 @@ for eq_name, ax in zip(eq_names, ax_lists):
     eqs = desc.io.load(eq_name + "_all_equilibria.h5")
 
     plot_boundaries(eqs=[eqs[0], eqs[-1]], labels=["Initial", "Optimized"], ax=ax[0])
-    plot_boozer_surface(eqs[-1], rho=1.0,  fieldlines=4, ax=ax[1], fill=True)
-
+    plot_boozer_surface(eqs[-1], rho=1.0, fieldlines=4, ax=ax[1], fill=True)
 
 
 # fig.tight_layout()
@@ -59,3 +55,4 @@ for eq_name, ax in zip(eq_names, ax_lists):
 
 fig.savefig("figs/" + output_name + "_fields.pdf", dpi=500)
 plt.show()
+
