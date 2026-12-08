@@ -91,9 +91,6 @@ class PlasmaConstants(eqx.Module):
     """
     Normalisation:
     All lengths to a, densities to n0, temperatures to T0
-    We normalise time to   [ n0 T0 R_ref B_ref^2 / ( m_e Omega_e(B_ref)^2
-    tau_e(n0,T0) ) ]^-1 in effect we are normalising to the particle diffusion time
-    across a distance 1
     """
 
     def RhoStarRef(self):

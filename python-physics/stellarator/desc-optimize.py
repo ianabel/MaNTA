@@ -142,6 +142,8 @@ bc = cfg["bootstrap_consistency"]
 bootstrap_consistency = bc["enabled"]
 bootstrap_weight = bc["weight"]
 consistency = pressure_consistency or bootstrap_consistency
+# MaNTA's nodes outside bootstrap_consistency.rho_min: the only ones the
+# current is fitted to and compared at
 
 desc_cfg = cfg["desc"]
 free_modes = desc_cfg["free_modes"]
@@ -161,6 +163,8 @@ points_np = np.asarray(points)
 jb_rho_max = nodes[-2] if bc["exclude_edge_cell"] else np.inf
 jb_keep = (points_np >= bc["rho_min"]) & (points_np <= jb_rho_max)
 
+jb_keep = points_np >= bc["rho_min"]
+consistency = pressure_consistency or bootstrap_consistency
 st_config = aux_setup.stellarator_config(cfg)
 initial_solver_config, _ = aux_setup.initial_solver_config(cfg, nodes)
 
@@ -210,7 +214,10 @@ def normalized(config):
 # the field lines the ITG flux averages over
 itg_alpha = itg_field_lines(cfg["itg_field_lines"])
 itg_builder = make_itg_builder(
-    st_config, eq_init, rho_upper, rho=itg_rho_at_nodes(points),
+    st_config,
+    eq_init,
+    rho_upper,
+    rho=itg_rho_at_nodes(points),
     alpha=itg_alpha,
     gate_width=cfg["itg_gate_width"],
 )
@@ -421,7 +428,10 @@ if (pressure_consistency and not continue_pressure) or (
     # the ITG proxy holds the profile layout of the equilibrium it was built
     # on, and the profiles have just changed
     itg_builder = make_itg_builder(
-        st_config, eq, rho_upper, rho=itg_rho_at_nodes(points),
+        st_config,
+        eq,
+        rho_upper,
+        rho=itg_rho_at_nodes(points),
         alpha=itg_alpha,
         gate_width=cfg["itg_gate_width"],
     )
@@ -657,7 +667,8 @@ objectives = [
         **(
             dict(
                 jac_chunk_size=max(
-                    1, int(np.ceil(cfg["objective"]["manta_chunk_fraction"] * manta_rows))
+                    1,
+                    int(np.ceil(cfg["objective"]["manta_chunk_fraction"] * manta_rows)),
                 )
             )
             if consistency
@@ -706,7 +717,11 @@ eq, info_out = eq.optimize(
     ftol=desc_cfg["ftol"],
     xtol=desc_cfg["xtol"],
     gtol=desc_cfg["gtol"],
-    options={"min_trust_radius": 1e-6, "solve_options": desc_cfg["tight_solve"]},
+    options={
+        # "initial_trust_radius": 4e-2,
+        "min_trust_radius": 1e-6,
+        "solve_options": desc_cfg["tight_solve"],
+    },
     verbose=3,
     copy=True,
 )

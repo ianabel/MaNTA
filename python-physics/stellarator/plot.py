@@ -33,12 +33,12 @@ plt.rcParams.update({"font.family": "serif", "font.size": 8})
 #     "./paper/stellarator_opteq9.nc",
 #     "./paper/stellarator_opteq8.nc",
 # ]
-FILES = ["./paper/stellarator_opteq_aux_itg_test_acc.nc"]
+FILES = ["./paper/stellarator_opteq_random4_acc.nc"]
 # Legend labels, one per file; None uses the file names.
 LABELS = None
 
 # The equilibrium the runs were made on, and which member of the family.
-EQ_FILE = "./paper/eq_itg_flux_all_equilibria.h5"
+EQ_FILE = "./paper/eq_aux_itg_test_all_equilibria.h5"
 EQ_INDEX = -1
 
 # The prescribed density of a single-channel run, as in its config:
