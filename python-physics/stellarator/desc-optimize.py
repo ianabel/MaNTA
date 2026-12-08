@@ -259,8 +259,10 @@ elif os.path.exists(history_file):
         with open(targets_file) as f:
             t = json.load(f)
         old = None
-        if not (np.isclose(t["nTarget"], st_config["nTarget"])
-                and np.isclose(t["TTarget"], st_config["TTarget"])):
+        if not (
+            np.isclose(t["nTarget"], st_config["nTarget"])
+            and np.isclose(t["TTarget"], st_config["TTarget"])
+        ):
             old = (t["nTarget"], t["TTarget"])
     elif args.index:
         prev_cfg = base_config.get_config(args.name, args.index - 1)
@@ -269,8 +271,10 @@ elif os.path.exists(history_file):
     else:
         old = None
     if old is not None and aux_setup.has_source_scalars(st_config):
-        print(f"new targets: ramping from nTarget = {old[0]:.4g}, "
-              f"TTarget = {old[1]:.4g} at the accepted state")
+        print(
+            f"new targets: ramping from nTarget = {old[0]:.4g}, "
+            f"TTarget = {old[1]:.4g} at the accepted state"
+        )
         aux_setup.ramp_solve(
             cfg,
             st_config,
@@ -287,8 +291,11 @@ else:
     raise ValueError(
         f"append without an initial run needs {history_file} for the scale"
     )
-if (initial_run or ramped) and aux_setup.has_source_scalars(st_config) \
-        and jax.process_index() == 0:
+if (
+    (initial_run or ramped)
+    and aux_setup.has_source_scalars(st_config)
+    and jax.process_index() == 0
+):
     with open(targets_file, "w") as f:
         json.dump({k: st_config[k] for k in ("nTarget", "TTarget")}, f)
 print(f"{label} at the start: G = {G0:.6e}")
@@ -718,7 +725,7 @@ eq, info_out = eq.optimize(
     xtol=desc_cfg["xtol"],
     gtol=desc_cfg["gtol"],
     options={
-        # "initial_trust_radius": 4e-2,
+        "initial_trust_radius": 4e-2,
         "min_trust_radius": 1e-6,
         "solve_options": desc_cfg["tight_solve"],
     },

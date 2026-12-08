@@ -10,6 +10,9 @@ Each entry lists only what differs from base_config.BASE (or from the entry
 it "inherits"); ../base_config.py documents every key and the merge rules.
 """
 
+import numpy as np
+from numpy.polynomial import chebyshev as cheb
+
 
 def _random(i):
     """Configuration A's physics (eq_aux_high_col) from random boundary i of
@@ -20,15 +23,18 @@ def _random(i):
         # initial just to get started, use an easy initial profile to get to
         {
             "target_density": 1.0,
-            "target_temperature": 0.5,
+            "target_temperature": 1.5,
             "description": f"random boundary {i} at configuration A's operating point",
             "inherits": "eq_aux_high_col:0",
             "eq_in": "../random_equilibria2.h5",
             "eq_in_index": i,
             "manta_initial": {"initialTimestep": 0.1},
-            "initial_profile": {"temperature": 1.0, "edge_temperature": 0.5},
+            "initial_profile": {"temperature": 1.0, "edge_temperature": 0.4},
+            "grid": {
+                "nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)),
+            },
             "target_ramp_steps": 1,
-            "desc": {"free_modes": 4, "max_it": 5},
+            "desc": {"free_modes": 4, "max_it": 10},
         },
         # get to real desired stored energy, perform most of the iterations
         {
@@ -37,15 +43,15 @@ def _random(i):
             "heating_channel": "Ion",
             "eq_in": f"eq_random{i}_all_equilibria.h5",
             "eq_in_index": -1,
-            "target_ramp_steps": 6,
-            "initial_profile": {"temperature": 0.25, "edge_temperature": 0.25},
-            "manta_initial": {"rampSteadyStateSolver": "Newton"},
-            "desc": {"free_modes": 4, "max_it": 20},
-        },
-        # do some iterations at higher resolution
-        {
+            "target_ramp_steps": 1,
+            "initial_profile": {"temperature": 0.5, "edge_temperature": 0.25},
+            "stellarator": {"batch_size": 24, "nchunks": 2},
+            "manta_initial": {
+                "NewtonJacobianReuse": 1,
+                "rampSteadyStateSolver": "Newton",
+            },
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
-            "desc": {"free_modes": 8, "max_it": 10},
+            "desc": {"free_modes": 8, "max_it": 8},
         },
         # self consistency
         {
@@ -94,6 +100,10 @@ CONFIGS = {
             "n0_norm": 1e19,
             "yancc": {"ntheta": 17, "nzeta": 17},
             "desc": {"max_it": 20},
+            "target_ramp_steps": 3,
+            "grid": {
+                "nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)),
+            },
         },
         # 1: continues stage 0 on the 33 x 53 surface grid
         # needs to run on multiple nodes, but we can use a higher batch size
@@ -141,7 +151,7 @@ CONFIGS = {
             # straight to the target, no intermediate rungs
             "target_ramp_steps": 1,
             # the fixed density profile: 1e20 on the axis, a quarter at the edge
-            "desc": {"free_modes": 8, "max_it": 20},
+            "desc": {"free_modes": 4, "max_it": 20},
             "stellarator": {
                 "NBIWidth": 0.15,
                 "alpha": 6.0,
@@ -160,6 +170,7 @@ CONFIGS = {
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
             "desc": {"free_modes": 8, "max_it": 10},
         },
+        # takes about 3hr
         {
             "desc": {"free_modes": 8, "max_it": 4},
             "yancc": {"ntheta": 33, "nzeta": 53, "na": 83},

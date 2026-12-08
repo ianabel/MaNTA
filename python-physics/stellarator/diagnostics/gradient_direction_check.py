@@ -51,6 +51,7 @@ def parse_res(text):
 def jacobian_at(res, cfg, name):
     """(f, J, x_scale, G, ...) of the projected, scaled problem at `res`, from
     the configuration's initial condition, with MaNTA's files named `name`."""
+    from stellarator_multichannel import StellaratorTransport
     import jax
     import jax.numpy as jnp
     import desc
@@ -84,7 +85,6 @@ def jacobian_at(res, cfg, name):
         with_itg,
     )
     from objective import ObjectiveFromUserWithParams, make_objective
-    from stellarator_multichannel import StellaratorTransport
     from yancc_wrapper import yancc_data
 
     na, nx, nt, nz = res
@@ -181,7 +181,9 @@ def jacobian_at(res, cfg, name):
         # aux_power is minimised: the residual is G itself
         return jnp.ravel(g)
 
-    grid = desc.grid.LinearGrid(rho=rho, theta=yancc_ntheta, zeta=yancc_nzeta, NFP=eq.NFP)
+    grid = desc.grid.LinearGrid(
+        rho=rho, theta=yancc_ntheta, zeta=yancc_nzeta, NFP=eq.NFP
+    )
     ocfg = cfg["objective"]
     chunk = ocfg["jac_chunk_size"]
     iota_bounds = ocfg["iota_bounds"]
@@ -229,10 +231,14 @@ def jacobian_at(res, cfg, name):
     R_modes = np.vstack(
         (
             [0, 0, 0],
-            eq.surface.R_basis.modes[np.max(np.abs(eq.surface.R_basis.modes), 1) > k, :],
+            eq.surface.R_basis.modes[
+                np.max(np.abs(eq.surface.R_basis.modes), 1) > k, :
+            ],
         )
     )
-    Z_modes = eq.surface.Z_basis.modes[np.max(np.abs(eq.surface.Z_basis.modes), 1) > k, :]
+    Z_modes = eq.surface.Z_basis.modes[
+        np.max(np.abs(eq.surface.Z_basis.modes), 1) > k, :
+    ]
     constraints = [
         ForceBalance(eq=eq),
         FixCurrent(eq=eq),
@@ -246,8 +252,14 @@ def jacobian_at(res, cfg, name):
     options = {}
     x_scale = _parse_x_scale("ess", [eq], options)
     proj, _ = get_combined_constraint_objectives(
-        eq, constraints, objective, [eq], optimizer,
-        optimizer.removeprefix("proximal-"), 1, options,
+        eq,
+        constraints,
+        objective,
+        [eq],
+        optimizer,
+        optimizer.removeprefix("proximal-"),
+        1,
+        options,
     )
     x0 = proj.x(eq)
     x_scale = _project_x_scale(jnp.concatenate(x_scale), proj)
@@ -307,10 +319,18 @@ def compare(lo, hi):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--low", type=parse_res, default=(45, 7, 17, 17),
-                   help="na,nx,ntheta,nzeta (default 45,7,17,17)")
-    p.add_argument("--high", type=parse_res, default=(121, 7, 33, 53),
-                   help="na,nx,ntheta,nzeta (default 121,7,33,53)")
+    p.add_argument(
+        "--low",
+        type=parse_res,
+        default=(45, 7, 17, 17),
+        help="na,nx,ntheta,nzeta (default 45,7,17,17)",
+    )
+    p.add_argument(
+        "--high",
+        type=parse_res,
+        default=(81, 7, 33, 53),
+        help="na,nx,ntheta,nzeta (default 121,7,33,53)",
+    )
     p.add_argument("--out", default="graddir")
     p.add_argument("--recompute", action="store_true")
     args = p.parse_args()
@@ -335,7 +355,9 @@ def main():
         np.savez(path, **results[label])
 
     lo, hi = results["low"], results["high"]
-    if not (np.allclose(lo["x0"], hi["x0"]) and np.allclose(lo["x_scale"], hi["x_scale"])):
+    if not (
+        np.allclose(lo["x0"], hi["x0"]) and np.allclose(lo["x_scale"], hi["x_scale"])
+    ):
         sys.exit("x0 or x_scale differs between the resolutions: not the same point")
 
     cmp = compare(lo, hi)
@@ -354,11 +376,15 @@ def main():
         f"low's step {gn['high_objective_change_along_low_step']:+.3e}, along "
         f"high's {gn['high_objective_change_along_high_step']:+.3e}"
     )
-    print(f"  sign agreement, weighted by |g_hi|: {cmp['sign_agreement_weighted_by_high']:.1%}")
+    print(
+        f"  sign agreement, weighted by |g_hi|: {cmp['sign_agreement_weighted_by_high']:.1%}"
+    )
     print("  largest high-resolution MaNTA-gradient components:")
     for t in cmp["top_parameters"]:
         flag = "" if np.sign(t["high"]) == np.sign(t["low"]) else "   <-- sign differs"
-        print(f"    [{t['index']:4d}]  high {t['high']:+.3e}  low {t['low']:+.3e}{flag}")
+        print(
+            f"    [{t['index']:4d}]  high {t['high']:+.3e}  low {t['low']:+.3e}{flag}"
+        )
 
     with open(args.out + ".json", "w") as fh:
         json.dump(

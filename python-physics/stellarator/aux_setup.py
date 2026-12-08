@@ -120,6 +120,7 @@ def objective_solver_config(cfg, nodes):
         # every primal restarts from the last accepted state (make_objective)
         "RestartFile": out["acc_restart"],
         **_grid_settings(cfg, nodes),
+        "NewtonJacobianReuse": 4,
         "AbsoluteTolerance": [cfg["grid"]["atol"]],
         "restart": True,
     }
@@ -240,8 +241,9 @@ def ramp_solve(cfg, st_config, nodes, make_transport, start=None):
     fname = outputs(cfg)["fname"]
     solver0, ramp_solver = initial_solver_config(cfg, nodes)
     c = st_config
-    n_from, T_from = (c["n0"], c["T0"]) if start is None else (
-        start["nTarget"], start["TTarget"])
+    n_from, T_from = (
+        (c["n0"], c["T0"]) if start is None else (start["nTarget"], start["TTarget"])
+    )
     previous_restart = None
     if start is not None:
         # the last rung rewrites the _acc restart: start from a copy of it
@@ -272,8 +274,7 @@ def ramp_solve(cfg, st_config, nodes, make_transport, start=None):
         st = make_transport({"Stellarator": rung, "Solver": solver})
         if not bool(st.run()):
             raise RuntimeError(
-                f"the MaNTA solve did not converge on target ramp rung "
-                f"{k}/{steps}"
+                f"the MaNTA solve did not converge on target ramp rung {k}/{steps}"
             )
         previous_restart = out + ".restart.nc"
     return st
@@ -294,7 +295,9 @@ def stage_targets_changed(prev_cfg, cfg):
         return None
     if not has_source_scalars(a):
         raise ValueError("stage switches source scalars on; start a new run")
-    if np.isclose(a["nTarget"], b["nTarget"]) and np.isclose(a["TTarget"], b["TTarget"]):
+    if np.isclose(a["nTarget"], b["nTarget"]) and np.isclose(
+        a["TTarget"], b["TTarget"]
+    ):
         return None
     return a["nTarget"], a["TTarget"]
 
