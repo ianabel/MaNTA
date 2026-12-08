@@ -35,16 +35,31 @@ def load_and_rescale(name):
 
 # Magnetic field on a flux surface (here from a BOOZ_XFORM file).
 
-eqs_high = desc.io.load("eq_aux_high_col_all_equilibria.h5")
-eqs_low = desc.io.load("eq_aux_all_equilibria.h5")
+# eqs_high = desc.io.load("eq_aux_high_col_all_equilibria.h5")
+# eqs_low = desc.io.load("eq_aux_all_equilibria.h5")
+#
+# # The MaNTA run behind each optimisation: its last objective evaluation, on
+# # the family's final equilibrium, which is therefore the one V' is taken
+# # from; and the Normalization it was run with (n0 in m^-3, T0 in eV)
+# manta_runs = {
+#     "A": ("stellarator_opteq_aux_high_col.nc", eqs_high[-1], {"n0": 1e20, "T0": 1000.0}),
+#     "B": ("stellarator_opteq_aux.nc", eqs_low[-1], {"n0": 1e19, "T0": 1000.0}),
+# }
+eqs_itg = desc.io.load("eq_aux_itg_all_equilibria.h5")
+eqs_itg_no_nc = desc.io.load("eq_aux_itg_test_all_equilibria.h5")
 
 # The MaNTA run behind each optimisation: its last objective evaluation, on
 # the family's final equilibrium, which is therefore the one V' is taken
 # from; and the Normalization it was run with (n0 in m^-3, T0 in eV)
 manta_runs = {
-    "A": ("stellarator_opteq_aux_high_col.nc", eqs_high[-1], {"n0": 1e20, "T0": 1000.0}),
-    "B": ("stellarator_opteq_aux.nc", eqs_low[-1], {"n0": 1e19, "T0": 1000.0}),
+    "A": ("stellarator_opteq_aux_itg.nc", eqs_itg[-1], {"n0": 1e20, "T0": 1000.0}),
+    "B": (
+        "stellarator_opteq_aux_itg_test.nc",
+        eqs_itg_no_nc[-1],
+        {"n0": 1e20, "T0": 1000.0},
+    ),
 }
+
 # manta_runs = {}
 plot_single_row = True
 
@@ -65,9 +80,9 @@ example_eqs = []
 for name in example_equilibria:
     example_eqs.append(load_and_rescale(name))
 
-eq0 = eqs_low[0]
-eq_low = eqs_low[-1]
-eq_high = eqs_high[-1]
+eq0 = eqs_itg[0]
+eq_high = eqs_itg[-1]
+eq_low = eqs_itg_no_nc[-1]
 
 species = [
     LocalMaxwellian(
@@ -112,7 +127,8 @@ fun = eqx.filter_jit(
 )
 
 rhos = [0.1, 0.5, 0.8]
-names = ["initial", "A", "B", "W7-X"] + example_equilibria
+# names = ["initial", "A", "B", "W7-X"] + example_equilibria
+names = ["initial", "w/ nc", "w/o nc", "W7-X"] + example_equilibria
 eqs = [eq0, eq_high, eq_low, eq_w7x] + example_eqs
 colors = ["r", "b", "g", "c", "m"]
 
@@ -196,5 +212,5 @@ for rho, i in zip(rhos, range(0, len(rhos))):
 
 print("done")
 
-fig.savefig("figs/nc_mdke_compare.pdf", dpi=500)
+fig.savefig("figs/itg_nc_mdke_compare.pdf", dpi=500)
 plt.show()

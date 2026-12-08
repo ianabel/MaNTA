@@ -45,17 +45,17 @@ def _random(i):
             "target_density": 1.0,
             "target_temperature": 4.0,
             "heating_channel": "Ion",
-            "eq_in": f"eq_random{i}_all_equilibria.h5",
-            "eq_in_index": -1,
+            # "eq_in": f"eq_random{i}_all_equilibria.h5",
+            # "eq_in_index": -1,
             "target_ramp_steps": 1,
-            "initial_profile": {"temperature": 0.5, "edge_temperature": 0.25},
-            "stellarator": {"batch_size": 24, "nchunks": 2},
-            "manta_initial": {
-                "NewtonJacobianReuse": 1,
-                "rampSteadyStateSolver": "Newton",
-            },
-            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
-            "desc": {"free_modes": 8, "max_it": 8},
+            "initial_profile": {"temperature": 1.25, "edge_temperature": 0.25},
+            # "stellarator": {"batch_size": 24, "nchunks": 2},
+            # "manta_initial": {
+            #     "NewtonJacobianReuse": 1,
+            #     "rampSteadyStateSolver": "Newton",
+            # },
+            # "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            # "desc": {"free_modes": 8, "max_it": 8},
         },
         # self consistency
         {
@@ -103,6 +103,7 @@ CONFIGS = {
             "inherits": "eq_aux_high_col:0",
             "n0_norm": 1e19,
             "yancc": {"ntheta": 17, "nzeta": 17},
+            "stellarator": {"batch_size": 24, "nchunks": 2},
             "desc": {"max_it": 20},
             "target_ramp_steps": 3,
             "grid": {

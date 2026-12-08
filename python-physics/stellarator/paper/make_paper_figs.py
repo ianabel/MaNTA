@@ -19,11 +19,13 @@ plt.rcParams["figure.autolayout"] = False
 
 # eq_names = ["eq_random0", "eq_random2", "eq_random3"]
 # output_name = "random"
-eq_names = ["eq_aux_high_col", "eq_aux"]
-output_name = "nc_regimes"  # eq_names[0]
+# eq_names = ["eq_aux_high_col", "eq_aux"]
+eq_names = ["eq_aux_itg_test", "eq_aux_itg"]
+# output_name = "nc_regimes"  # eq_names[0]
+output_name = "itg"  # eq_names[0]
 # a title over each row, one per eq_names entry; None for no titles
 # row_titles = None
-row_titles = ["Config A: high collisionality", "Config B: low collisionality"]
+row_titles = ["ITG w/o neoclassical", "ITG w/ neoclassical"]
 
 
 if row_titles is not None and len(row_titles) != len(eq_names):

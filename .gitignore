@@ -52,6 +52,7 @@ slurm-*.out
 *.log
 *.in
 *.json
+*.tex
 
 # Compiler-generated header dependency files (-MMD -MP)
 *.d
