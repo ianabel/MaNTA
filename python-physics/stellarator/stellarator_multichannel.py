@@ -79,7 +79,13 @@ if int(os.environ.get("SLURM_NNODES", "1")) > 1:
 if "SLURM_NNODES" in os.environ:
     if int(os.environ["SLURM_NNODES"]) > 1:
         multinode = True
-        jax.distributed.initialize()
+        # On Slurm, JAX assumes one process per GPU and gives each process
+        # only the GPU numbered by its SLURM_LOCALID: with one task per node,
+        # GPU 0 alone. Hand each task all of its node's GPUs instead.
+        n_gpus = os.environ.get("SLURM_GPUS_ON_NODE")
+        jax.distributed.initialize(
+            local_device_ids=list(range(int(n_gpus))) if n_gpus else None
+        )
         # Every process runs its own copy of MaNTA, and they must make the same
         # decisions step for step: one that takes an extra Newton iteration
         # makes a collective call the others never make, and the job hangs
