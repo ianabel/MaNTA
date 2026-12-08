@@ -9,9 +9,13 @@ and a and B0 from the family's first equilibrium), MaNTA grid and solver,
 yancc's resolution and the ITG field lines. Its family,
 <eq_name>_all_equilibria.h5, is read from --run-dir (default here).
 
-For each equilibrium: a fresh MaNTA transport solve with the run's own
-configuration (target-ramped, as the optimiser's first solve), then at each
-radius
+For each equilibrium, the MaNTA state the optimisation itself saved: for
+the first, stellarator_opt<eq_name>_initial.nc (the optimiser's first solve);
+for the last, the last slice of stellarator_opt<eq_name>_acc.nc (the last
+accepted point), both from --run-dir. A run made before desc-optimize.py kept
+_initial.nc, and --recompute, solve instead: a fresh MaNTA transport solve
+with the run's own configuration (target-ramped, as the optimiser's first
+solve). Then at each radius
 
   a/L_T       = -dTi/drho / Ti            the transported gradient
   a/L_T,crit  where the network's raw Q reaches Q_floor -- below it the
@@ -27,8 +31,8 @@ transported gradient: Q(a/L_T) is not monotonic at small gradients there, and
 the first-crossing threshold reads as 0. Plot Q against a/L_T at a few radii
 before trusting the critical-gradient column.
 
-MaNTA's output (stellarator_optmarginal_<eq_name>_<Initial|Optimized>*) goes
-to the working directory, never over the run's own; the figure to
+A fresh solve's output (stellarator_optmarginal_<eq_name>_<Initial|Optimized>*)
+goes to the working directory, never over the run's own; the figure to
 figs/<eq_name>_compare_itg_gb.pdf. The test flux follows the configuration's
 test_flux.
 """
@@ -50,6 +54,12 @@ p.add_argument("name", help="a desc-optimize.py configuration, NAME or NAME:STAG
 p.add_argument("index", nargs="?", type=int, help="the stage of a staged entry")
 p.add_argument("--configs", help="the configs file (default paper/configs.py)")
 p.add_argument("--run-dir", default=".", help="where the run's outputs are")
+p.add_argument(
+    "--recompute",
+    action="store_true",
+    help="solve MaNTA afresh on both equilibria instead of reading the run's "
+    "saved states",
+)
 args = p.parse_args()
 
 if args.configs:
@@ -74,6 +84,7 @@ from netCDF4 import Dataset
 
 import aux_setup
 from config import field_norm_from_eq
+from config import StellaratorConfig, StellaratorParams, normalization_args
 from itg_wrapper import (
     A_OVER_LT_RANGE,
     itg_at,
@@ -121,6 +132,18 @@ rho = yancc_rho
 aLT_scan = jnp.linspace(*A_OVER_LT_RANGE, 291)
 
 
+# what StellaratorState needs of the physics; a solve's own params are these
+params = StellaratorParams(
+    StellaratorConfig(rhoUpper=rho_upper, **st_config),
+    **normalization_args(normalization),
+)
+# the states the optimisation saved: its first solve, and its last accepted
+saved = {
+    "Initial": os.path.join(args.run_dir, out["fname"] + "_initial.nc"),
+    "Optimized": os.path.join(args.run_dir, out["fname"] + "_acc.nc"),
+}
+
+
 def solve(eq, name):
     yw = yancc_data.from_eq(
         yancc_rho, eq=eq, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
@@ -131,17 +154,23 @@ def solve(eq, name):
         gate_width=cfg["itg_gate_width"],
     )
     itg = itg_at(itg_builder, eq.params_dict)
-    # the run's first solve, target-ramp and all, under names of its own so
-    # the run's _acc state is never touched
-    run_cfg = {**cfg, "eq_name": f"marginal_{eq_name}_{name}"}
-    st = aux_setup.ramp_solve(
-        run_cfg,
-        st_config,
-        nodes,
-        lambda c: StellaratorTransport(normalized(c), yancc_wrapper=yw, itg=itg),
-    )
-    print(f"{name}: solve converged", flush=True)
-    nc_file = aux_setup.outputs(run_cfg)["fname"] + "_acc.nc"
+    nc_file = saved[name]
+    if os.path.exists(nc_file) and not args.recompute:
+        print(f"{name}: the run's saved state, {nc_file}", flush=True)
+    else:
+        if not args.recompute:
+            print(f"{name}: no {nc_file}; solving", flush=True)
+        # the run's first solve, target-ramp and all, under names of its own
+        # so the run's _acc state is never touched
+        run_cfg = {**cfg, "eq_name": f"marginal_{eq_name}_{name}"}
+        aux_setup.ramp_solve(
+            run_cfg,
+            st_config,
+            nodes,
+            lambda c: StellaratorTransport(normalized(c), yancc_wrapper=yw, itg=itg),
+        )
+        print(f"{name}: solve converged", flush=True)
+        nc_file = aux_setup.outputs(run_cfg)["fname"] + "_acc.nc"
 
     r = np.asarray(rho)
     with Dataset(nc_file) as data:
@@ -169,7 +198,7 @@ def solve(eq, name):
     _, vp, vpp = yw.get_fields_at_rho(rho)
     z = jnp.zeros(u.shape)
     state = State(jnp.asarray(u), jnp.asarray(q), z, z, jnp.asarray(aux), [])
-    s = StellaratorState.from_state_vmap(state, rho, vp, vpp, st.params)
+    s = StellaratorState.from_state_vmap(state, rho, vp, vpp, params)
     aLT = -s.dTidrho / s.Ti
     aLn = -s.dndrho / s.n
 
