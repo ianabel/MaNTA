@@ -13,7 +13,11 @@ optimizer would take with each:
   low-resolution descent direction is a descent direction for the
   high-resolution objective at all (g_hi . g_lo > 0); for the MaNTA term
   alone, and for the whole objective;
-* the Gauss-Newton step, -pinv(J_s) f;
+* the Gauss-Newton step, -pinv(J_s) f, and the damped (Levenberg-Marquardt)
+  steps -(J_s^T J_s + lam I)^-1 J_s^T f that a trust region takes: lam = 0 is
+  the full step, which near-singular directions of J dominate, and a large
+  lam tends to the scaled gradient. Each lam is a multiple of the largest
+  singular value squared of the high-resolution J_s, the same lam for both;
 * the parameters that dominate the MaNTA term's gradient, with their signs.
 
 A resolution is na,nx,ntheta,nzeta. The low resolution runs the initial
@@ -29,6 +33,10 @@ for the ramp twice. The low run's restart file
 
 Results go to <out>_<na>_<nx>_<nt>_<nz>.npz (one per resolution, reused if
 present unless --recompute), the MaNTA output beside them, and <out>.json.
+--tex writes the comparison as a LaTeX table as well, in the style of
+paper/sources_table.py; with both .npz files present that takes seconds:
+
+    python diagnostics/gradient_direction_check.py --tex tables/graddir.tex
 """
 
 import argparse
@@ -45,6 +53,8 @@ import base_config  # noqa: E402
 
 CONFIG = "eq_aux_low_col:0"
 TOP = 10
+# damped Gauss-Newton: lam = DAMPING * (largest singular value of J_s_hi)^2
+DAMPINGS = (0.0, 1e-8, 1e-6, 1e-4, 1e-2, 1.0)
 
 
 def parse_res(text):
@@ -298,6 +308,15 @@ def cosine(a, b):
     return float(a @ b / (na * nb)) if na and nb else float("nan")
 
 
+def damped_step(Js, f, lam):
+    """-(Js^T Js + lam I)^-1 Js^T f, through the SVD; lam = 0 is -pinv(Js) f."""
+    U, sv, Vt = np.linalg.svd(Js, full_matrices=False)
+    keep = sv > sv[0] * max(Js.shape) * np.finfo(float).eps
+    w = np.zeros_like(sv)
+    w[keep] = sv[keep] / (sv[keep] ** 2 + lam)
+    return -Vt.T @ (w * (U.T @ f))
+
+
 def compare(lo, hi):
     out = {}
     Js_lo, Js_hi = lo["J"] * lo["x_scale"], hi["J"] * hi["x_scale"]
@@ -330,8 +349,91 @@ def compare(lo, hi):
         "high_objective_change_along_low_step": float(gh @ dx_lo),
         "high_objective_change_along_high_step": float(gh @ dx_hi),
     }
+    # the damped steps, at one lam per row for both resolutions
+    s_max = np.linalg.svd(Js_hi, compute_uv=False)[0]
+    out["damped_gauss_newton"] = []
+    for mu in DAMPINGS:
+        lam = mu * s_max**2
+        d_lo = damped_step(Js_lo, lo["f"], lam)
+        d_hi = damped_step(Js_hi, hi["f"], lam)
+        out["damped_gauss_newton"].append(
+            {
+                "damping": mu,
+                "cosine": cosine(d_lo, d_hi),
+                # first-order change of 0.5|f_hi|^2 along each step: negative
+                # is descent for the high-resolution objective
+                "high_objective_change_along_low_step": float(gh @ d_lo),
+                "high_objective_change_along_high_step": float(gh @ d_hi),
+                "norm_ratio_low_over_high": float(
+                    np.linalg.norm(d_lo) / np.linalg.norm(d_hi)
+                ),
+            }
+        )
     out["G0"] = {"low": float(lo["G0"]), "high": float(hi["G0"])}
     return out
+
+
+def latex(cmp, low, high, caption, label):
+    """The comparison as a table: the starting point and the gradient, then
+    the damped Gauss-Newton steps, one row per damping."""
+
+    def res(r):
+        return "$(" + ", ".join(map(str, r)) + ")$"
+
+    def num(v):
+        # 3 significant figures; as m\times10^{k} outside [1e-2, 1e3)
+        if v == 0 or 1e-2 <= abs(v) < 1e3:
+            return f"${v:.3g}$"
+        m, e = f"{v:.2e}".split("e")
+        return rf"${float(m):.3g}\times10^{{{int(e)}}}$"
+
+    G = cmp["G0"]
+    g_m, g_f = cmp["gradient_manta_term"], cmp["gradient_full"]
+    lines = [
+        r"\begin{table}",
+        r"  \begin{center}",
+        r"  \begin{tabular}{lcccc}",
+        rf"    \multicolumn{{5}}{{l}}{{\emph{{Resolution}} $(n_a, n_x, n_\theta, n_\zeta)$:"
+        rf" low {res(low)}, high {res(high)}}} \\",
+        r"    \hline",
+        r"    & Low & High & \multicolumn{2}{c}{Low vs high} \\",
+        r"    \hline",
+        rf"    Initial $G$ (aux power) & {num(G['low'])} & {num(G['high'])} & "
+        rf"\multicolumn{{2}}{{c}}{{{100 * (G['low'] / G['high'] - 1):+.1f}\%}} \\",
+        r"    \hline",
+        r"    \multicolumn{5}{l}{\emph{Scaled gradient}} \\",
+        r"    & $\cos$ & $|g_\mathrm{lo}|/|g_\mathrm{hi}|$ & \multicolumn{2}{c}{Descent for high} \\",
+    ]
+    for name, g in (("MaNTA term", g_m), ("Whole objective", g_f)):
+        lines.append(
+            rf"    {name} & ${g['cosine']:+.4f}$ & ${g['norm_ratio_low_over_high']:.3f}$ & "
+            rf"\multicolumn{{2}}{{c}}{{{'yes' if g['low_is_descent_for_high'] else 'no'}}} \\"
+        )
+    lines += [
+        rf"    Sign agreement & \multicolumn{{4}}{{l}}{{"
+        rf"{100 * cmp['sign_agreement_weighted_by_high']:.1f}\% (weighted by $|g_\mathrm{{hi}}|$)}} \\",
+        r"    \hline",
+        r"    \multicolumn{5}{l}{\emph{Damped Gauss--Newton step}: first-order "
+        r"change of $\frac12|f_\mathrm{hi}|^2$ along it} \\",
+        r"    $\lambda / s_\mathrm{max}^2$ & $\cos$ & Along low & Along high & "
+        r"$|\delta x_\mathrm{lo}|/|\delta x_\mathrm{hi}|$ \\",
+    ]
+    for d in cmp["damped_gauss_newton"]:
+        mu = "0" if d["damping"] == 0 else rf"$10^{{{int(round(np.log10(d['damping'])))}}}$"
+        lines.append(
+            rf"    {mu} & ${d['cosine']:+.4f}$ & "
+            rf"{num(d['high_objective_change_along_low_step'])} & "
+            rf"{num(d['high_objective_change_along_high_step'])} & "
+            rf"${d['norm_ratio_low_over_high']:.3f}$ \\"
+        )
+    lines += [
+        r"  \end{tabular}",
+        rf"  \caption{{{caption}}}",
+        rf"  \label{{{label}}}",
+        r"  \end{center}",
+        r"\end{table}",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def main():
@@ -350,6 +452,12 @@ def main():
     )
     p.add_argument("--out", default="graddir")
     p.add_argument("--recompute", action="store_true")
+    p.add_argument("--tex", help="also write the comparison as a LaTeX table here")
+    p.add_argument(
+        "--caption",
+        default="Optimiser's first step at a low and a high yancc resolution.",
+    )
+    p.add_argument("--label", default="tab:gradient-direction")
     args = p.parse_args()
 
     base_config.use_configs(base_config.DEFAULT_CONFIGS)
@@ -412,6 +520,21 @@ def main():
         f"high's {gn['high_objective_change_along_high_step']:+.3e}"
     )
     print(
+        "  damped Gauss-Newton, lam = damping * s_max(J_hi)^2; d(0.5|f_hi|^2) "
+        "to first order, negative is descent:"
+    )
+    print(
+        f"    {'damping':>8s} {'cos':>8s} {'along low':>11s} {'along high':>11s}"
+        f" {'|dx_lo|/|dx_hi|':>16s}"
+    )
+    for d in cmp["damped_gauss_newton"]:
+        print(
+            f"    {d['damping']:8.0e} {d['cosine']:+8.4f} "
+            f"{d['high_objective_change_along_low_step']:+11.3e} "
+            f"{d['high_objective_change_along_high_step']:+11.3e} "
+            f"{d['norm_ratio_low_over_high']:16.3f}"
+        )
+    print(
         f"  sign agreement, weighted by |g_hi|: {cmp['sign_agreement_weighted_by_high']:.1%}"
     )
     print("  largest high-resolution MaNTA-gradient components:")
@@ -428,6 +551,11 @@ def main():
             indent=1,
         )
     print(f"\nwrote {args.out}.json")
+    if args.tex:
+        os.makedirs(os.path.dirname(os.path.abspath(args.tex)), exist_ok=True)
+        with open(args.tex, "w") as fh:
+            fh.write(latex(cmp, args.low, args.high, args.caption, args.label))
+        print(f"wrote {args.tex}")
 
 
 if __name__ == "__main__":
