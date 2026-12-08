@@ -16,9 +16,13 @@ optimizer would take with each:
 * the Gauss-Newton step, -pinv(J_s) f;
 * the parameters that dominate the MaNTA term's gradient, with their signs.
 
-A resolution is na,nx,ntheta,nzeta. Each resolution runs its own initial
-solve, so what is compared is what each optimisation would see at its start.
-Expensive: the target ramp plus one MaNTA solve and adjoint per resolution.
+A resolution is na,nx,ntheta,nzeta. The low resolution runs the initial
+solve (the target ramp); the high resolution restarts from the low one's
+converged state with the initial (pseudo-transient) solver, as
+desc-optimize.py --resolve does, and converges at its own resolution. So what
+is compared is what each optimisation would see at its start, without paying
+for the ramp twice. The low run's restart file
+(stellarator_opt<out>_<low>_acc.restart.nc) must survive for the high run.
 
     python diagnostics/gradient_direction_check.py \\
         --low 45,7,17,17 --high 121,7,33,53
@@ -48,9 +52,10 @@ def parse_res(text):
     return na, nx, nt, nz
 
 
-def jacobian_at(res, cfg, name):
+def jacobian_at(res, cfg, name, start=None):
     """(f, J, x_scale, G, ...) of the projected, scaled problem at `res`, from
-    the configuration's initial condition, with MaNTA's files named `name`."""
+    the configuration's initial condition, with MaNTA's files named `name`.
+    start: a converged restart file to solve from instead of ramping."""
     from stellarator_multichannel import StellaratorTransport
     import jax
     import jax.numpy as jnp
@@ -120,20 +125,32 @@ def jacobian_at(res, cfg, name):
         gate_width=cfg["itg_gate_width"],
     )
 
-    # the initial condition: the target ramp, writing <name>_acc.restart.nc
+    # the initial condition, writing <name>_acc.restart.nc: the target ramp,
+    # or one solve from `start` at this resolution
     yancc_wrapper = yancc_data.from_eq(
         rho, eq=eq, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
     )
-    st = aux_setup.ramp_solve(
-        cfg,
-        st_config,
-        nodes,
-        lambda c: StellaratorTransport(
+
+    def make_transport(c):
+        return StellaratorTransport(
             normalized(c),
             yancc_wrapper=yancc_wrapper,
             itg=itg_at(itg_builder, eq.params_dict),
-        ),
-    )
+        )
+
+    if start is None:
+        st = aux_setup.ramp_solve(cfg, st_config, nodes, make_transport)
+    else:
+        print(f"restarting from {start}", flush=True)
+        solver, _ = aux_setup.initial_solver_config(cfg, nodes)
+        st = make_transport(
+            {
+                "Stellarator": st_config,
+                "Solver": {**solver, "restart": True, "RestartFile": start},
+            }
+        )
+        if not bool(st.run()):
+            raise RuntimeError(f"MaNTA from {start} did not converge at {res}")
     G0 = float(np.ravel(st.G()[0])[0])
     print(f"initial aux power at {res}: G = {G0:.6e}", flush=True)
 
@@ -342,7 +359,10 @@ def main():
     # sets TEST_STELLARATOR if the config asks; before stellarator_multichannel
     base_config.apply_test_flux(cfg)
 
+    import aux_setup
+
     results = {}
+    low_name = f"{args.out}_{'_'.join(map(str, args.low))}"
     for label, res in (("low", args.low), ("high", args.high)):
         name = f"{args.out}_{'_'.join(map(str, res))}"
         path = name + ".npz"
@@ -350,8 +370,19 @@ def main():
             print(f"{label} {res}: reusing {path}", flush=True)
             results[label] = dict(np.load(path))
             continue
-        print(f"{label} {res}: initial solve and gradient", flush=True)
-        results[label] = jacobian_at(res, cfg, name)
+        start = None
+        if label == "high":
+            # the low run's converged state, not another ramp
+            start = os.path.abspath(
+                aux_setup.outputs({**cfg, "eq_name": low_name})["acc_restart"]
+            )
+            if not os.path.isfile(start):
+                sys.exit(
+                    f"no {start} to restart the high resolution from: rerun "
+                    "the low resolution with --recompute"
+                )
+        print(f"{label} {res}: solve and gradient", flush=True)
+        results[label] = jacobian_at(res, cfg, name, start=start)
         np.savez(path, **results[label])
 
     lo, hi = results["low"], results["high"]
