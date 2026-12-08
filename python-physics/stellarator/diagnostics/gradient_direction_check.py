@@ -358,6 +358,10 @@ def main():
         sys.exit(f"{CONFIG} optimises {cfg['objective']['function']}, not aux_power")
     # sets TEST_STELLARATOR if the config asks; before stellarator_multichannel
     base_config.apply_test_flux(cfg)
+    # next, before anything imports desc or yancc (aux_setup does): on several
+    # nodes it calls jax.distributed.initialize(), which must come before any
+    # JAX backend starts
+    import stellarator_multichannel  # noqa: F401
 
     import aux_setup
 
