@@ -270,7 +270,26 @@ elif os.path.exists(history_file):
         old = aux_setup.stage_targets_changed(prev_cfg, cfg)
     else:
         old = None
-    if old is not None and aux_setup.has_source_scalars(st_config):
+    if cfg["stage_from_initial_profile"]:
+        # the stage's targets from the initial profile, as a fresh run's
+        # first solve, replacing the accepted state the objective restarts from
+        print(
+            "stage_from_initial_profile: solving MaNTA from the initial "
+            f"profile at nTarget = {st_config['nTarget']:.4g}, "
+            f"TTarget = {st_config['TTarget']:.4g}"
+        )
+        aux_setup.ramp_solve(
+            cfg,
+            st_config,
+            nodes,
+            lambda c: StellaratorTransport(
+                normalized(c),
+                yancc_wrapper=yancc_wrapper,
+                itg=itg_at(itg_builder, eq_init.params_dict),
+            ),
+        )
+        ramped = True
+    elif old is not None and aux_setup.has_source_scalars(st_config):
         print(
             f"new targets: ramping from nTarget = {old[0]:.4g}, "
             f"TTarget = {old[1]:.4g} at the accepted state"

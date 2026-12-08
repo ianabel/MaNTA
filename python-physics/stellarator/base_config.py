@@ -117,6 +117,13 @@ BASE = {
     # geometric steps from the initial profile's own values to the targets
     # in the initial solve; see the runner for why
     "target_ramp_steps": 3,
+    # a stage that continues a run (append) starts MaNTA from the accepted
+    # state, ramping to the stage's targets if they changed. True: solve
+    # from the initial profile instead, with the target ramp, as a fresh
+    # run's first solve -- on the stage's starting equilibrium, at its
+    # targets -- replacing the accepted state. The scale r0 stays the
+    # history's.
+    "stage_from_initial_profile": False,
     # --- self-consistency with MaNTA inside the one eq.optimize call --------
     # DESC's pressure becomes an even power series pulled to MaNTA's at
     # MaNTA's nodes (see desc-optimize-stored-energy.py). Without
