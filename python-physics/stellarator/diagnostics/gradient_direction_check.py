@@ -13,11 +13,13 @@ optimizer would take with each:
   low-resolution descent direction is a descent direction for the
   high-resolution objective at all (g_hi . g_lo > 0); for the MaNTA term
   alone, and for the whole objective;
-* the Gauss-Newton step, -pinv(J_s) f, and the damped (Levenberg-Marquardt)
-  steps -(J_s^T J_s + lam I)^-1 J_s^T f that a trust region takes: lam = 0 is
-  the full step, which near-singular directions of J dominate, and a large
-  lam tends to the scaled gradient. Each lam is a multiple of the largest
-  singular value squared of the high-resolution J_s, the same lam for both;
+* the Gauss-Newton step, -pinv(J_s) f, and the first step DESC's lsqtr
+  actually takes: the damped (Levenberg-Marquardt) step
+  -(J_s^T J_s + lam I)^-1 J_s^T f with lam = 0 if the Gauss-Newton step fits
+  the initial trust radius, else the lam putting it on the boundary. That
+  radius is 0.1 |x0 / x_scale| ("scipy" initial radius times the
+  initial_trust_ratio = 0.1 that x_scale="ess" sets), the same for both
+  resolutions; each solves for its own lam, as its own optimisation would;
 * the parameters that dominate the MaNTA term's gradient, with their signs.
 
 A resolution is na,nx,ntheta,nzeta. The low resolution runs the initial
@@ -53,8 +55,9 @@ import base_config  # noqa: E402
 
 CONFIG = "eq_aux:0"
 TOP = 10
-# damped Gauss-Newton: lam = DAMPING * (largest singular value of J_s_hi)^2
-DAMPINGS = (0.0, 1e-8, 1e-6, 1e-4, 1e-2, 1.0)
+# lsqtr's first trust radius, as a fraction of |x0 / x_scale|: DESC's
+# "scipy" initial radius times the initial_trust_ratio it sets for x_scale="ess"
+INITIAL_TRUST_RATIO = 0.1
 
 
 def parse_res(text):
@@ -308,13 +311,30 @@ def cosine(a, b):
     return float(a @ b / (na * nb)) if na and nb else float("nan")
 
 
-def damped_step(Js, f, lam):
-    """-(Js^T Js + lam I)^-1 Js^T f, through the SVD; lam = 0 is -pinv(Js) f."""
+def trust_region_step(Js, f, radius, rtol=0.01):
+    """lsqtr's subproblem: the Gauss-Newton step if |p| <= radius, else the
+    damped step with |p| = radius to rtol. Returns (p, lam)."""
     U, sv, Vt = np.linalg.svd(Js, full_matrices=False)
     keep = sv > sv[0] * max(Js.shape) * np.finfo(float).eps
-    w = np.zeros_like(sv)
-    w[keep] = sv[keep] / (sv[keep] ** 2 + lam)
-    return -Vt.T @ (w * (U.T @ f))
+    sv, U, Vt = sv[keep], U[:, keep], Vt[keep]
+    z = U.T @ f
+
+    def step(lam):
+        return -Vt.T @ (sv / (sv**2 + lam) * z)
+
+    if np.linalg.norm(step(0.0)) <= radius:
+        return step(0.0), 0.0
+    # |p(lam)| decreases monotonically from |p(0)| > radius and is below
+    # |J^T f| / lam, so the root is bracketed; bisect in log(lam)
+    hi_l = np.linalg.norm(sv * z) / radius
+    lo_l = hi_l * 1e-30
+    for _ in range(200):
+        lam = np.sqrt(lo_l * hi_l)
+        n = np.linalg.norm(step(lam))
+        if abs(n - radius) <= rtol * radius:
+            break
+        lo_l, hi_l = (lam, hi_l) if n > radius else (lo_l, lam)
+    return step(lam), lam
 
 
 def compare(lo, hi):
@@ -349,33 +369,30 @@ def compare(lo, hi):
         "high_objective_change_along_low_step": float(gh @ dx_lo),
         "high_objective_change_along_high_step": float(gh @ dx_hi),
     }
-    # the damped steps, at one lam per row for both resolutions
+    # the first step lsqtr takes, from the same initial trust radius
+    radius = INITIAL_TRUST_RATIO * np.linalg.norm(hi["x0"] / hi["x_scale"])
     s_max = np.linalg.svd(Js_hi, compute_uv=False)[0]
-    out["damped_gauss_newton"] = []
-    for mu in DAMPINGS:
-        lam = mu * s_max**2
-        d_lo = damped_step(Js_lo, lo["f"], lam)
-        d_hi = damped_step(Js_hi, hi["f"], lam)
-        out["damped_gauss_newton"].append(
-            {
-                "damping": mu,
-                "cosine": cosine(d_lo, d_hi),
-                # first-order change of 0.5|f_hi|^2 along each step: negative
-                # is descent for the high-resolution objective
-                "high_objective_change_along_low_step": float(gh @ d_lo),
-                "high_objective_change_along_high_step": float(gh @ d_hi),
-                "norm_ratio_low_over_high": float(
-                    np.linalg.norm(d_lo) / np.linalg.norm(d_hi)
-                ),
-            }
-        )
+    d_lo, lam_lo = trust_region_step(Js_lo, lo["f"], radius)
+    d_hi, lam_hi = trust_region_step(Js_hi, hi["f"], radius)
+    out["first_trust_region_step"] = {
+        "trust_radius": float(radius),
+        # lam relative to s_max(J_s_hi)^2; 0 is the undamped Gauss-Newton step
+        "damping_low": float(lam_lo / s_max**2),
+        "damping_high": float(lam_hi / s_max**2),
+        "cosine": cosine(d_lo, d_hi),
+        # first-order change of 0.5|f_hi|^2 along each step: negative is
+        # descent for the high-resolution objective
+        "high_objective_change_along_low_step": float(gh @ d_lo),
+        "high_objective_change_along_high_step": float(gh @ d_hi),
+        "norm_ratio_low_over_high": float(np.linalg.norm(d_lo) / np.linalg.norm(d_hi)),
+    }
     out["G0"] = {"low": float(lo["G0"]), "high": float(hi["G0"])}
     return out
 
 
 def latex(cmp, low, high, caption, label):
     """The comparison as a table: the starting point and the gradient, then
-    the damped Gauss-Newton steps, one row per damping."""
+    the first trust-region step lsqtr would take."""
 
     def res(r):
         return "$(" + ", ".join(map(str, r)) + ")$"
@@ -413,19 +430,18 @@ def latex(cmp, low, high, caption, label):
         rf"    Sign agreement & \multicolumn{{4}}{{l}}{{"
         rf"{100 * cmp['sign_agreement_weighted_by_high']:.1f}\% (weighted by $|g_\mathrm{{hi}}|$)}} \\",
         r"    \hline",
-        r"    \multicolumn{5}{l}{\emph{Damped Gauss--Newton step}: first-order "
+        r"    \multicolumn{5}{l}{\emph{First trust-region step}: first-order "
         r"change of $\frac12|f_\mathrm{hi}|^2$ along it} \\",
-        r"    $\lambda / s_\mathrm{max}^2$ & $\cos$ & Along low & Along high & "
-        r"$|\delta x_\mathrm{lo}|/|\delta x_\mathrm{hi}|$ \\",
+        r"    $\lambda_\mathrm{lo}, \lambda_\mathrm{hi}$ ($/s_\mathrm{max}^2$) & $\cos$ & "
+        r"Along low & Along high & $|\delta x_\mathrm{lo}|/|\delta x_\mathrm{hi}|$ \\",
     ]
-    for d in cmp["damped_gauss_newton"]:
-        mu = "0" if d["damping"] == 0 else rf"$10^{{{int(round(np.log10(d['damping'])))}}}$"
-        lines.append(
-            rf"    {mu} & ${d['cosine']:+.4f}$ & "
-            rf"{num(d['high_objective_change_along_low_step'])} & "
-            rf"{num(d['high_objective_change_along_high_step'])} & "
-            rf"${d['norm_ratio_low_over_high']:.3f}$ \\"
-        )
+    d = cmp["first_trust_region_step"]
+    lines.append(
+        rf"    {num(d['damping_low'])}, {num(d['damping_high'])} & ${d['cosine']:+.4f}$ & "
+        rf"{num(d['high_objective_change_along_low_step'])} & "
+        rf"{num(d['high_objective_change_along_high_step'])} & "
+        rf"${d['norm_ratio_low_over_high']:.3f}$ \\"
+    )
     lines += [
         r"  \end{tabular}",
         rf"  \caption{{{caption}}}",
@@ -519,21 +535,17 @@ def main():
         f"low's step {gn['high_objective_change_along_low_step']:+.3e}, along "
         f"high's {gn['high_objective_change_along_high_step']:+.3e}"
     )
+    d = cmp["first_trust_region_step"]
     print(
-        "  damped Gauss-Newton, lam = damping * s_max(J_hi)^2; d(0.5|f_hi|^2) "
-        "to first order, negative is descent:"
+        f"  first trust-region step, radius {d['trust_radius']:.3e}: "
+        f"lam/s_max(J_hi)^2 low {d['damping_low']:.3e}, high {d['damping_high']:.3e}"
     )
     print(
-        f"    {'damping':>8s} {'cos':>8s} {'along low':>11s} {'along high':>11s}"
-        f" {'|dx_lo|/|dx_hi|':>16s}"
+        f"    cos = {d['cosine']:+.4f}  d(0.5|f_hi|^2) along low's step "
+        f"{d['high_objective_change_along_low_step']:+.3e}, along high's "
+        f"{d['high_objective_change_along_high_step']:+.3e}  "
+        f"|dx_lo|/|dx_hi| = {d['norm_ratio_low_over_high']:.3f}"
     )
-    for d in cmp["damped_gauss_newton"]:
-        print(
-            f"    {d['damping']:8.0e} {d['cosine']:+8.4f} "
-            f"{d['high_objective_change_along_low_step']:+11.3e} "
-            f"{d['high_objective_change_along_high_step']:+11.3e} "
-            f"{d['norm_ratio_low_over_high']:16.3f}"
-        )
     print(
         f"  sign agreement, weighted by |g_hi|: {cmp['sign_agreement_weighted_by_high']:.1%}"
     )
