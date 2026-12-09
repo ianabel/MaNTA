@@ -258,18 +258,18 @@ def latex(blocks):
         r"\begin{table}",
         r"  \begin{center}",
         r"\def~{\hphantom{0}}",
-        r"  \begin{tabular}{lccc}",
-        r"    Source & Initial & Final & Change \\",
+        r"  \begin{tabular}{lcclccc}",
+        r"    Config & Stored energy (MJ) & $N$ ($10^{20}$) & Source & Initial & Final & Change \\",
         r"    \hline",
     ]
     for i, b in enumerate(blocks):
-        head = rf"\emph{{{b['label']}}}"
-        if b["W_MJ"] is not None:
-            head += rf", $W = {b['W_MJ']:.3g}$\,MJ"
-        if b["N"] is not None:
-            head += rf", $N = {b['N'] / 1e20:.3g}\times10^{{20}}$"
-        lines.append(rf"    \multicolumn{{4}}{{l}}{{{head}}} \\")
-        for kind, t in b["rows"]:
+        # the run's label and set content on its first row only
+        head = [
+            rf"\emph{{{b['label']}}}",
+            "--" if b["W_MJ"] is None else f"{b['W_MJ']:.3g}",
+            "--" if b["N"] is None else f"{b['N'] / 1e20:.3g}",
+        ]
+        for j, (kind, t) in enumerate(b["rows"]):
             if kind == SourceScalar.HeatingPower:
                 cells = [
                     rf"Heating power ({HEAT[b['heating']]}, MW)",
@@ -285,7 +285,8 @@ def latex(blocks):
                     fmt(t.get("final"), 1e20),
                     change(t),
                 ]
-            lines.append("     " + " & ".join(cells) + r" \\")
+            lead = head if j == 0 else ["", "", ""]
+            lines.append("     " + " & ".join(lead + cells) + r" \\")
         if i < len(blocks) - 1:
             lines.append(r"    \hline")
     lines += [
