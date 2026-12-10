@@ -497,6 +497,9 @@ point, and the solver builds the source–scalar coupling from that. A 1-D
 supplied", and ``dSources_dScalars`` is then asked point by point. A ``manta.jax``
 ``VectorizedTransportSystem`` supplies it with nothing to write: ``jax.vmap`` of
 ``grad(source)`` is already per point in the unmapped scalars.
+A case that implements ``ComputePhysics`` and ``ComputePhysicsDerivatives``
+therefore need not define ``dSources_dScalars`` at all; should one leave the
+block empty, the solver stops with an error naming the missing method.
 
 With a field or equilibrium model attached, ``states`` carries the geometry at
 the nodes (``"Geometry"``, ``(nPoints, nGeometry)``) in

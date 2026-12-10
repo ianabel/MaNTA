@@ -133,9 +133,15 @@ public:
 
     if (nScalars > 0) {
       std::vector<std::string_view> missing_scalar_method;
-      for (const auto &method_name : required_scalar_methods)
-        if (!insert_if_present(method_name))
+      for (const auto &method_name : required_scalar_methods) {
+        // A vectorised case's ComputePhysicsDerivatives carries dS/dmu per
+        // point in its source dicts' "Scalars", and the solver asks the
+        // pointwise hook only where that block is empty -- so there it is
+        // optional, and override_for names it if it is ever reached absent.
+        const bool optional = vectorized && method_name == "dSources_dScalars";
+        if (!insert_if_present(method_name) && !optional)
           missing_scalar_method.push_back(method_name);
+      }
       if (!missing_scalar_method.empty()) {
         std::string error_message = "The following required scalar methods are "
                                     "missing in the Python subclass:\n";

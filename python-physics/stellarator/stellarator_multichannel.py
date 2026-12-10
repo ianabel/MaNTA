@@ -1381,28 +1381,6 @@ class StellaratorTransport(MaNTA.TransportSystem):
             dGdot.append(zero())
         return [dG, dGdot]
 
-    def dSources_dScalars(self, i, state, x, t):
-        """d(V' S_i)/d(scalar s) for every scalar s, at x: variable i's row of
-        the coupling, (nScalars,) -- indexed by scalar, the variable fixed.
-        Each scalar is the height of a Gaussian in one channel, so the entry is
-        V' times that unit Gaussian where it feeds variable i and zero
-        elsewhere. V' is the node's own -- what the sources are evaluated
-        with -- where x is a node."""
-        x = float(x)
-        points = np.asarray(self.points)
-        j = int(np.argmin(np.abs(points - x)))
-        vp = (
-            float(self.vp[j])
-            if abs(points[j] - x) < 1e-12
-            else float(self.vp_interp(x))
-        )
-        out = np.zeros(self.nScalars)
-        for s, kind in enumerate(scalar_kinds(self.params)):
-            channel, shape = source_shape(kind, x, self.params)
-            if variable_index(channel, self.params) == i:
-                out[s] = vp * float(shape)
-        return out
-
     # yancc evaluations made by every instance in this process, by hook: what a
     # steady solve costs, counted where it is spent (diagnostics read it)
     evaluation_counts = {"ComputePhysics": 0, "ComputePhysicsDerivatives": 0}
