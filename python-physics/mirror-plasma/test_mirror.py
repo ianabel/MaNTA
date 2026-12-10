@@ -687,3 +687,41 @@ def test_the_time_derivative_hooks_agree_with_a_difference_in_t(solver_config):
     assert MP.dSigmaFn_dt(0, point, x, t) != 0.0
     assert MP.dSources_dt(0, point, x, t) != 0.0
     assert MP.dScalarG_dt(Scalar.Current, y, ydot, absc, weights, phib, t) != 0.0
+
+
+@pytest.mark.parametrize("n0, T0", [(3e19, 400.0), (2e20, 5000.0)])
+def test_the_collision_times_do_not_move_with_the_normalisation(config, n0, T0):
+    """The physical tau_e and tau_i at a physical (n, T) -- the normalised time
+    at the normalised point, times the reference time -- must not depend on
+    n0 and T0. They did: each reference collision time took its Coulomb
+    logarithm from the other species' formula, so the logarithm reaching every
+    flux at a given point moved with the normalisation by ~2%."""
+    B = config.MagneticField
+    C_ref = PlasmaConstants(H, B)  # n0 = 1e20, T0 = 1 keV
+    C = PlasmaConstants(H, B, _n0=n0, _T0=T0)
+    n, T = 5e19, 2000.0  # m^-3, eV
+
+    def taus(C):
+        nn, TT = n / C.n0, T / C.T0eV
+        return (
+            C.ElectronCollisionTime(nn, TT) * C.ReferenceElectronCollisionTime(),
+            C.IonCollisionTime(nn, TT) * C.ReferenceIonCollisionTime(),
+        )
+
+    for got, want in zip(taus(C), taus(C_ref)):
+        assert float(got) == pytest.approx(float(want), rel=1e-12)
+
+
+def test_the_alpha_energy_is_3_5_MeV(config):
+    """TotalAlphaPower is 3.5 MeV per fusion, in the heat equation's units:
+    it was 3.5e6 * T0, i.e. 1000x too large at T0 = 1 keV. D-T, since
+    hydrogen's fusion rate is zero and 0 == 0 would pass either way."""
+    from mirror_plasma.ion_species import DeuteriumTritium
+
+    C = PlasmaConstants(DeuteriumTritium(), config.MagneticField)
+    n, pi = 1.0, 10.0  # Ti = 10 T0
+    assert float(C.FusionRate(n, pi)) > 0.0
+    expected = 3.5e6 * C.ElementaryCharge * C.FusionRate(n, pi)
+    assert float(C.TotalAlphaPower(n, pi) * C.HeatEquationNormalization()) == (
+        pytest.approx(float(expected), rel=1e-12)
+    )

@@ -81,8 +81,23 @@ class PlasmaConstants(eqx.Module):
             w = jnp.array(pickle.load(file))
             self.land = (a, w)
 
+    # NRL Formulary p. 34, n in cm^-3 and T in eV. Each species' collision time
+    # takes its Coulomb logarithm from one of these, for its reference value and
+    # for the local ratio that scales it alike. The two used to differ -- each
+    # reference took the other species' formula -- so the logarithm actually
+    # reaching a flux at a given physical (n, T) moved with n0 and T0.
+    @staticmethod
+    def CoulombLogarithm_ei(n_cgs, Te_eV):
+        # electron-ion, Te > 10 Z^2 eV
+        return 24.0 - jnp.log(n_cgs) / 2.0 + jnp.log(Te_eV)
+
+    @staticmethod
+    def CoulombLogarithm_ii(n_cgs, Ti_eV):
+        # ion-ion, one species of unit charge: 23 - ln( (2n)^1/2 T^-3/2 )
+        return 23.0 - jnp.log(2.0 * n_cgs) / 2.0 + 1.5 * jnp.log(Ti_eV)
+
     def ReferenceElectronCollisionTime(self):
-        LogLambdaRef = 24.0 - jnp.log(self.n0cgs) / 2.0 + jnp.log(self.T0eV)
+        LogLambdaRef = self.CoulombLogarithm_ei(self.n0cgs, self.T0eV)
         return (
             12.0
             * jnp.pow(jnp.pi, 1.5)
@@ -93,9 +108,7 @@ class PlasmaConstants(eqx.Module):
         )
 
     def ReferenceIonCollisionTime(self):
-        LogLambdaRef = (
-            23.0 - jnp.log(2.0) - jnp.log(self.n0cgs) / 2.0 + jnp.log(self.T0eV) * 1.5
-        )  # 23 - ln( (2n)^1/2 T^-3/2 ) from NRL pg 34
+        LogLambdaRef = self.CoulombLogarithm_ii(self.n0cgs, self.T0eV)
         return (
             12.0
             * jnp.pow(jnp.pi, 1.5)
@@ -137,22 +150,17 @@ class PlasmaConstants(eqx.Module):
     def NormalizingTime(self):
         return self.ReferenceIonCollisionTime() / self.RhoStarRef() ** 2
 
+    # The Coulomb logarithms at normalised (n, T), relative to their reference
+    # values, which ReferenceIon/ElectronCollisionTime already carry.
     def LogLambda_ii(self, ni, Ti):
-        LogLambdaRef = 24.0 - jnp.log(self.n0cgs) / 2.0 + jnp.log(self.T0eV)
-        LogLambda = 24.0 - jnp.log(self.n0cgs * ni) / 2.0 + jnp.log(self.T0eV * Ti)
-        return LogLambda / LogLambdaRef  #  really needs to know Ti as well
+        return self.CoulombLogarithm_ii(
+            self.n0cgs * ni, self.T0eV * Ti
+        ) / self.CoulombLogarithm_ii(self.n0cgs, self.T0eV)
 
     def LogLambda_ei(self, ne, Te):
-        LogLambdaRef = (
-            23.0 - jnp.log(2.0) - jnp.log(self.n0cgs) / 2.0 + jnp.log(self.T0eV) * 1.5
-        )
-        LogLambda = (
-            23.0
-            - jnp.log(2.0)
-            - jnp.log(ne * self.n0cgs) / 2.0
-            + jnp.log(Te * self.T0eV) * 1.5
-        )
-        return LogLambda / LogLambdaRef  # really needs to know Ti as well
+        return self.CoulombLogarithm_ei(
+            self.n0cgs * ne, self.T0eV * Te
+        ) / self.CoulombLogarithm_ei(self.n0cgs, self.T0eV)
 
     # Return tau_ei (Helander & Sigmar notation ) normalised to tau_ei( n0, 0 )
     # This is equal to tau_e as used in Braginskii
@@ -188,7 +196,9 @@ class PlasmaConstants(eqx.Module):
         return 1e6 * self.IonSpecies.FusionRate(self.n0cgs * n, Ti_keV)
 
     def TotalAlphaPower(self, n, pi):
-        Factor = 3.5e6 * self.T0
+        # the alpha's 3.5 MeV, in J: eV times e, not T0, which made it 1000x
+        # too large at T0 = 1 keV and moved it with the normalisation
+        Factor = 3.5e6 * self.ElementaryCharge
         return Factor * self.FusionRate(n, pi) / self.HeatEquationNormalization()
 
     def BremsstrahlungLosses(self, n, pe):
