@@ -94,6 +94,24 @@ def test_a_margin_without_a_bound_is_refused():
         MaNTA.SystemSpec([MaNTA.Field("n", bound_epsilon=1e-3)]).validate()
 
 
+def test_every_kind_of_unknown_carries_a_newton_step_limit():
+    spec = MaNTA.SystemSpec(
+        [MaNTA.Field("n", max_newton_step=0.5), MaNTA.Field("T")],
+        scalars=[MaNTA.Scalar("I", max_newton_step=2.0)],
+        aux=[MaNTA.Aux("phi", max_newton_step=1.0)],
+    )
+    spec.validate()
+    assert [v.max_newton_step for v in spec.variables] == [0.5, None]
+    assert spec.scalars[0].max_newton_step == 2.0
+    assert spec.aux[0].max_newton_step == 1.0
+
+
+@pytest.mark.parametrize("limit", [0.0, -1.0, float("nan")])
+def test_a_newton_step_limit_must_be_positive(limit):
+    with pytest.raises(ValueError, match="maxNewtonStep"):
+        MaNTA.SystemSpec([MaNTA.Field("n")], aux=[MaNTA.Aux("phi", max_newton_step=limit)]).validate()
+
+
 @pytest.mark.parametrize("bound", [MaNTA.Bound.Positive, MaNTA.Bound.NonNegative])
 def test_a_python_case_is_never_handed_a_breach(tmp_path, bound):
     free_outcome, free_least, _ = solve(tmp_path / "free", MaNTA.Bound.Uncontrolled)

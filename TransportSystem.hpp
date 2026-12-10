@@ -93,12 +93,16 @@ public:
       Called only when the plan *changes*: on the first run an instance takes
       part in, and afterwards only when a run would evaluate it differently from
       the last plan it was handed. A rerun on the same mesh, degree and
-      configuration makes no call. A change after the first is a **regrid** --
-      a new mesh, or a new degree, which adds nodes and moves the old ones -- and
-      reaches this hook only for a case whose spec's RegridPolicy is InPlace. Any
-      other case sees exactly one plan in its life: the change is refused, or,
-      where the configuration sets RebuildPhysicsOnRegrid, a driver replaces the
-      case with a new instance built from the registry (PhysicsInstance.hpp).
+      configuration makes no call. A change of the points it is evaluated at
+      after the first is a **regrid** -- a new mesh, or a new degree, which adds
+      nodes and moves the old ones -- and reaches this hook only for a case
+      whose spec's RegridPolicy is InPlace. Any other case is evaluated at one
+      set of points in its life: the change is refused, or, where the
+      configuration sets RebuildPhysicsOnRegrid, a driver replaces the case
+      with a new instance built from the registry (PhysicsInstance.hpp). A plan
+      that changes only how often those points are visited -- a steady solve
+      after a time march on the same mesh -- is no regrid, and reaches this hook
+      whatever the policy (EvaluationPlan::evaluatesAtTheSamePointsAs).
 
       Here rather than at construction, because a case is built from (config,
       grid) before any solver exists, and the degree, Superconvergent and the tau
@@ -115,11 +119,11 @@ public:
   RegridPolicy regridPolicy() const { return m_spec.regrid; }
 
   /// May this instance be evaluated according to `plan`? Always before its first
-  /// plan, and afterwards if the plan is the one it already has or the case
-  /// takes a new one in place.
+  /// plan, and afterwards if the plan evaluates it at the points its last one
+  /// did, or the case takes new ones in place.
   bool acceptsPlan(EvaluationPlan const &plan) const
   {
-    return !m_evaluationPlan || *m_evaluationPlan == plan ||
+    return !m_evaluationPlan || m_evaluationPlan->evaluatesAtTheSamePointsAs(plan) ||
            regridPolicy() == RegridPolicy::InPlace;
   }
 
@@ -492,11 +496,11 @@ public:
     return out;
   };
 
-  virtual void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS>&&  out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  virtual void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS>&&  out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
-    GlobalStateMatrix& dSigma_vals = out[0];
-    GlobalStateMatrix& dSource_vals = out[1];
-    GlobalStateMatrix& dAux_vals = out[2];
+    GlobalDerivativeArray& dSigma_vals = out[0];
+    GlobalDerivativeArray& dSource_vals = out[1];
+    GlobalDerivativeArray& dAux_vals = out[2];
     for (Index i = 0; i < nVars; i++)
     {
         dSigma(i, dSigma_vals[i], states, abscissae, time);
@@ -508,7 +512,7 @@ public:
     }
   }
 
-  virtual void dSigma(Index i, GlobalState &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  virtual void dSigma(Index i, GlobalStateDerivative &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
     for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
     {
@@ -520,13 +524,21 @@ public:
   }
 
   // Geometry does not join this batched wrapper, or dSigma's above: both loop
-  // over GlobalStateMatrix's Variable/Derivative/Flux/Aux slices, and there is
+  // over GlobalDerivativeArray's Variable/Derivative/Flux/Aux slices, and there is
   // deliberately no Geometry slice yet -- see the comment on
   // GlobalState::Geometry in State.hpp. dSigmaFn_dGeometry/dSources_dGeometry
   // are pointwise-only for now; whatever assembles the A1 coupling block calls
   // them directly rather than through here.
-  virtual void dSources(Index i, GlobalState &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  //
+  // With global scalars it also fills out's per-point scalar block from the
+  // pointwise dSources_dScalars, so the scalar coupling reaches the solver the
+  // same way for every case: through this record. A batched override that
+  // leaves the block empty is asked for dSources_dScalars point by point
+  // instead (SystemSolver::evaluateScalarCoupling).
+  virtual void dSources(Index i, GlobalStateDerivative &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
+    if (nScalars > 0)
+      out.zeroScalarDerivatives();
     for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
     {
       dSources_du(i, out.Variable(j), states[j], abscissae[j], time);
@@ -534,12 +546,14 @@ public:
       dSources_dsigma(i, out.Flux(j), states[j], abscissae[j], time);
       if (nAux > 0)
         dSources_dPhi(i, out.Aux(j), states[j], abscissae[j], time);
+      if (nScalars > 0)
+        dSources_dScalars(i, out.Scalars().col(j), states[j], abscissae[j], time);
     }
   }
 
   /*
       d(S)/d(udot) for every variable at once, into the *Variable* slice of its
-      own GlobalStateMatrix.
+      own GlobalDerivativeArray.
 
       A separate pass rather than a fourth entry in ComputePhysicsDerivatives,
       and deliberately: that array's width is part of the interface a Python or
@@ -552,14 +566,14 @@ public:
       shape dS_i/du_j has and lands in the same block of the cell matrix -- one
       factor of alpha apart. See SystemSolver::assembleCellMatrix.
   */
-  virtual void ComputeSourceTimeDerivatives(GlobalStateMatrix &out, GlobalState const &states,
+  virtual void ComputeSourceTimeDerivatives(GlobalDerivativeArray &out, GlobalState const &states,
                                             std::vector<Position> const &abscissae, Time time)
   {
     for (Index i = 0; i < nVars; ++i)
       dSourcesDot(i, out[i], states, abscissae, time);
   }
 
-  virtual void dSourcesDot(Index i, GlobalState &out, GlobalState const &states,
+  virtual void dSourcesDot(Index i, GlobalStateDerivative &out, GlobalState const &states,
                            std::vector<Position> const &abscissae, Time time)
   {
     if (!sourceReadsTimeDerivatives(i))
@@ -585,6 +599,15 @@ public:
     return 0.0;
   }
 
+  // The overload the solver calls, at the initial time t: the three-argument
+  // form above unless a case overrides this one, which it does to read the
+  // geometry -- nodalStates(y, t) is the state on the basis nodes with it
+  // filled, as ScalarG is handed it -- or the time itself.
+  virtual Value InitialScalarDerivative(Index s, const DGSoln &y, const DGSoln &dydt, Time) const
+  {
+    return InitialScalarDerivative(s, y, dydt);
+  }
+
   /*
       The global (non-spatial) scalar constraints, G_s( mu, y, dy/dt, t ) = 0.
 
@@ -600,8 +623,17 @@ public:
           multiplies.
 
         * `abscissae` gives the position of each node, for a constraint whose
-          integrand depends on x itself -- a mirror plasma's needs the magnetic
-          geometry at each point. Same vector the flux and source hooks get.
+          integrand depends on x itself.
+
+        * With a field or equilibrium model attached, `y` carries the geometry
+          at those nodes (y.GeometryMatrix(), State::geom of y[j]) -- a mirror
+          plasma's constraints integrate over V' -- the geometry the physics
+          hooks see at the same points. ScalarGPrime is then handed a dG with
+          geometry rows, and reports dG_s/d(geometry) there: that is the scalar
+          rows' coupling through the field, which a coupled Jacobian (tiers 1
+          and 2) needs whatever the case's geometryDerivatives says, since
+          ScalarG is the case's own function. A case whose constraints read no
+          geometry leaves the rows zero.
 
         * `weights` holds one quadrature weight per node, so an integral over
           the whole domain is `weights.dot(y.Variable().row(i))`. Using the
@@ -654,7 +686,7 @@ public:
       d/d(sigma DOF j of the last cell) = phiBoundary(j, 1) -- since the nodes
       need not include the endpoints.
   */
-  virtual void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot,
+  virtual void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot,
                             GlobalState const &y, GlobalState const &ydot,
                             std::vector<Position> const &abscissae, Values const &weights,
                             Matrix const &phiBoundary, Time t)
@@ -722,7 +754,7 @@ public:
     throw std::logic_error("nAux > 0 but no G derivative provided");
   }
 
-  virtual void AuxGPrime(Index i, GlobalState &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  virtual void AuxGPrime(Index i, GlobalStateDerivative &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
     for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
     {
@@ -834,6 +866,26 @@ protected:
     Vector g = Vector::Zero(nGeometryProvided);
     geometryProvider(g, y, x, t);
     s.geom() = g;
+  }
+
+  /// y on its k+1 basis nodes with the geometry there filled at time t: the
+  /// state the scalar constraints are handed, for InitialScalarDerivative to
+  /// read the same. No geometry rows with no model attached.
+  GlobalState nodalStates(DGSoln const &y, Time t) const
+  {
+    GlobalState states = y.evalOnNodes();
+    if (!geometryProvider)
+      return states;
+    states.setGeometrySlots(nGeometryProvided);
+    std::vector<Position> const points = y.getPoints();
+    Vector g(nGeometryProvided);
+    for (size_t j = 0; j < points.size(); ++j)
+    {
+      g.setZero();
+      geometryProvider(g, y, points[j], t);
+      states.setGeometry(static_cast<Index>(j), g);
+    }
+    return states;
   }
 
 public:

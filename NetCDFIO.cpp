@@ -1,5 +1,6 @@
 
 #include <ranges>
+#include <stdexcept>
 
 #include "NetCDFIO.hpp"
 #include "SystemSolver.hpp"
@@ -132,6 +133,28 @@ void NetCDFIO::SetOutputGrid(std::vector<double> const &gridpoints_)
 	SpaceVar.putVar({0}, {gridpoints.size()}, gridpoints.data());
 }
 
+void NetCDFIO::AddValues(std::string const &groupName, std::string const &name, std::string const &description,
+						 std::string const &units, std::vector<double> const &values)
+{
+	if (values.size() != gridpoints.size())
+		throw std::logic_error("NetCDFIO::AddValues: " + std::to_string(values.size()) + " values for " +
+							   std::to_string(gridpoints.size()) + " output points");
+	netCDF::NcVar newvar = data_file.getGroup(groupName).addVar(name, netCDF::NcDouble(), {TimeDim, SpaceDim});
+	newvar.putAtt("description", description);
+	if (units != "")
+		newvar.putAtt("units", units);
+	newvar.putVar({0, 0}, {1, gridpoints.size()}, values.data());
+}
+
+void NetCDFIO::AppendValues(std::string const &groupName, size_t tIndex, std::string const &name,
+							std::vector<double> const &values)
+{
+	if (values.size() != gridpoints.size())
+		throw std::logic_error("NetCDFIO::AppendValues: " + std::to_string(values.size()) + " values for " +
+							   std::to_string(gridpoints.size()) + " output points");
+	data_file.getGroup(groupName).getVar(name).putVar({tIndex, 0}, {1, gridpoints.size()}, values.data());
+}
+
 void NetCDFIO::AddGroup(std::string name, std::string description)
 {
 	NcGroup newgroup = data_file.addGroup(name);
@@ -230,8 +253,10 @@ void SystemSolver::initialiseNetCDF(std::string const &NetcdfOutputFile, size_t 
 //
 // The group, its label and the geometry slots come from whichever source of
 // geometry is attached; only a field model has DOFs to write. Geometry is read
-// through geometryAt on `y`, which for an equilibrium is the cached solve at
-// this state -- one Solve per slice, then a cache hit for every x.
+// through geometryAt on `y` at every output point at once: one Geometry call a
+// slice, on the solve's equilibrium when it is at this state and on one solved
+// for the output otherwise (outputEquilibriumAt). Without writeGeometry the
+// slots are left out and nothing is asked of the model.
 namespace
 {
 struct FieldOutputSpec
@@ -266,15 +291,15 @@ void SystemSolver::initialiseFieldOutput(NetCDFIO &file, Time tEval)
 							   fspec.dofs[f].units, y.Field(f));
 	}
 
+	if (!writeGeometry)
+		return;
+	const Matrix G = geometryAt(y, file.OutputGrid(), tEval);
 	for (Index g = 0; g < nGeom; ++g)
-		file.AddVariable(out.name, (*out.geometry)[g].name, (*out.geometry)[g].description,
-						 (*out.geometry)[g].units,
-						 [this, g, tEval](Position x)
-						 {
-							 Vector slots = Vector::Zero(nGeom);
-							 geometryAt(slots, y, x, tEval);
-							 return slots(g);
-						 });
+	{
+		const Vector row = G.row(g).transpose();
+		file.AddValues(out.name, (*out.geometry)[g].name, (*out.geometry)[g].description, (*out.geometry)[g].units,
+					   std::vector<double>(row.data(), row.data() + row.size()));
+	}
 }
 
 void SystemSolver::writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval)
@@ -290,19 +315,19 @@ void SystemSolver::writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval
 		for (Index f = 0; f < nField; ++f)
 			file.AppendToTimeSeries(name, fieldModel->getSpec().dofs[f].name, y.Field(f), tIndex);
 
+	if (!writeGeometry)
+		return;
+	const Matrix G = geometryAt(y, file.OutputGrid(), tEval);
 	for (Index g = 0; g < nGeom; ++g)
-		file.AppendToGroup(name, tIndex, geometry[g].name,
-						   [this, g, tEval](Position x)
-						   {
-							   Vector slots = Vector::Zero(nGeom);
-							   geometryAt(slots, y, x, tEval);
-							   return slots(g);
-						   });
+	{
+		const Vector row = G.row(g).transpose();
+		file.AppendValues(name, tIndex, geometry[g].name, std::vector<double>(row.data(), row.data() + row.size()));
+	}
 }
 
-void SystemSolver::WriteTimeslice(double tNew)
+void SystemSolver::WriteTimeslice(double tLabel, Time tEval)
 {
-	size_t tIndex = nc_output.AddTimeSlice(tNew);
+	size_t tIndex = nc_output.AddTimeSlice(tLabel);
 
 	if (postprocessor)
 		postprocessor->computeUStar(y);
@@ -323,9 +348,9 @@ void SystemSolver::WriteTimeslice(double tNew)
 	for (Index i = 0; i < nScalars; ++i)
 		nc_output.AppendToTimeSeries(problem->getScalarName(i), y.Scalar(i), tIndex);
 
-	writeFieldTimeslice(nc_output, tIndex, tNew);
+	writeFieldTimeslice(nc_output, tIndex, tEval);
 
-	problem->writeDiagnostics(y, dydt, tNew, nc_output, tIndex);
+	problem->writeDiagnostics(y, dydt, tEval, nc_output, tIndex);
 }
 
 // The objectives, their gradients and their adjoint states, at the end of a run

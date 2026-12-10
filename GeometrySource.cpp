@@ -16,6 +16,12 @@ GeometrySource geometrySourceFor(SolverConfig const &config, SystemSpec const &s
         throw std::invalid_argument("A run takes its geometry from one source: a field model or an "
                                     "equilibrium model, not both.");
 
+    // The earliest point at which a configured run is known to combine the
+    // three; SystemSolver::initialize refuses it again for a solver configured
+    // through the API.
+    if ((field || equilibrium) && !spec.scalars.empty() && config.solveAdjoint)
+        throw std::invalid_argument(SystemSolver::scalarGeometryAdjointRefusal());
+
     GeometrySource source;
     if (field)
     {

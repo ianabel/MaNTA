@@ -47,9 +47,17 @@ namespace detail {
 // GlobalState still does: it is the vectorised/JAX path's currency, where a
 // dict of (nPoints, nVars) arrays is what the numpy and JAX code actually
 // wants.
-template <> struct type_caster<GlobalState> {
+//
+// One caster for both kinds (State.hpp): they differ only in "Scalars". For a
+// state it is the (nScalars,) vector of global unknowns. For a derivative it
+// is d(row)/d(mu) at every point, (nPoints, nScalars), and a 1-D array there
+// -- what every derivative dict carried before it could be per point -- is
+// read as "not supplied": the block stays empty and the solver asks the
+// pointwise dSources_dScalars instead.
+template <bool PerPointScalars> struct type_caster<GlobalStateT<PerPointScalars>> {
 public:
-  PYBIND11_TYPE_CASTER(GlobalState, const_name("dict[Sequence[float]]"));
+  using Value = GlobalStateT<PerPointScalars>;
+  PYBIND11_TYPE_CASTER(Value, const_name("dict[Sequence[float]]"));
 
   bool load(handle src, bool) {
     py::dict d = py::cast<py::dict>(src);
@@ -79,9 +87,14 @@ public:
       value.setVariableDot(py::cast<Matrix>(d["VariableDot"]).transpose());
 
     auto scalars = py::cast<py::array_t<double>>(d["Scalars"]);
-    py::buffer_info info = scalars.request();
-    double *data = static_cast<double *>(info.ptr);
-    value.Scalars() = Eigen::Map<Vector>(data, info.size);
+    if constexpr (PerPointScalars) {
+      if (scalars.ndim() == 2)
+        value.Scalars() = py::cast<Matrix>(scalars).transpose();
+    } else {
+      py::buffer_info info = scalars.request();
+      double *data = static_cast<double *>(info.ptr);
+      value.Scalars() = Eigen::Map<Vector>(data, info.size);
+    }
 
     // PYBIND11_TYPE_CASTER default-constructs `value`, so its size members are
     // whatever the default constructor left them. Derive them from the arrays
@@ -92,7 +105,7 @@ public:
     return true;
   }
 
-  static handle cast(const GlobalState &src, return_value_policy /* policy */,
+  static handle cast(const Value &src, return_value_policy /* policy */,
                      handle /* parent */) {
     py::dict d;
     d["Variable"] = src.Variable().transpose();
@@ -104,7 +117,10 @@ public:
     // and an empty array when none does -- which is what a case should test if
     // it wants to know, rather than assuming the run it is in.
     d["VariableDot"] = src.VariableDot().transpose();
-    d["Scalars"] = src.Scalars();
+    if constexpr (PerPointScalars)
+      d["Scalars"] = Matrix(src.Scalars().transpose());
+    else
+      d["Scalars"] = src.Scalars();
     return d.release();
   }
 };
@@ -259,7 +275,8 @@ PYBIND11_MODULE(_manta, m) {
                        std::string units, BoundaryCondition lower,
                        BoundaryCondition upper,
                        bool source_reads_time_derivatives, VariableBound bound,
-                       std::optional<double> bound_epsilon) {
+                       std::optional<double> bound_epsilon,
+                       std::optional<double> max_newton_step) {
              return FieldSpec{std::move(name),
                               std::move(description),
                               std::move(units),
@@ -267,14 +284,16 @@ PYBIND11_MODULE(_manta, m) {
                               upper,
                               source_reads_time_derivatives,
                               bound,
-                              bound_epsilon};
+                              bound_epsilon,
+                              max_newton_step};
            }),
            py::arg("name"), py::arg("description") = "", py::arg("units") = "",
            py::arg("lower") = BoundaryCondition(BoundaryKind::Dirichlet),
            py::arg("upper") = BoundaryCondition(BoundaryKind::Dirichlet),
            py::arg("source_reads_time_derivatives") = false,
            py::arg("bound") = VariableBound::Uncontrolled,
-           py::arg("bound_epsilon") = std::optional<double>{})
+           py::arg("bound_epsilon") = std::optional<double>{},
+           py::arg("max_newton_step") = std::optional<double>{})
       .def_readwrite("bound", &FieldSpec::bound,
                      "Positive keeps u > bound_epsilon; NonNegative keeps u >= "
                      "-bound_epsilon and hands the physics max(u, 0). "
@@ -283,6 +302,10 @@ PYBIND11_MODULE(_manta, m) {
                      "The bound's margin. None takes the default: 0 for "
                      "Positive, the variable's absolute tolerance for "
                      "NonNegative.")
+      .def_readwrite("max_newton_step", &FieldSpec::maxNewtonStep,
+                     "The largest change one Newton correction may make to the value "
+                     "at any node, in its own units; a larger component is clipped "
+                     "to it. None, the default, limits nothing.")
       .def_readwrite("name", &FieldSpec::name)
       .def_readwrite("description", &FieldSpec::description)
       .def_readwrite("units", &FieldSpec::units)
@@ -296,27 +319,39 @@ PYBIND11_MODULE(_manta, m) {
 
   py::class_<ScalarSpec>(m, "Scalar")
       .def(py::init([](std::string name, std::string description,
-                       std::string units, bool differential) {
+                       std::string units, bool differential,
+                       std::optional<double> max_newton_step) {
              return ScalarSpec{std::move(name), std::move(description),
-                               std::move(units), differential};
+                               std::move(units), differential, max_newton_step};
            }),
            py::arg("name"), py::arg("description") = "", py::arg("units") = "",
-           py::arg("differential") = false)
+           py::arg("differential") = false,
+           py::arg("max_newton_step") = std::optional<double>{})
       .def_readwrite("name", &ScalarSpec::name)
       .def_readwrite("description", &ScalarSpec::description)
       .def_readwrite("units", &ScalarSpec::units)
-      .def_readwrite("differential", &ScalarSpec::differential);
+      .def_readwrite("differential", &ScalarSpec::differential)
+      .def_readwrite("max_newton_step", &ScalarSpec::maxNewtonStep,
+                     "The largest change one Newton correction may make to the "
+                     "scalar, in its own units; a larger one is clipped to it. "
+                     "None, the default, limits nothing.");
 
   py::class_<AuxSpec>(m, "Aux")
       .def(py::init([](std::string name, std::string description,
-                       std::string units) {
+                       std::string units,
+                       std::optional<double> max_newton_step) {
              return AuxSpec{std::move(name), std::move(description),
-                            std::move(units)};
+                            std::move(units), max_newton_step};
            }),
-           py::arg("name"), py::arg("description") = "", py::arg("units") = "")
+           py::arg("name"), py::arg("description") = "", py::arg("units") = "",
+           py::arg("max_newton_step") = std::optional<double>{})
       .def_readwrite("name", &AuxSpec::name)
       .def_readwrite("description", &AuxSpec::description)
-      .def_readwrite("units", &AuxSpec::units);
+      .def_readwrite("units", &AuxSpec::units)
+      .def_readwrite("max_newton_step", &AuxSpec::maxNewtonStep,
+                     "The largest change one Newton correction may make to the value "
+                     "at any node, in its own units; a larger component is clipped "
+                     "to it. None, the default, limits nothing.");
 
   // The Python half of SystemSpec.hpp's numberedFields/Scalars/Aux: a spec
   // whose entries are called Var0, Scalar0, AuxVariable0 and so on. Those are
@@ -516,7 +551,7 @@ PYBIND11_MODULE(_manta, m) {
            &TransportSystem::isUpperBoundaryDirichlet)
       .def("ComputePhysics", &TransportSystem::ComputePhysics)
       // Not exposed, for the same reason as ScalarGPrime: its output parameter
-      // is an array of GlobalStateMatrix references, which has no Python type,
+      // is an array of GlobalDerivativeArray references, which has no Python type,
       // so the bound base method was never callable from Python. A vectorised
       // subclass *overrides* it and the trampoline reaches the override
       // directly; binding it only put an unresolvable name in the stub.
@@ -581,14 +616,14 @@ PYBIND11_MODULE(_manta, m) {
            py::overload_cast<Index, State &, const State &, Position, Time>(
                &TransportSystem::AuxGPrime))
       .def("AuxGPrime_v",
-           py::overload_cast<Index, GlobalState &, GlobalState const &,
+           py::overload_cast<Index, GlobalStateDerivative &, GlobalState const &,
                              std::vector<Position> const &, Time>(
                &TransportSystem::AuxGPrime))
       .def("dSources_dPhi", &TransportSystem::dSources_dPhi)
       .def("dSigma_dPhi", &TransportSystem::dSigma_dPhi)
       .def("ScalarG", &TransportSystem::ScalarG)
       // ScalarGPrime is deliberately not exposed: its first two parameters are
-      // GlobalStateMatrix, which has no Python type, so the bound base method
+      // GlobalDerivativeArray, which has no Python type, so the bound base method
       // was never callable. Python subclasses *override* it -- the trampoline
       // reaches the override directly -- and the base default only throws.
       // Leaving it bound put an unresolvable name in the generated stub.
@@ -630,7 +665,7 @@ PYBIND11_MODULE(_manta, m) {
       .def("dgFn_dphi", &AdjointProblem::dgFn_dphi)
       .def("dg", &AdjointProblem::dg)
       // Not exposed: ComputePhysicsDerivatives, dSigma, dSources and dAux. The
-      // first takes an array of GlobalStateMatrix references, which has no
+      // first takes an array of GlobalDerivativeArray references, which has no
       // Python type, as ScalarGPrime does. The other three take a GlobalState
       // out-parameter, which crosses as a dict *copy*: the bound base wrote into
       // it and the caller never saw a value. All four are reached the other

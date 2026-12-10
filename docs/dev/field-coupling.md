@@ -75,7 +75,11 @@ only when that changes, warm-starts it from the last, and fills `State::geom`
 from it in `evaluateGeometry`. `FieldModelEquilibrium` runs any `FieldModel`
 that way -- Newton on its rows alone -- and is what `geometrySourceFromConfig`
 attaches for `"consistent"`. Four things are load-bearing. **The cache is dropped in
-`initialize()`'s unconditional part**, the `RF_cellwise` trap again: deleting
+`initialize()`'s unconditional part**, with its twin `outputEquilibriumCache`,
+which is what everything outside the residual and the Jacobian reads
+(`geometryAt`: output, diagnostics, a case's initial reads) so that none of
+them replaces the solve's warm start -- output is written at IDA's
+interpolated states, which the solve never evaluated. That is the `RF_cellwise` trap again: deleting
 that moves a reused theta-pinch run by 1.6e-8, and
 `a_reused_tier_zero_theta_pinch_solver_matches_a_fresh_one_bit_for_bit` is the
 guard (the manufactured field's linear row lands on the same bits from any warm
@@ -251,10 +255,9 @@ a field model on a case whose `SystemSpec::readsGeometry` is false
 could not reach the solution; `PlainDiffusion` in `CoupledResidualTests.cpp`
 declares it while reading nothing, on purpose, to hold the transport rows blind
 for the layout tests, and `PlainDiffusion(false)` is what the refusal is tested
-against); `nScalars > 0` with a field model (`setFieldModel` — the non-superconvergent
-`dSources_dScalars` branch builds its `State` from `DGSoln::evalOnNode`, which
-has no geometry rows, so a case reading geometry there would work with
-`Superconvergent = true` and read out of bounds with it off); a field DOF
+against); an adjoint with global scalars beside any source of geometry
+(`geometrySourceFor` for a configured run, `initialize()` for one set up
+through the API, `assembleAdjointOperator` on demand -- see below); a field DOF
 declared differential whose row carries no `d/dt` (`initialize`, naming the DOF,
 because left to IDA it is `IDA_LINESEARCH_FAIL`); a restart whose file's
 `nField` disagrees with the configured model's; and **four naming refusals that
@@ -268,6 +271,40 @@ write*, naming netCDF's source and a line number and neither MaNTA nor the
 spec. The DOF-versus-slot one is new with this layout: the two lists used to be
 written nowhere near each other and now share one group, and `checkNames`
 compares each list only with itself.
+
+**Global scalars beside a source of geometry** couple through the geometry in
+both directions, and every scalar hook sees it. `dSources_dScalars_Mat` reads
+the physics nodes (`physicsNodesAt`: geometry filled, the clamp applied) under
+both schemes -- its basis-node branch used to rebuild its `State`s from
+`DGSoln::evalOnNode`, which has no geometry rows, and read past the end of an
+empty vector. `ScalarG`, `ScalarGPrime` and `dScalarG_dt` get `scalarStatesAt`:
+the basis nodes with their geometry, copied from the physics nodes' when the two
+coincide and otherwise a second `Geometry` call on the *same* cached equilibrium
+(no second solve; `the_basis_nodes_geometry_costs_no_second_equilibrium_solve`).
+`InitialScalarDerivative` has a four-argument overload carrying `t`, which the
+Python trampoline overrides to hand the same state (`TransportSystem::nodalStates`).
+The scalar rows' coupling comes from `ScalarGPrime` itself: its `dG` has
+geometry rows (`FunctionalDerivativeArray::add(..., nGeom)`), so a `manta.jax` case,
+whose gradient is over a state that now carries `Geometry`, returns
+`dG_s/d(geometry)` with no change of its own. That is read out as
+`ScalarCouplingDerivatives::dGdGeometry` at tiers 1 and 2 and enters as C's
+scalar rows: at tier 2 chained through `dGeometry_dpsi` into `A1_scalar`
+(`scatterA1Column`, `subtractA1Times`); at tier 1 as `ReducedBlocks::scalarAg`,
+for which, under the superconvergent scheme, the coupling variable also carries
+the geometry at the basis nodes (`couplingPoints`), since the response there is
+not the response at the star nodes. Every coupled solve then composes, because
+`solveTransportJac` already borders the scalars. `GeometryDerivatives` governs
+the transport hooks only: `ScalarG` is the case's own function, and
+`Differenced` does not difference it. Three things are load-bearing. **A
+geometry source's input carries no scalars** (`geometryInputAt`): the
+equilibrium cache keys on the cell prefix and the response sees only `dx`, so a
+model reading a scalar would go stale silently; it is handed an empty vector
+instead. **The scalar rows' coupling is checked against a finite difference**
+(`ScalarGeometryTests.cpp`), with a guard that zeroing `A1_scalar` or `scalarAg`
+misses by orders more, and tier 1 is pinned to tier 2 with psi eliminated,
+scalars and all. **The adjoint is refused**: the coupled adjoint solves do not
+border the scalars and `solveBorderedAdjoint` does not couple the field, so a
+gradient would drop the share crossing between them with `G` exact.
 
 **The restart test's oracle is the raw netCDF array, not `getSolution()`.**
 `yJac` is filled through `DGSoln::copy`, which is the function that carries the

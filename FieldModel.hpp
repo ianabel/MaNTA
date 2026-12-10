@@ -39,9 +39,10 @@ public:
     // ---- Residual -------------------------------------------------------
 
     /// The constraint rows. `out` is length nFieldDOF and arrives zeroed.
-    /// `states` and `points` are the transport solution sampled on the physics
-    /// nodes -- the same GlobalState ScalarG receives -- and `weights` is one
-    /// quadrature weight per node, so Int f dx is weights.dot(f_at_nodes).
+    /// `states` and `points` are the transport solution sampled on the k+1
+    /// basis nodes -- every component, no global scalars and no geometry: the
+    /// field is a function of the transport state alone -- and `weights` is
+    /// one quadrature weight per node, so Int f dx is weights.dot(f_at_nodes).
     /// With the spec's readsTransportTimeDerivatives set, `states` also
     /// carries du/dt, read as states[j].udot(v); otherwise udot reads zero.
     ///
@@ -90,7 +91,7 @@ public:
     /// would land in the A2 coupling row at the wrong DOFs entirely, and
     /// nothing would say so -- A2 is only ever applied, never assembled or
     /// printed.
-    virtual void FieldResidualPrime(GlobalStateMatrix &dR, GlobalStateMatrix &dRdot,
+    virtual void FieldResidualPrime(FunctionalDerivativeArray &dR, FunctionalDerivativeArray &dRdot,
                                     MatrixRef dRdpsi, MatrixRef dRddpsidt,
                                     Vector const &psi, Vector const &dpsidt,
                                     GlobalState const &states, std::vector<Position> const &points,

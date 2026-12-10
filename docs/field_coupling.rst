@@ -603,7 +603,13 @@ The solver holds the answer as a **cache, not as unknowns**:
   where IDA reads it as local error; a model that cannot meet them returns
   ``false`` and is warned about, by name.
 * The geometry slots are written to the model's output group at every slice,
-  from the cached equilibrium at the slice's state.
+  at all the output points in one ``Geometry`` call. A slice is written at a
+  state the solve may never have evaluated -- IDA interpolates to the output
+  times -- and its equilibrium is then **solved for the output alone**,
+  warm-started from the solve's and cached apart from it, so a run takes the
+  same steps, bit for bit, with output on as with it off. The case's
+  diagnostics read their geometry the same way. ``WriteGeometry = false``
+  leaves the slots out, and makes no call for them.
 * **No adjoint** is solved through it, and a run asking for one -- or for the
   ``"Objective"`` steady test, which needs one -- is refused. A gradient with
   the field frozen would be wrong by the field's share: a third of the
@@ -1253,13 +1259,12 @@ solver, which contracts them into the field's share of the gradient.
 Current restrictions
 --------------------
 
-* **``nScalars > 0`` with a field model is refused**, at ``setFieldModel``. The
-  reason is a disagreement between two branches rather than a missing feature:
-  the non-superconvergent ``dSources_dScalars`` coupling builds its ``State``
-  from ``DGSoln::evalOnNode``, which has no geometry rows, while its
-  superconvergent twin reads states that already carry them — so a case reading
-  geometry there would work with ``Superconvergent = true`` and read out of
-  bounds with it off.
+* **No adjoint with global scalars beside a field**, at any tier. The forward
+  Jacobian couples the scalar rows through the geometry, but the coupled adjoint
+  solves do not border the scalars and the bordered one does not couple the
+  field, so either would drop part of the gradient with ``G`` itself right.
+  Refused when the run is configured, and by ``initialize()`` and an on-demand
+  adjoint for a solver set up through the API.
 * **A tier-2 field model cannot be written in Python.** ``FieldModel`` has no
   pybind11 class, so a Python run couples a field's own unknowns only through a
   C++ model named in the dict. A Python ``EquilibriumModel`` covers tiers 0

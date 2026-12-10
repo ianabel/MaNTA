@@ -129,7 +129,7 @@ public:
         out(0, 0) = manufacturedC(x);
     }
 
-    void FieldResidualPrime(GlobalStateMatrix &dR, GlobalStateMatrix &, MatrixRef dRdpsi,
+    void FieldResidualPrime(FunctionalDerivativeArray &dR, FunctionalDerivativeArray &, MatrixRef dRdpsi,
                             MatrixRef, Vector const &, Vector const &, GlobalState const &,
                             std::vector<Position> const &, Vector const &weights, Time) override
     {
@@ -209,7 +209,7 @@ public:
         out(0, 0) = manufacturedC(x);
     }
 
-    void FieldResidualPrime(GlobalStateMatrix &, GlobalStateMatrix &dRdot, MatrixRef dRdpsi,
+    void FieldResidualPrime(FunctionalDerivativeArray &, FunctionalDerivativeArray &dRdot, MatrixRef dRdpsi,
                             MatrixRef, Vector const &, Vector const &, GlobalState const &,
                             std::vector<Position> const &, Vector const &weights, Time) override
     {
@@ -282,7 +282,7 @@ public:
             out(0, m) = basis(m, x);
     }
 
-    void FieldResidualPrime(GlobalStateMatrix &dR, GlobalStateMatrix &, MatrixRef dRdpsi,
+    void FieldResidualPrime(FunctionalDerivativeArray &dR, FunctionalDerivativeArray &, MatrixRef dRdpsi,
                             MatrixRef, Vector const &, Vector const &, GlobalState const &,
                             std::vector<Position> const &points, Vector const &weights,
                             Time) override

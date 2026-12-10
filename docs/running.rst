@@ -90,7 +90,8 @@ With a :doc:`field model <field_coupling>` attached, both ``<stem>.nc`` and
   the way a global scalar is;
 * one **spatial variable per geometry slot**, from the spec's ``geometry``,
   sampled at the same ``OutputPoints`` positions as ``u`` at every output time —
-  these *are* functions of :math:`x`, so they are written the way ``u`` is;
+  these *are* functions of :math:`x`, so they are written the way ``u`` is —
+  unless ``WriteGeometry = false``;
 * a group attribute ``label``, the spec's name for the spatial coordinate its
   geometry is expressed against. MaNTA does not interpret it; recording it is
   what lets a reader know what the run's :math:`x` meant.
@@ -1008,7 +1009,10 @@ was frozen at ``t_initial``, as above. A fixed label is what separates the
 answer from the initial condition in the file — the alternatives do not, since
 the solver's clock never leaves ``t_initial`` on this path, and ``run_ss()``
 calls the solver with ``tFinal = 0``. So read a steady run's answer as *the last
-slice*, and do not difference the two for a rate of change.
+slice*, and do not difference the two for a rate of change. Only the stamp is
+``1``: what the slice evaluates — a case's ``writeDiagnostics`` and a field or
+equilibrium model's geometry — is evaluated at ``t_initial``, where the solve
+froze its inputs and where the ``.restart.nc`` records the same state.
 
 ``WriteDatFile`` output follows the same shape: two blocks, the second being the
 converged state.
@@ -1025,7 +1029,10 @@ Note two things about it: ``dYdt`` is still the ``t_initial`` derivative, since
 only a converged solve zeroes it, so a diagnostic hook differentiating it there
 is reading the initial condition's rate of change; and **nothing in the file
 distinguishes a failed last slice from a converged one** — the exception, the
-logged error and the exit status do.
+logged error and the exit status do. Writing that slice can fail in its own
+right, in a diagnostic hook for instance; that error is logged and the files are
+closed, and the error the run raises is still the solve's. A time-marching run
+whose ``IDASolve`` fails does the same with the state at which IDA stopped.
 
 **Running out of rejected steps is not a failure.** A solve that has had more
 than ``MaxRejectedSteps`` continuation steps rejected stops, logs a warning with

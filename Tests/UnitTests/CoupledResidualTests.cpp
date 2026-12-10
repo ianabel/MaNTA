@@ -365,7 +365,7 @@ public:
 
     // dR/dpsi is identically zero; the whole block is dR/d(dpsi/dt), which is
     // what makes B = alpha and what the refusal in initialize() checks for.
-    void FieldResidualPrime(GlobalStateMatrix &, GlobalStateMatrix &, MatrixRef,
+    void FieldResidualPrime(FunctionalDerivativeArray &, FunctionalDerivativeArray &, MatrixRef,
                             MatrixRef dRddpsidt, Vector const &, Vector const &,
                             GlobalState const &, std::vector<Position> const &,
                             Vector const &, Time) override

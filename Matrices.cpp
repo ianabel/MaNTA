@@ -143,25 +143,26 @@ void SystemSolver::dSourcedsigma_Mat( Matrix& dSourcedsigmaMatrix, DGSoln const&
 	DerivativeSubMatrix( dSourcedsigmaMatrix, &TransportSystem::dSources_dsigma, Y, I );
 }
 
-void SystemSolver::dSources_dScalars_Mat( Matrix& mat, DGSoln const& Y, Index intervalIndex, Time tEval )
+void SystemSolver::dSources_dScalars_Mat(Matrix &mat, PhysicsNodes const &nodes,
+										 GlobalDerivativeArray const *dSource, Index intervalIndex,
+										 Time tEval)
 {
-	Interval const &I( grid[ intervalIndex ] );
+	Interval const &I(grid[intervalIndex]);
 
-	// ASSERT mat.shape == ( nVars * ( k + 1) , nScalars )
-	assert( mat.rows() == nVars * ( k + 1 ) );
-	assert( mat.cols() == nScalars );
+	assert(mat.rows() == nVars * (k + 1));
+	assert(mat.cols() == nScalars);
 
 	mat.setZero();
 
 	// This is the derivative of the source term as the *residual* forms it, so
-	// it has to be built the same way the residual builds it. residual() uses
-	//
-	//     res.u += ... - InterpolateOntoBasis( I, S( nodes ) )
-	//
-	// i.e. the projection of the *interpolant* of S, so the derivative is the
-	// projection of the interpolant of dS/dmu -- the same
+	// it has to be built the same way the residual builds it: at the residual's
+	// nodes and state -- `nodes` is physicsNodesAt's, so u* on the star nodes
+	// under the superconvergent scheme, the clamp applied and the geometry
+	// filled -- and through the residual's projection, projectOntoTestSpace.
+	// That is the projection of the *interpolant* of dS/dmu, the same
 	// `Mass * (values at nodes)` form every other Jacobian block in this file
-	// uses (c.f. https://arxiv.org/pdf/1811.09667 eq 3.16ff).
+	// uses (c.f. https://arxiv.org/pdf/1811.09667 eq 3.16ff), or A9 on the star
+	// nodes.
 	//
 	// This used to integrate dS/dmu exactly by Gauss quadrature instead. The two
 	// agree only when dS/dmu is a polynomial the basis represents: for
@@ -169,62 +170,41 @@ void SystemSolver::dSources_dScalars_Mat( Matrix& mat, DGSoln const& Y, Index in
 	// the residual at k = 2 on 4 cells (falling to 6e-9 by k = 6 on 32 cells, as
 	// the interpolation error dies away). The Jacobian is never assembled, so
 	// the only symptom was degraded Newton convergence.
-	Values dSdS( nScalars );
-	Matrix nodal( nScalars, k + 1 );
-
-	for ( Index XVar = 0; XVar < nVars; XVar++ )
-	{
-		for ( Index j = 0; j < k + 1; ++j )
-		{
-			dSdS.setZero();
-			double x_j = I.fromRef( Y.getBasis().Nodes( j ) );
-			State s = Y.evalOnNode( intervalIndex, j );
-			// At the state the residual evaluated the source at: a NonNegative
-			// variable reaches it as max(u, 0) (physicsNodesAt).
-			for ( Index v : clampedVars )
-				if ( s.u( v ) < 0.0 )
-					s.u( v ) = 0.0;
-			problem->dSources_dScalars( XVar, dSdS, s, x_j, tEval );
-			nodal.col( j ) = dSdS;
-		}
-
-		for ( Index iScalar = 0; iScalar < nScalars; ++iScalar )
-		{
-			Vector vals = nodal.row( iScalar ).transpose();
-			mat.block( XVar * ( k + 1 ), iScalar, k + 1, 1 ) =
-				Y.getBasis().InterpolateOntoBasis( I, vals );
-		}
-	}
-}
-
-void SystemSolver::dSources_dScalars_StarMat(Matrix &mat, GlobalState const &states,
-											 std::vector<Position> const &points,
-											 Index intervalIndex, Time tEval)
-{
-	assert(mat.rows() == nVars * (k + 1));
-	assert(mat.cols() == nScalars);
-
-	mat.setZero();
-
-	const Index nStar = k + 2;
-	Matrix const &A9 = postprocessor->A9(intervalIndex);
-
+	//
+	// One function for both node sets, reading the states the caller already
+	// has rather than re-deriving them. The basis-node branch used to rebuild
+	// each State from DGSoln::evalOnNode and clamp it itself, which handed a
+	// case no geometry: a dSources_dScalars reading State::geom worked with
+	// Superconvergent = true and read past the end of an empty vector with it
+	// off.
+	const Index nNodes = physicsNodesPerCell();
 	Values dSdS(nScalars);
-	Matrix nodal(nScalars, nStar);
+	Matrix nodal(nScalars, nNodes);
 
+	//
+	// The nodal values come out of the batched source derivative when the case
+	// supplied them there -- the same evaluation, at the same nodes and state,
+	// that the rest of the source's Jacobian was built from -- and from the
+	// pointwise hook only when it did not.
 	for (Index XVar = 0; XVar < nVars; XVar++)
 	{
-		for (Index m = 0; m < nStar; ++m)
+		const bool batched = dSource != nullptr && (*dSource)[XVar].hasScalarDerivatives();
+		for (Index m = 0; m < nNodes; ++m)
 		{
+			const Index g = intervalIndex * nNodes + m;
+			if (batched)
+			{
+				nodal.col(m) = (*dSource)[XVar].Scalars().col(g);
+				continue;
+			}
 			dSdS.setZero();
-			const Index g = intervalIndex * nStar + m;
-			problem->dSources_dScalars(XVar, dSdS, states[g], points[g], tEval);
+			problem->dSources_dScalars(XVar, dSdS, nodes.states[g], nodes.points[g], tEval);
 			nodal.col(m) = dSdS;
 		}
 
 		for (Index iScalar = 0; iScalar < nScalars; ++iScalar)
 			mat.block(XVar * (k + 1), iScalar, k + 1, 1) =
-				A9 * Vector(nodal.row(iScalar).transpose());
+				projectOntoTestSpace(intervalIndex, I, Vector(nodal.row(iScalar).transpose()));
 	}
 }
 
@@ -566,7 +546,7 @@ for(Index Aux = 0; Aux < nAux; Aux++)
 		}
 	}
 }
-void SystemSolver::dAux_Mat(Eigen::Ref<Matrix> mat, GlobalStateMatrix& dAux, DGSoln const &Y, Index intervalIndex)
+void SystemSolver::dAux_Mat(Eigen::Ref<Matrix> mat, GlobalDerivativeArray& dAux, DGSoln const &Y, Index intervalIndex)
 {
   Interval const &I( grid[intervalIndex] );
   // Assert Mat.shape == ( nAux * ( k + 1 ), ( 3 * nVars + nAux ) * ( k + 1 ) )
