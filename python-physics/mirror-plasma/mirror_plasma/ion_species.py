@@ -13,6 +13,8 @@ VacuumPermittivity = 8.8541878128e-12
 
 class _IonSpecies(eqx.Module):
     IonMass: Float
+    # Z_i, in units of e: what the classical fluxes' U_ei divides by
+    Charge: Float
 
     def FusionRate(self, n, Ti):
         return 0.0
@@ -134,6 +136,7 @@ def _hydrogenChargeExchangeCrossSection(Energy):
 class Hydrogen(_IonSpecies):
     def __init__(self):
         self.IonMass = 1.0 * ProtonMass
+        self.Charge = 1.0
 
     @override
     def electronImpactIonizationCrossSection(self, Energy):
@@ -151,6 +154,7 @@ class Hydrogen(_IonSpecies):
 class Deuterium(_IonSpecies):
     def __init__(self):
         self.IonMass = 2.0 * ProtonMass
+        self.Charge = 1.0
 
     @override
     def electronImpactIonizationCrossSection(self, Energy):
@@ -168,6 +172,7 @@ class Deuterium(_IonSpecies):
 class DeuteriumTritium(_IonSpecies):
     def __init__(self):
         self.IonMass = 2.5 * ProtonMass
+        self.Charge = 1.0
 
     @override
     def FusionRate(self, n, Ti):

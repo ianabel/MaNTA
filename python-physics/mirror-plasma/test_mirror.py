@@ -317,7 +317,8 @@ def gamma(psi, B, C, MP):
     dpi = n * dTi + Ti * dn
     dpe = n * dTe + Te * dn
 
-    Uei = dpe / pe + (Ti / (C.Z_eff * Te)) * dpi / pi + omega * R * R / Te * domega
+    Zi = C.IonSpecies.Charge
+    Uei = dpe / pe + (Ti / (Zi * Te)) * dpi / pi + omega * R * R / (Zi * Te) * domega
     # Uei = 1.0
 
     gamma0 = (
@@ -393,7 +394,8 @@ def qe(psi, B, C, MP):
     dpi = n * dTi + Ti * dn
     dpe = n * dTe + Te * dn
 
-    Uei = dpe / pe + (Ti / (C.Z_eff * Te)) * dpi / pi + omega * R * R / Te * domega
+    Zi = C.IonSpecies.Charge
+    Uei = dpe / pe + (Ti / (Zi * Te)) * dpi / pi + omega * R * R / (Zi * Te) * domega
 
     qe0 = (C.B0**2 * C.n0 * C.T0**2) / (
         C.ElectronMass

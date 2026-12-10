@@ -294,13 +294,22 @@ class MirrorPlasma(VectorizedTransportSystem):
     # Fluxes                                                                  #
     # ======================================================================= #
 
+    @staticmethod
+    def Uei(state: MirrorPlasmaState, params: MirrorPlasmaParams):
+        """U_ei of (3.4), normalised: d ln pe/dpsi + (Ti / (Z_i Te)) alpha_i, with
+        alpha_i = d ln pi/dpsi + (m_i omega R^2 / Ti) domega/dpsi (A14, A16) --
+        so Z_i, the ion charge, divides the inertial term as well. Not Z_eff:
+        (A16) is the pure ion-electron result."""
+        Zi = params.IonSpecies.Charge
+        return (
+            state.dpedpsi / state.pe
+            + state.Ti / (Zi * state.Te) * state.dpidpsi / state.pi
+            + (state.omega * state.R**2) / (Zi * state.Te) * state.domegadpsi
+        )
+
     def Gamma(self, state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams):
         GeometricFactor = state.R**2 * state.VPrime
-        Uei = (
-            state.dpedpsi / state.pe
-            + state.Ti / (state.Te * params.Constants.Z_eff) * state.dpidpsi / state.pi
-            + (state.omega * state.R**2) / state.Te * state.domegadpsi
-        )
+        Uei = self.Uei(state, params)
         D = (
             GeometricFactor
             * state.pe
@@ -379,12 +388,7 @@ class MirrorPlasma(VectorizedTransportSystem):
 
     def qe(self, state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams):
         GeometricFactor = state.R**2 * state.VPrime
-
-        Uei = (
-            state.dpedpsi / state.pe
-            + state.Ti / (state.Te * params.Constants.Z_eff) * state.dpidpsi / state.pi
-            + (state.omega * state.R**2) / state.Te * state.domegadpsi
-        )
+        Uei = self.Uei(state, params)
 
         HeatFlux = (
             GeometricFactor
