@@ -177,16 +177,18 @@ class DeuteriumTritium(_IonSpecies):
     @override
     def FusionRate(self, n, Ti):
 
-        # c.f. H.-S. Bosch and G.M. Hale 1992 Nucl. Fusion 32 611
-        C1 = 5.65718e-12
-        C2 = 3.41267e-3
-        C3 = 1.99167e-3
-        C4 = 0.0
-        C5 = 1.05060e-5
-        C6 = 0.0
-        C7 = 0.0
-        BG = 31.3970
-        mrc2 = 937814
+        # c.f. H.-S. Bosch and G.M. Hale 1992 Nucl. Fusion 32 611, Table IV,
+        # T(d,n)4He. These were the D(d,p)T coefficients, a D-D branch,
+        # which put D-T 70-200x low across 1-50 keV.
+        C1 = 1.17302e-9
+        C2 = 1.51361e-2
+        C3 = 7.51886e-2
+        C4 = 4.60643e-3
+        C5 = 1.35000e-2
+        C6 = -1.06750e-4
+        C7 = 1.36600e-5
+        BG = 34.3827
+        mrc2 = 1124656
 
         theta = Ti / (
             1

@@ -80,7 +80,7 @@ solver_config = {
 }
 
 
-MP = MirrorPlasma(Fusion, solver_config)
+MP = MirrorPlasma(CMFX, solver_config)
 
 params = MP.params
 if params.Config.useConstantVoltage:
@@ -100,6 +100,8 @@ _final_state = State(
     np.atleast_2d(phi[-1, :]).transpose(),
     np.stack((E[-1], I[-1], Current[-1])),
     np.zeros((len(x), 4)),
+    # Geometry: no field model, so no columns -- but one row per point, for the vmap
+    np.zeros((len(x), 0)),
 )
 
 _initial_state = State(
@@ -109,6 +111,8 @@ _initial_state = State(
     np.atleast_2d(phi[0, :]).transpose(),
     np.stack((E[0], I[0], Current[0])),
     np.zeros((len(x), 4)),
+    # Geometry: no field model, so no columns -- but one row per point, for the vmap
+    np.zeros((len(x), 0)),
 )
 
 _all_states = State(
@@ -118,6 +122,7 @@ _all_states = State(
     np.atleast_3d(np.atleast_2d(phi).transpose()),
     np.stack((E, I, Current)),
     np.zeros((len(x), len(t), 4)),
+    np.zeros((len(x), len(t), 0)),
 )
 
 
@@ -126,15 +131,28 @@ final_state = jax.vmap(MirrorPlasmaState.from_state, (State.vmap_axes(), 0, None
 )
 
 
+# The fluxes with and without the artificial diffusion, from the case's own
+# sigma with the params passed in: assigning MP.params does not reach the jitted
+# ComputePhysics. Both parts of the AD go -- the constant one and the decaying
+# start-up one. sigma is the physical flux; the solution stores minus it.
 params_no_AD = eqx.tree_at(
-    lambda p: p.Config.ADFinalCoeffs,
+    lambda p: (p.Config.ADFinalCoeffs, p.Config.ADCoefficient),
     params,
-    jnp.zeros(
-        4,
-    ),
+    (jnp.zeros(4), jnp.zeros(4)),
 )
-MP.params = params_no_AD
-fluxes_no_ad = MP.ComputePhysics(_final_state.to_manta(), x, t[-1])[0]
+
+
+def final_fluxes(p):
+    return [
+        jax.vmap(
+            lambda s, xx: MP.sigma(i, s, xx, t[-1], p), in_axes=(State.vmap_axes(), 0)
+        )(_final_state, x)
+        for i in range(4)
+    ]
+
+
+fluxes_ad = final_fluxes(params)
+fluxes_no_ad = final_fluxes(params_no_AD)
 initial_state = jax.vmap(MirrorPlasmaState.from_state, (State.vmap_axes(), 0, None))(
     _initial_state, x, params
 )
@@ -184,39 +202,22 @@ fig.set_size_inches(height, height)
 
 
 fig, axs = plt.subplots(2, 2)
-ax = axs[0, 0]
-# ax.plot(r,n[0,:],label="t=0")
-ax.plot(r, -final_state.gamma, label=r"$\hat{\Gamma}$")
-ax.plot(r, fluxes_no_ad[0], label=r"$\hat{\Gamma}$ no AD")
-ax.set_box_aspect(1)
-# sol = np.array(data.groups["MMS"].variables["Var0"]);
-# ax.plot(r,sol[-1,:],label="MMS solution")
-ax.legend()
-ax.set_xlabel(r"r $(m)$")
-ax = axs[0, 1]
-ax.plot(r, -final_state.Pi, label=r"$\hat{\pi}$")
-ax.plot(r, fluxes_no_ad[1], label=r"$\hat{\pi}$ no AD")
-
-ax.set_box_aspect(1)
-ax.set_xlabel(r"r $(m)$")
-ax.legend()
-ax = axs[1, 0]
-
-ax.plot(r, -final_state.qi, label=r"$\hat{q}_i$")
-ax.plot(r, fluxes_no_ad[2], label=r"$\hat{q}_i$ no AD")
-
-ax.set_box_aspect(1)
-ax.legend()
-ax.set_xlabel(r"r $(m)$")
-# ax.set_ylabel(r"$v_\theta (m/s)$")
-ax.set_title(r"Azumuthal velocity ($km/s$)")
-
-ax = axs[1, 1]
-
-ax.plot(r, -final_state.qe, label=r"$\hat{q}_e$")
-ax.plot(r, fluxes_no_ad[3], label=r"$\hat{q}_e$ no AD")
-ax.legend()
-ax.set_xlabel(r"r $(m)$")
+flux_names = [r"$\hat{\Gamma}$", r"$\hat{\pi}$", r"$\hat{q}_i$", r"$\hat{q}_e$"]
+flux_titles = [
+    "Particle flux",
+    "Angular momentum flux",
+    "Ion heat flux",
+    "Electron heat flux",
+]
+stored = [final_state.gamma, final_state.Pi, final_state.qi, final_state.qe]
+for i, ax in enumerate(axs.flat):
+    ax.plot(r, -stored[i], label=flux_names[i] + " (solution)")
+    ax.plot(r, fluxes_ad[i], "--", label=flux_names[i] + " (recomputed)")
+    ax.plot(r, fluxes_no_ad[i], label=flux_names[i] + " without AD")
+    ax.set_box_aspect(1)
+    ax.set_xlabel(r"r $(m)$")
+    ax.set_title(flux_titles[i] + " (normalised)")
+    ax.legend()
 height = 10
 fig.set_size_inches(height, height)
 

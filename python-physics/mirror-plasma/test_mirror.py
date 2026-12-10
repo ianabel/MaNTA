@@ -606,6 +606,51 @@ def test_a_differential_scalars_constraint_reaches_a_calcic_unknown(MP):
         )
 
 
+def test_the_controller_jacobian_is_the_derivative_of_its_residual(MP):
+    """ScalarGPrime against central differences of ScalarG, entry by entry,
+    in every argument the controller reads: the scalars, their time
+    derivatives, the variables at sampled nodes and the angular-momentum flux
+    at every node. The flux one is the boundary term of the current balance:
+    ScalarG once took Pi at the first and last *nodes*, which are interior,
+    while ScalarGPrime claimed the boundary values through phiBoundary, with
+    the opposite sign -- a Jacobian that was not the residual's, and IDA's
+    corrector failing at scattered parameter values. The flux, phiBoundary and
+    t here are generic (nonzero, unequal, inside the current's ramp), so no
+    term can agree by vanishing."""
+    if MP.nScalars == 0:
+        pytest.skip("this config has no controller scalars")
+    y, ydot, absc, weights, phib, _ = scalar_hook_arguments(MP)
+    rng = np.random.default_rng(0)
+    y["Flux"] = rng.normal(size=y["Flux"].shape)
+    ydot["Scalars"] = rng.normal(size=ydot["Scalars"].shape)
+    phib = rng.normal(size=phib.shape)
+    t = 0.5
+    dG, dGdot = MP.ScalarGPrime(y, ydot, absc, weights, phib, t)
+
+    def fd(s, which, key, idx):
+        args = {"y": y, "ydot": ydot}
+        target = args[which][key]
+        h = 1e-6 * (abs(float(target[idx])) + 1.0)
+        out = []
+        for sign in (1.0, -1.0):
+            moved = {k: v.copy() for k, v in args[which].items()}
+            moved[key][idx] += sign * h
+            a = {**args, which: moved}
+            out.append(float(MP.ScalarG(s, a["y"], a["ydot"], absc, weights, phib, t)))
+        return (out[0] - out[1]) / (2 * h)
+
+    nodes = list(range(0, len(absc), max(1, len(absc) // 7))) + [len(absc) - 1]
+    checks = [("y", "Scalars", (j,)) for j in range(MP.nScalars)]
+    checks += [("ydot", "Scalars", (j,)) for j in range(MP.nScalars)]
+    checks += [("y", "Flux", (j, Channel.AngularMomentum)) for j in range(len(absc))]
+    checks += [("y", "Variable", (j, v)) for j in nodes for v in range(MP.nVars)]
+    for s in range(MP.nScalars):
+        scale = max(float(np.abs(np.asarray(a)).max()) for a in dG[s].values() if np.size(a) > 0) + 1.0
+        for which, key, idx in checks:
+            hook = float(np.asarray((dG if which == "y" else dGdot)[s][key])[idx])
+            assert hook == pytest.approx(fd(s, which, key, idx), rel=1e-5, abs=1e-7 * scale), (s, which, key, idx)
+
+
 def test_sources(psi, x, MP, B, C, VPrime, atol):
 
     mirror_state = make_mirror_state(x, MP)
@@ -656,7 +701,9 @@ def test_the_time_derivative_hooks_agree_with_a_difference_in_t(solver_config):
     CurrentDecay. The solver checks the algebraic rows the same way at every
     start and warns where they disagree; this pins all three, sources too,
     which no row of that check reaches."""
-    config = MirrorPlasmaConfig(**{**CONFIG_ARGS, "ADCoefficient": 0.1})
+    config = MirrorPlasmaConfig(
+        **{**CONFIG_ARGS, "ADCoefficient": 0.1}
+    )
     MP = MirrorPlasma(config=config, solver_config=solver_config)
     y, ydot, absc, weights, phib, _ = scalar_hook_arguments(MP)
     t, h = 2e-3, 1e-7
@@ -714,6 +761,18 @@ def test_the_collision_times_do_not_move_with_the_normalisation(config, n0, T0):
         assert float(got) == pytest.approx(float(want), rel=1e-12)
 
 
+def test_the_dt_reactivity_is_bosch_hales():
+    """D-T <sigma v> against Bosch & Hale's own table (1992, Table VIII):
+    1.136e-16 cm^3/s at 10 keV, 4.330e-16 at 20. FusionRate is n^2/4 <sigma v>
+    in cm^-3 s^-1, so n = 2 cm^-3 makes it <sigma v> itself. The D(d,p)T
+    coefficients it carried gave 5.8e-19 at 10 keV."""
+    from mirror_plasma.ion_species import DeuteriumTritium
+
+    DT = DeuteriumTritium()
+    assert float(DT.FusionRate(2.0, 10.0)) == pytest.approx(1.136e-16, rel=5e-3)
+    assert float(DT.FusionRate(2.0, 20.0)) == pytest.approx(4.330e-16, rel=5e-3)
+
+
 def test_the_alpha_energy_is_3_5_MeV(config):
     """TotalAlphaPower is 3.5 MeV per fusion, in the heat equation's units:
     it was 3.5e6 * T0, i.e. 1000x too large at T0 = 1 keV. D-T, since
@@ -727,3 +786,71 @@ def test_the_alpha_energy_is_3_5_MeV(config):
     assert float(C.TotalAlphaPower(n, pi) * C.HeatEquationNormalization()) == (
         pytest.approx(float(expected), rel=1e-12)
     )
+
+
+# ---------------------------------------------------- artificial diffusion --
+
+
+def ad_case(solver_config, final):
+    """The temperatures given a profile: the defaults are flat, and every
+    force must be nonzero for its sign to be checked."""
+    config = MirrorPlasmaConfig(
+        **{
+            **CONFIG_ARGS,
+            "ADFinalCoeffs": jnp.asarray(final),
+            "InitialIonTemperatureHeight": 0.3,
+            "InitialElectronTemperatureHeight": 0.3,
+        }
+    )
+    return MirrorPlasma(config=config, solver_config=solver_config)
+
+
+def test_the_density_diffusion_is_driven_by_the_friction_force(solver_config):
+    """Gamma's artificial diffusion is driven by n U, as the classical Gamma
+    is, not by dn/dpsi: at a point where U and dTe/dpsi vanish -- the
+    rotation shear set to cancel the pressure gradients -- the whole of
+    Gamma vanishes, the artificial part with it, though dn/dpsi does not."""
+    MP = ad_case(solver_config, [1.0, 0.0, 0.0, 0.0])
+    p, t = MP.params, 0.0
+    for x in (0.2, 0.5, 0.8):
+        state = make_mirror_state(x, MP)
+        Zi = p.IonSpecies.Charge
+        cancel = -(Zi * state.Te) / (state.omega * state.R**2) * (
+            state.dpedpsi / state.pe + state.Ti / (Zi * state.Te) * state.dpidpsi / state.pi
+        )
+        still = eqx.tree_at(lambda s: (s.domegadpsi, s.dTedpsi), state, (cancel, 0.0 * state.dTedpsi))
+        assert abs(float(MP.Uei(still, p))) < 1e-12 * abs(float(state.dpedpsi / state.pe))
+        assert float(still.dndpsi) != 0.0
+        scale = abs(float(MP.Gamma(state, x, t, p)))
+        assert scale > 0.0
+        assert abs(float(MP.Gamma(still, x, t, p))) < 1e-10 * scale
+
+
+@pytest.mark.parametrize("final", [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 1.0, 1.0]])
+def test_the_artificial_diffusion_is_diagonal_and_positive_in_the_forces(solver_config, final):
+    """Each flux's artificial part is linear in its coefficient and has the
+    sign of its own classical force (n U, d omega, d Ti, d Te), so the
+    added transport matrix is diagonal and non-negative in the forces and
+    produces no negative entropy. The density's is checked on its own:
+    Gamma's artificial part also reaches Pi and qi through their advective
+    terms, which are not diffusion."""
+    MP0, MP1, MP2 = (ad_case(solver_config, c * jnp.asarray(final)) for c in (0.0, 1.0, 2.0))
+    t = 0.0
+    fluxes = [
+        (Channel.Density, lambda M, s, x: M.Gamma(s, x, t, M.params), lambda M, s: s.n * M.Uei(s, M.params)),
+        (Channel.AngularMomentum, lambda M, s, x: M.Pi(s, x, t, M.params), lambda M, s: s.domegadpsi),
+        (Channel.IonEnergy, lambda M, s, x: M.qi(s, x, t, M.params), lambda M, s: s.dTidpsi),
+        (Channel.ElectronEnergy, lambda M, s, x: M.qe(s, x, t, M.params), lambda M, s: s.dTedpsi),
+    ]
+    for x in (0.2, 0.5, 0.8):
+        for c, flux, force in fluxes:
+            if final[c] == 0.0:
+                continue
+            s0 = make_mirror_state(x, MP0)
+            base = float(flux(MP0, s0, x))
+            d1 = float(flux(MP1, make_mirror_state(x, MP1), x)) - base
+            d2 = float(flux(MP2, make_mirror_state(x, MP2), x)) - base
+            f = float(force(MP0, s0))
+            assert f != 0.0, (x, c)
+            assert d1 * f > 0.0, (x, c)
+            assert d2 == pytest.approx(2.0 * d1, rel=1e-8), (x, c)

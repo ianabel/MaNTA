@@ -15,6 +15,7 @@ from .parallel_physics import (
 )
 
 from .sources import source_registry, sink_registry
+from . import artificial_diffusion
 
 from functools import partial
 
@@ -318,9 +319,7 @@ class MirrorPlasma(VectorizedTransportSystem):
 
         G = D * (
             Uei - 3.0 / 2.0 * state.dTedpsi / state.Te
-        ) + GeometricFactor * state.dndpsi * self.ArtificialDiffusion(
-            t, params, Channel.Density
-        )
+        ) + artificial_diffusion.bracket(state, Channel.Density, state.n * Uei, t, params)
 
         return (
             G
@@ -338,8 +337,8 @@ class MirrorPlasma(VectorizedTransportSystem):
             * state.pi
             / params.Constants.IonCollisionTime(state.n, state.Ti)
             * state.domegadpsi
-        ) + GeometricFactor * state.domegadpsi * self.ArtificialDiffusion(
-            t, params, Channel.AngularMomentum
+        ) + artificial_diffusion.bracket(
+            state, Channel.AngularMomentum, state.domegadpsi, t, params
         )
 
         Pi_out = (
@@ -368,9 +367,7 @@ class MirrorPlasma(VectorizedTransportSystem):
             / params.Constants.IonCollisionTime(state.n, state.Ti)
             * state.dTidpsi
             / state.Ti
-        ) + GeometricFactor * state.dTidpsi * self.ArtificialDiffusion(
-            t, params, Channel.IonEnergy
-        )
+        ) + artificial_diffusion.bracket(state, Channel.IonEnergy, state.dTidpsi, t, params)
 
         qi_out = (
             params.Constants.qi0() * HeatFlux
@@ -396,21 +393,14 @@ class MirrorPlasma(VectorizedTransportSystem):
             * state.Te
             / params.Constants.ElectronCollisionTime(state.n, state.Te)
             * (4.66 * state.dTedpsi / state.Te - 3.0 / 2.0 * Uei)
-        ) + GeometricFactor * state.dTedpsi * self.ArtificialDiffusion(
-            t, params, Channel.ElectronEnergy
+        ) + artificial_diffusion.bracket(
+            state, Channel.ElectronEnergy, state.dTedpsi, t, params
         )
 
         return (
             params.Constants.qe0()
             / params.Constants.HeatEquationNormalization()
             * HeatFlux
-        )
-
-    def ArtificialDiffusion(self, t, params: MirrorPlasmaParams, channel: Channel):
-        return (
-            jnp.exp(-t / params.Config.ADDecayRates[channel])
-            * params.Config.ADCoefficient
-            + params.Config.ADFinalCoeffs[channel]
         )
 
     # ======================================================================= #
@@ -505,7 +495,12 @@ class MirrorPlasma(VectorizedTransportSystem):
     def TotalCurrent(self, states: MirrorPlasmaState, integrator, t):
         Vp = jax.vmap(self.params.MagneticField.VPrime)(self.points)
         dPsi = integrator(1.0 / Vp)
-        deltaPi = states.Pi[-1] - states.Pi[0]
+        # Pi at the two ends of the domain, through the first and last cells'
+        # basis functions: the nodes are strictly interior, so Pi[0] and
+        # Pi[-1] are not boundary values. ScalarGPrime differentiates this
+        # with jax.grad, so the two agree by construction.
+        k1 = integrator.phiL().shape[0]
+        deltaPi = jnp.dot(states.Pi[-k1:], integrator.phiR()) - jnp.dot(states.Pi[:k1], integrator.phiL())
 
         sin = eqx.tree_at(lambda s: s.Scalars, states, jnp.zeros(states.Scalars.shape))
 
@@ -640,12 +635,9 @@ class MirrorPlasma(VectorizedTransportSystem):
             lambda s: s.Scalars, states_dot, states_dot.Scalars[0, :]
         )
 
-        tfac = jnp.tanh(t / self.params.Config.CurrentDecay)
         sArgs = (self.nVars, self.nAux, self.nScalars, len(self.points))
         sZero = State.make_zero(*sArgs)
 
-        varshape = (len(self.points),)
-        _zeros = jnp.zeros(varshape)
         """
         Error
         """
@@ -677,16 +669,6 @@ class MirrorPlasma(VectorizedTransportSystem):
         derivs_dt_Current = jax.grad(self._ScalarG, argnums=2)(
             Scalar.Current, sin, states_dot_, integrator, t
         )
-
-        dPsi = integrator(1.0 / states.VPrime)
-        _flux_L = -1.0 / dPsi * integrator.phiL() * tfac
-        _flux_R = 1.0 / dPsi * integrator.phiR() * tfac
-        _flux = jnp.concatenate(
-            [_flux_L, jnp.zeros(((self.nCells - 2) * (self.k + 1),)), _flux_R]
-        )
-        _flux = jnp.stack([_zeros, _flux, _zeros, _zeros]).transpose()
-        # set fluxes
-        derivs_Current = eqx.tree_at(lambda s: s.Flux, derivs_Current, _flux)
 
         return [
             [derivs_Error, derivs_Integral, derivs_Current],

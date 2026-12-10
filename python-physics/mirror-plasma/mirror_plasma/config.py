@@ -35,7 +35,7 @@ class MirrorPlasmaConfig(eqx.Module):
     MirrorRatio: Float
     NeutralDensity: Float
     useNeutralsModel: Bool = eqx.field(static=True)
-    ADCoefficient: Float
+    ADCoefficient: Float[ArrayLike, "4"]
     ADDecayRates: Float[ArrayLike, "..."]
     ADFinalCoeffs: Float[ArrayLike, "..."]
     MagneticField: _MagneticField
@@ -78,7 +78,7 @@ class MirrorPlasmaConfig(eqx.Module):
         NeutralDensity: Float = 1e13,
         useNeutralsModel: Bool = False,
         # Artificial diffusion
-        ADCoefficient: Float = 0.0,
+        ADCoefficient: Float | Float[ArrayLike, "4"] = 0.0,
         ADDecayRates: Float[ArrayLike, "..."] = 0.1 * jnp.ones((4,)),
         ADFinalCoeffs: Float[ArrayLike, "..."] = 1e-2 * jnp.ones((4,)),
         # Normalizations
@@ -111,7 +111,8 @@ class MirrorPlasmaConfig(eqx.Module):
         self.MirrorRatio = MirrorRatio
         self.NeutralDensity = NeutralDensity
         self.useNeutralsModel = useNeutralsModel
-        self.ADCoefficient = ADCoefficient
+        # one start-up coefficient per channel; a scalar means the same in all four
+        self.ADCoefficient = jnp.broadcast_to(jnp.asarray(ADCoefficient, dtype=float), (4,))
         self.ADDecayRates = ADDecayRates
         self.ADFinalCoeffs = ADFinalCoeffs
         self.IonSpecies = IonSpecies
