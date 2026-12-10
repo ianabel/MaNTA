@@ -16,6 +16,7 @@ from mirror_plasma.plasma_state import (
     MirrorPlasmaState,
     MirrorPlasmaParams,
     Channel,
+    Scalar,
 )
 from mirror_plasma.parallel_physics import CentrifugalPotential, InitialPhiValue
 from mirror_plasma.parallel_physics import (
@@ -41,12 +42,12 @@ def solver_config():
     n = 21
     return {
         "OutputFilename": "mirror",
-        "Polynomial_degree": k,
-        "Grid_size": n,
+        "PolynomialDegree": k,
+        "GridSize": n,
         "tau": 0.1,
-        "Lower_boundary": 0.0,
-        "Upper_boundary": 1.0,
-        "Relative_tolerance": 1e-3,
+        "LowerBoundary": 0.0,
+        "UpperBoundary": 1.0,
+        "RelativeTolerance": 1e-3,
         "MinStepSize": 1e-10,
         "delta_t": 0.1,
     }
@@ -643,3 +644,46 @@ def test_the_ambipolar_potential_takes_limited_newton_steps(config):
     assert phi.name == "AmbipolarPhi"
     assert phi.max_newton_step == AMBIPOLAR_PHI_MAX_STEP
     assert all(v.max_newton_step is None for v in buildSpec(config).variables)
+
+
+def test_the_time_derivative_hooks_agree_with_a_difference_in_t(solver_config):
+    """dSigmaFn_dt, dSources_dt and dScalarG_dt against a central difference
+    in t of the function each differentiates, at a t inside every ramp: the
+    artificial diffusion's decay (switched on here -- the closed-form flux
+    tests switch it off), the start-up sources' 0.01, and the controller's
+    CurrentDecay. The solver checks the algebraic rows the same way at every
+    start and warns where they disagree; this pins all three, sources too,
+    which no row of that check reaches."""
+    config = MirrorPlasmaConfig(**{**CONFIG_ARGS, "ADCoefficient": 0.1})
+    MP = MirrorPlasma(config=config, solver_config=solver_config)
+    y, ydot, absc, weights, phib, _ = scalar_hook_arguments(MP)
+    t, h = 2e-3, 1e-7
+
+    def agrees(hook, value, scale):
+        fd = (value(t + h) - value(t - h)) / (2 * h)
+        assert hook == pytest.approx(fd, rel=1e-5, abs=1e-8 * scale)
+
+    for j in (0, len(absc) // 2, len(absc) - 1):
+        point = {k: v[j] if k != "Scalars" else v for k, v in y.items()}
+        state = State.from_manta(point)
+        x = absc[j]
+        for i in range(MP.nVars):
+            for name, f in (("dSigmaFn_dt", MP.sigma), ("dSources_dt", MP.source)):
+                agrees(
+                    getattr(MP, name)(i, point, x, t),
+                    lambda tt: float(f(i, state, x, tt, MP.params)),
+                    abs(float(f(i, state, x, t, MP.params))) + 1.0,
+                )
+
+    G = lambda s, tt: float(MP.ScalarG(s, y, ydot, absc, weights, phib, tt))
+    for s in range(MP.nScalars):
+        agrees(
+            MP.dScalarG_dt(s, y, ydot, absc, weights, phib, t),
+            lambda tt: G(s, tt),
+            abs(G(s, t)) + 1.0,
+        )
+
+    # and t really is in them, so agreeing is not 0 == 0
+    assert MP.dSigmaFn_dt(0, point, x, t) != 0.0
+    assert MP.dSources_dt(0, point, x, t) != 0.0
+    assert MP.dScalarG_dt(Scalar.Current, y, ydot, absc, weights, phib, t) != 0.0

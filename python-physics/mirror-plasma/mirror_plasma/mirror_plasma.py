@@ -20,6 +20,7 @@ from functools import partial
 
 from manta.jax import (
     InitialScalarDerivative_Decorator,
+    MaNTA_Decorator,
     ScalarG_Decorator,
     ScalarGPrime_Decorator,
     State,
@@ -141,14 +142,14 @@ class MirrorPlasma(VectorizedTransportSystem):
         self.upper_bcs = jnp.array([f.upper == MaNTA.Dirichlet for f in spec.variables])
 
         self.params = MirrorPlasmaParams.make(config)
-        self.nCells = solver_config["Grid_size"]
-        self.k = solver_config["Polynomial_degree"]
-        if "Grid_points" in solver_config:
-            self.points = MaNTA.getNodes(solver_config["Grid_points"], self.k)
+        self.nCells = solver_config["GridSize"]
+        self.k = solver_config["PolynomialDegree"]
+        if "GridPoints" in solver_config:
+            self.points = MaNTA.getNodes(solver_config["GridPoints"], self.k)
         else:
             self.points = MaNTA.getNodes(
-                solver_config["Lower_boundary"],
-                solver_config["Upper_boundary"],
+                solver_config["LowerBoundary"],
+                solver_config["UpperBoundary"],
                 self.nCells,
                 self.k,
             )
@@ -443,6 +444,48 @@ class MirrorPlasma(VectorizedTransportSystem):
         for sink in sink_registry[Channel.ElectronEnergy]:
             S -= sink(state, x, t, params)
         return S
+
+    # ======================================================================= #
+    # Explicit time derivatives                                               #
+    # ======================================================================= #
+
+    # d/dt at fixed state, each the jax.grad in t of the hook it differentiates,
+    # so there is no second formula to keep in step with the first. The case
+    # depends on t explicitly through the decaying artificial diffusion (every
+    # flux; Pi and qi through their advective Gamma too), the start-up particle
+    # and heat sources and what is built on them, and the voltage controller's
+    # InitialCurrent(t) and tanh(t / CurrentDecay). The aux constraint and the
+    # boundaries do not, so dAuxG_dt and the boundary pair are left zero.
+    #
+    # The solver reads them for the consistent y' at a start: the sigma rows
+    # and the algebraic scalars (VoltageError, RadialCurrent) take G_t from
+    # here. Undeclared, it differences the residual in t instead and warns.
+
+    @MaNTA_Decorator
+    def dSigmaFn_dt(self, index, state, x, t):
+        return float(self._dSigmaFn_dt(index, state, x, t))
+
+    @partial(jax.jit, static_argnames=("self",))
+    def _dSigmaFn_dt(self, index, state, x, t):
+        return jax.grad(self.sigma, argnums=3)(index, state, x, t, self.params)
+
+    @MaNTA_Decorator
+    def dSources_dt(self, index, state, x, t):
+        return float(self._dSources_dt(index, state, x, t))
+
+    @partial(jax.jit, static_argnames=("self",))
+    def _dSources_dt(self, index, state, x, t):
+        return jax.grad(self.source, argnums=3)(index, state, x, t, self.params)
+
+    @ScalarG_Decorator
+    def dScalarG_dt(self, i, states_, states_dot_, integrator, t):
+        return float(self._dScalarG_dt(i, states_, states_dot_, integrator, t))
+
+    @partial(jax.jit, static_argnames=("self",))
+    def _dScalarG_dt(self, i, states_, states_dot_, integrator, t):
+        return jax.grad(self._ScalarG, argnums=4)(
+            i, states_, states_dot_, integrator, t
+        )
 
     # ======================================================================= #
     # Scalars                                                                 #
