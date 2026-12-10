@@ -325,3 +325,25 @@ def test_the_source_scalar_coupling_comes_from_the_batched_derivative(
     np.testing.assert_allclose(
         np.asarray(gradients["G_p"]), G_p_ref, rtol=0.0, atol=1e-10 * np.abs(G_p_ref).max()
     )
+
+
+class WithoutPointwiseCoupling(VectorizedScalars):
+    """VectorizedScalars with no dSources_dScalars at all -- not overridden to
+    raise, but absent, as pybind11's lookup sees it. A case supplying
+    ComputePhysics and ComputePhysicsDerivatives carries dS/dmu per point in
+    its source dicts, so the pointwise hook is optional and the case must be
+    accepted without it."""
+
+    def __getattribute__(self, name):
+        if name == "dSources_dScalars":
+            raise AttributeError(name)
+        return super().__getattribute__(name)
+
+
+def test_a_vectorised_case_need_not_define_dSources_dScalars(tmp_path):
+    points = physics_points(False)
+    G, _ = run(
+        WithoutPointwiseCoupling(points, False), tmp_path / "absent", False
+    ).getAdjointGradients()
+    G_ref, _ = oracle(False, False, tmp_path)
+    assert float(np.asarray(G)[0]) == pytest.approx(G_ref, rel=1e-12)
