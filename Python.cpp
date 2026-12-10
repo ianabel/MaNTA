@@ -622,6 +622,9 @@ PYBIND11_MODULE(_manta, m) {
       .def("dSources_dPhi", &TransportSystem::dSources_dPhi)
       .def("dSigma_dPhi", &TransportSystem::dSigma_dPhi)
       .def("ScalarG", &TransportSystem::ScalarG)
+      // Its explicit time derivative: zero unless a case overrides it, like
+      // the pointwise _dt hooks above.
+      .def("dScalarG_dt", &TransportSystem::dScalarG_dt)
       // ScalarGPrime is deliberately not exposed: its first two parameters are
       // GlobalDerivativeArray, which has no Python type, so the bound base method
       // was never callable. Python subclasses *override* it -- the trampoline

@@ -420,3 +420,56 @@ def test_a_scalar_system_missing_its_hooks_is_reported(tmp_path):
 
     message = str(excinfo.value)
     assert "Scalar" in message or "nScalars" in message, message
+
+
+# ------------------------------------------- explicit time dependence of G --
+
+RAMP = 0.7
+
+
+class RampedScalar(ScalarDiffusion):
+    """ScalarDiffusion with a constraint programmed in time:
+    G_0 = mu - int u dx - RAMP t, so dG_0/dt = -RAMP at fixed state. The row is
+    algebraic, so the consistent y' at the start reads that G_t."""
+
+    def __init__(self):
+        super().__init__()
+        self.calls["dScalarG_dt"] = 0
+
+    def ScalarG(self, s, states, states_dot, abscissae, weights, phi_boundary, t):
+        return (
+            super().ScalarG(s, states, states_dot, abscissae, weights, phi_boundary, t)
+            - RAMP * t
+        )
+
+
+class RampedScalarDeclared(RampedScalar):
+    def dScalarG_dt(self, s, states, states_dot, abscissae, weights, phi_boundary, t):
+        self.calls["dScalarG_dt"] += 1
+        return -RAMP
+
+
+DISAGREE = "explicit time derivatives"
+
+
+@pytest.mark.parametrize("declared", [False, True], ids=["undeclared", "declared"])
+def test_a_python_dScalarG_dt_is_reached(tmp_path, capfd, declared):
+    """A Python case can declare its scalar constraint's explicit time
+    dependence. Undeclared, the solver's check against a difference of the
+    residual in t catches the scalar row, warns and uses the difference;
+    declared, the hook is called and agrees, and there is nothing to warn of.
+    The undeclared run is what shows the check sees this row at all, so the
+    declared one's silence means something."""
+    system = RampedScalarDeclared() if declared else RampedScalar()
+    runner = MaNTA.Runner(system)
+    runner.configure(scalar_config(tmp_path))
+    runner.run(0.5)
+
+    log = capfd.readouterr()
+    log = log.out + log.err
+    assert np.all(np.isfinite(np.asarray(runner.getSolution(0, XS))))
+    if declared:
+        assert system.calls["dScalarG_dt"] > 0
+        assert DISAGREE not in log, log
+    else:
+        assert DISAGREE in log, log

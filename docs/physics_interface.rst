@@ -761,7 +761,8 @@ do not depend on time, and that is most of them. ``ComputePhysicsTimeDerivatives
 is the batched form, in ``ComputePhysics``'s layout, and loops over the
 pointwise hooks unless a case overrides it. A field model's counterpart is
 ``FieldModel::dFieldResidual_dt``. A Python case defines any of the pointwise
-ones and the boundary pair as methods of the same names; absent, they are zero.
+ones, the boundary pair and ``dScalarG_dt`` as methods of the same names;
+absent, they are zero.
 
 What reads them is the solver's :math:`\partial F/\partial t` at fixed state,
 assembled exactly as the residual is. Its algebraic rows are the :math:`G_t` in

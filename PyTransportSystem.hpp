@@ -26,11 +26,12 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 2> required_
     {"SigmaFn", "SigmaFn_v"}, {"Sources", "Sources_v"}}};
 
 // Looked up, used when present, and silently zero when not.
-constexpr std::array<std::string_view, 12> optional_derivative_names = {
+constexpr std::array<std::string_view, 13> optional_derivative_names = {
     "dSigmaFn_du",        "dSigmaFn_dq",        "dSources_du",
     "dSources_dq",        "dSources_dsigma",    "dSources_dudot",
     "dSigmaFn_dGeometry", "dSources_dGeometry", "dAuxG_dGeometry",
-    "dSigmaFn_dt",        "dSources_dt",        "dAuxG_dt"};
+    "dSigmaFn_dt",        "dSources_dt",        "dAuxG_dt",
+    "dScalarG_dt"};
 
 constexpr std::array<std::string_view, 2> required_method_names_vectorized = {
     "ComputePhysics", "ComputePhysicsDerivatives"};
@@ -761,6 +762,27 @@ public:
 
     return override_for("ScalarG")(s, y, ydot, abscissae, weights, phiBoundary, t)
         .cast<Value>();
+  }
+
+  // ScalarG's explicit time derivative, every other argument held fixed.
+  // Optional like the pointwise _dt hooks: absent, it is zero, the base's
+  // answer. A scalar constraint programmed in time -- a controller switched on
+  // by a ramp in t -- has an algebraic row whose G_t the consistent y' needs,
+  // and without this a Python case had no way to declare it.
+  Value dScalarG_dt(Index s, GlobalState const &y, GlobalState const &ydot,
+                    std::vector<Position> const &abscissae, Values const &weights,
+                    Matrix const &phiBoundary, Time t) override {
+    if (!initialized)
+      initializeOverrides();
+    try {
+      py::gil_scoped_acquire gil;
+      if (auto *f = optional_override("dScalarG_dt"))
+        return (*f)(s, y, ydot, abscissae, weights, phiBoundary, t).cast<Value>();
+      return 0.0;
+    } catch (const std::exception &e) {
+      throw std::runtime_error(std::string("Error occurred when trying to calculate dScalarG_dt: ") +
+                               e.what());
+    }
   }
 
   void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot, GlobalState const &y,
