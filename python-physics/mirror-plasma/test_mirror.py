@@ -24,6 +24,7 @@ from mirror_plasma.parallel_physics import (
     ElectronPastukhovLossRate,
     Xi_i,
 )
+from mirror_plasma.sources import ViscousHeating
 from desc.backend import tree_unstack
 from scipy.special import gammaincc
 
@@ -60,7 +61,11 @@ CONFIG_ARGS = {
     "Rmin": 0.1,
     "Rmax": 0.4,
     "MagneticFieldStrength": 0.34,
+    # No artificial diffusion: the closed-form fluxes below have none. Both
+    # parts must be zero -- ADFinalCoeffs is the floor the decaying
+    # ADCoefficient term relaxes to, and defaults to 1e-2 in every channel.
     "ADCoefficient": 0.0,
+    "ADFinalCoeffs": jnp.zeros((4,)),
 }
 
 
@@ -585,7 +590,12 @@ def test_a_differential_scalars_constraint_reaches_a_calcic_unknown(MP):
     for s, spec in enumerate(MP.spec.scalars):
         if not spec.differential:
             continue
-        reach = max(float(np.abs(np.asarray(v)).max()) for v in dGdot[s].values())
+        # empty entries (an absent VariableDot or Geometry) reach nothing
+        reach = max(
+            float(np.abs(a).max())
+            for a in map(np.asarray, dGdot[s].values())
+            if a.size > 0
+        )
         assert reach > 0.0, (
             f"scalar {s} ({spec.name}) is declared differential, but its "
             f"constraint contains no time derivative -- IDACalcIC cannot "
@@ -606,7 +616,7 @@ def test_sources(psi, x, MP, B, C, VPrime, atol):
     Compute values from MirrorPlasma
     """
     viscous_heating = C.HeatEquationNormalization() * jax.vmap(
-        MP.ViscousHeating, in_axes=(MirrorPlasmaState.vmap_axes(), 0, None, None)
+        ViscousHeating, in_axes=(MirrorPlasmaState.vmap_axes(), 0, None, None)
     )(mirror_state, x, 0.0, MP.params)
 
     """

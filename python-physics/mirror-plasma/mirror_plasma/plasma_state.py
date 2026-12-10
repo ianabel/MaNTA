@@ -172,19 +172,16 @@ class MirrorPlasmaState(eqx.Module):
         dpidpsi = 2.0 / 3.0 * state.Derivative[Channel.IonEnergy] * VPrime
         dpedpsi = 2.0 / 3.0 * state.Derivative[Channel.ElectronEnergy] * VPrime
 
-        # dndt is only populated when passed to the sources
+        # dndt is only populated when passed to the sources. Absent, it is None
+        # (the batched decorators partition empty leaves out) or an empty array
+        # (manta.jax's State defaults VariableDot to zeros((0, 0))); its size
+        # is static, so a Python branch is fine under jit and vmap.
+        VariableDot = state.VariableDot
         dndt = (
-            state.VariableDot[Channel.Density] if state.VariableDot is not None else 0.0
+            VariableDot[Channel.Density]
+            if VariableDot is not None and jnp.size(VariableDot) > 0
+            else 0.0
         )
-        # if state.VariableDot is not None:
-        #
-        #
-        # dndt = jax.lax.cond(
-        #     state.VariableDot.size == 0,
-        #     lambda _: 0.0,
-        #     lambda arr: arr[Channel.Density],
-        #     state.VariableDot,
-        # )
         dTidpsi = (dpidpsi - dndpsi * Ti) / n
         dTedpsi = (dpedpsi - dndpsi * Te) / n
 
