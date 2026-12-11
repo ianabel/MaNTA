@@ -329,7 +329,7 @@ class PlasmaConstants(eqx.Module):
                 * jnp.exp(-(vtheta**2 + 2 * vtheta * x))
             )
 
-        def IntegrandLandremann(x, XS):
+        def IntegrandLandreman(x, XS):
             def mDensity(V):
                 return jnp.ones(V.shape)
 
@@ -355,7 +355,7 @@ class PlasmaConstants(eqx.Module):
         XS = CrossSection(Energy) * 1e-4
 
         integrand = jax.lax.cond(
-            jax.lax.le(vtheta, 4.0), IntegrandLandremann, IntegrandHermite, x, XS
+            jax.lax.le(vtheta, 4.0), IntegrandLandreman, IntegrandHermite, x, XS
         )
 
         I = jnp.dot(integrand, w)

@@ -23,7 +23,7 @@ CMFX_ARGS = dict(
     ParticleSourceHeight=10.0,
     ParticleSourceWidth=0.1,
     ParticleSourceCenter=0.2,
-    MagneticFieldSlope=0.0,
+    MagneticFieldSlope=0.2,
     PlasmaVoltage=75e3,
     # IonSpecies=Deuterium(),
     # Gamma's artificial diffusion is driven by n U (artificial_diffusion.py):
@@ -31,7 +31,8 @@ CMFX_ARGS = dict(
     # default and at 43 cells of degree 7; 0.01 at the start failed there.
     ADCoefficient=0.001,
     ADDecayRates=0.5 * np.ones((4,)),
-    ADFinalCoeffs=[0.001, 0.001, 0.001, 0.1],
+    ADLarmor=0.1,
+    ADFinalCoeffs=[0.001, 0.01, 0.01, 0.01],
 )
 CMFX = MirrorPlasmaConfig(**CMFX_ARGS)
 

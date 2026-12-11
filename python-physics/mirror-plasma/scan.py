@@ -119,8 +119,9 @@ def solver_config(cells, degree, grid="cheb"):
         "GridSize": cells,
         "tau": 100.0,
         "LowerBoundary": 0.0,
+        "SteadyStateSolver": "TimeMarch",
         "UpperBoundary": 1.0,
-        "RelativeTolerance": 1e-2,
+        "RelativeTolerance": 1e-3,
         "AbsoluteTolerance": [1e-6],
         "MinStepSize": 1e-12,
         "delta_t": 0.1,
@@ -142,7 +143,9 @@ def run_point(spec):
 
     MP = MirrorPlasma(
         MirrorPlasmaConfig(**point_args(spec)),
-        solver_config=solver_config(spec["cells"], spec["degree"], spec.get("grid", "cheb")),
+        solver_config=solver_config(
+            spec["cells"], spec["degree"], spec.get("grid", "cheb")
+        ),
     )
     error = None
     try:
@@ -154,8 +157,14 @@ def run_point(spec):
             t_end = float(d["t"][-1])
     except Exception as e:
         t_end, error = float("nan"), error or f"no output: {e}"
-    status = "ok" if t_end >= spec["tfinal"] * (1 - 1e-6) else "failed"
-    Path("result.json").write_text(json.dumps({"status": status, "error": error, "t_end": t_end}))
+    if spec["tfinal"] is None:  # a steady solve: no target time to compare
+        reached = error is None and np.isfinite(t_end)
+    else:
+        reached = t_end >= spec["tfinal"] * (1 - 1e-6)
+    status = "ok" if reached else "failed"
+    Path("result.json").write_text(
+        json.dumps({"status": status, "error": error, "t_end": t_end})
+    )
 
 
 # ----------------------------------------------------------- the scan --
@@ -167,18 +176,44 @@ def launch(spec, workdir, timeout, memory_max):
     (workdir / "point.json").write_text(json.dumps(spec, indent=1))
     result = workdir / "result.json"
     result.unlink(missing_ok=True)
-    cmd = [sys.executable, str(Path(__file__).resolve()), "_point", str(workdir / "point.json")]
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "_point",
+        str(workdir / "point.json"),
+    ]
     if memory_max:
-        cmd = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={memory_max}"] + cmd
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(HERE), os.environ.get("PYTHONPATH", "")])}
+        cmd = [
+            "systemd-run",
+            "--user",
+            "--scope",
+            "--quiet",
+            "-p",
+            f"MemoryMax={memory_max}",
+        ] + cmd
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(HERE), os.environ.get("PYTHONPATH", "")]),
+    }
     t0 = time.time()
     try:
         with open(workdir / "log.txt", "w") as log:
-            p = subprocess.run(cmd, cwd=workdir, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
+            p = subprocess.run(
+                cmd,
+                cwd=workdir,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=timeout,
+            )
         if result.exists():
             res = json.loads(result.read_text())
         else:
-            res = {"status": "crashed", "error": f"exit code {p.returncode}, no result; see log.txt", "t_end": float("nan")}
+            res = {
+                "status": "crashed",
+                "error": f"exit code {p.returncode}, no result; see log.txt",
+                "t_end": float("nan"),
+            }
     except subprocess.TimeoutExpired:
         res = {"status": "timeout", "error": f"over {timeout} s", "t_end": float("nan")}
     res["seconds"] = time.time() - t0
@@ -196,25 +231,49 @@ def cmd_run(a):
     if (root / "scan.json").exists() and not a.force:
         sys.exit(f"{root} already holds a scan; --force to overwrite it")
     grid_nodes(a.cells, a.grid)  # a bad grid fails here, not in every child
-    base = {"base": a.config, "fixed": fixed, "names": names, "tfinal": a.tfinal,
-            "cells": a.cells, "degree": a.degree, "grid": a.grid}
-    point_args({**base, "values": [ax[0] for ax in axes]})  # a bad keyword fails here, not in every child
+    base = {
+        "base": a.config,
+        "fixed": fixed,
+        "names": names,
+        "tfinal": a.tfinal,
+        "cells": a.cells,
+        "degree": a.degree,
+        "grid": a.grid,
+    }
+    from mirror_plasma.config import MirrorPlasmaConfig
+
+    try:  # a bad keyword fails here, not in every child
+        MirrorPlasmaConfig(**point_args({**base, "values": [ax[0] for ax in axes]}))
+    except TypeError as e:
+        sys.exit(f"bad parameter: {e}")
     points = list(itertools.product(*axes))
     root.mkdir(parents=True, exist_ok=True)
     (root / "scan.json").write_text(json.dumps({**base, "axes": axes}, indent=1))
     print(f"{len(points)} points, {a.jobs} at a time, to t = {a.tfinal}, into {root}/")
 
     def one(k):
-        return k, launch({**base, "values": list(points[k])}, root / "points" / f"{k:03d}", a.timeout, a.memory_max)
+        return k, launch(
+            {**base, "values": list(points[k])},
+            root / "points" / f"{k:03d}",
+            a.timeout,
+            a.memory_max,
+        )
 
     with cf.ThreadPoolExecutor(a.jobs) as pool:
         futures = [pool.submit(one, k) for k in range(len(points))]
         for done, fut in enumerate(cf.as_completed(futures), 1):
             k, r = fut.result()
             where = ", ".join(f"{nm}={v:.4g}" for nm, v in zip(names, points[k]))
-            tail = "ok" if r["status"] == "ok" else f"{r['status']} at t={r['t_end']:.3g}: {r.get('error')}"
-            print(f"[{done:3d}/{len(points)}] {where:40s} {tail}  ({r['seconds']:.0f} s)", flush=True)
-    plot(root, None)
+            tail = (
+                "ok"
+                if r["status"] == "ok"
+                else f"{r['status']} at t={r['t_end']:.3g}: {r.get('error')}"
+            )
+            print(
+                f"[{done:3d}/{len(points)}] {where:40s} {tail}  ({r['seconds']:.0f} s)",
+                flush=True,
+            )
+    plot(root, a.quantity)
 
 
 # ------------------------------------------------- final states, values --
@@ -243,7 +302,10 @@ def load_final(workdir, params):
     with Dataset(workdir / "mirror.nc") as d:
         times = np.asarray(d["t"][:])
         x = np.asarray(d["x"][:])
-        u, q, sig = (np.stack([np.asarray(d[c][k][-1]) for c in CHANNELS], 1) for k in ("u", "q", "sigma"))
+        u, q, sig = (
+            np.stack([np.asarray(d[c][k][-1]) for c in CHANNELS], 1)
+            for k in ("u", "q", "sigma")
+        )
         aux = np.asarray(d["AmbipolarPhi"][-1])[:, None]
         history = {v: np.asarray(d[v][:]) for v in SCALARS if v in d.variables}
     scalars = jnp.array([history[v][-1] for v in SCALARS if v in history])
@@ -253,7 +315,9 @@ def load_final(workdir, params):
 
     plasma = jax.vmap(at)(*map(jnp.asarray, (u, q, sig, aux, x)))
     plasma = jax.tree_util.tree_map(np.asarray, plasma)
-    return FinalState(plasma=plasma, x=x, t=float(times[-1]), times=times, history=history)
+    return FinalState(
+        plasma=plasma, x=x, t=float(times[-1]), times=times, history=history
+    )
 
 
 def resolve(name):
@@ -282,11 +346,17 @@ def evaluate(root, functions):
     complained = set()
     for k, p in enumerate(points):
         workdir = root / "points" / f"{k:03d}"
-        res = json.loads((workdir / "result.json").read_text()) if (workdir / "result.json").exists() else {"status": "missing"}
+        res = (
+            json.loads((workdir / "result.json").read_text())
+            if (workdir / "result.json").exists()
+            else {"status": "missing"}
+        )
         status.append(res["status"])
         if res["status"] != "ok":
             continue
-        params = MirrorPlasmaParams.make(MirrorPlasmaConfig(**point_args({**scan, "values": list(p)})))
+        params = MirrorPlasmaParams.make(
+            MirrorPlasmaConfig(**point_args({**scan, "values": list(p)}))
+        )
         final = load_final(workdir, params)
         for i, f in enumerate(functions):
             try:
@@ -296,7 +366,12 @@ def evaluate(root, functions):
                     complained.add(i)
                     print(f"{f.__name__} raised at point {k:03d} ({e!r}); NaN there")
     shape = tuple(len(ax) for ax in scan["axes"])
-    return scan, points, values.reshape((len(functions),) + shape), np.array(status).reshape(shape)
+    return (
+        scan,
+        points,
+        values.reshape((len(functions),) + shape),
+        np.array(status).reshape(shape),
+    )
 
 
 # -------------------------------------------------------------- plots --
@@ -335,25 +410,58 @@ def plot(root, quantities):
         f.write(",".join(names + ["status"] + quantities) + "\n")
         flat = values.reshape(len(quantities), -1)
         for k, (p, st) in enumerate(zip(points, status.ravel())):
-            f.write(",".join([f"{v:.6g}" for v in p] + [str(st)] + [f"{flat[i, k]:.6g}" for i in range(len(quantities))]) + "\n")
+            f.write(
+                ",".join(
+                    [f"{v:.6g}" for v in p]
+                    + [str(st)]
+                    + [f"{flat[i, k]:.6g}" for i in range(len(quantities))]
+                )
+                + "\n"
+            )
 
-    plt.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False,
-                         "axes.edgecolor": MUTED, "axes.labelcolor": INK, "xtick.color": MUTED, "ytick.color": MUTED})
+    plt.rcParams.update(
+        {
+            "font.size": 9,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "axes.edgecolor": MUTED,
+            "axes.labelcolor": INK,
+            "xtick.color": MUTED,
+            "ytick.color": MUTED,
+        }
+    )
     ncol = min(3, len(quantities))
     nrow = -(-len(quantities) // ncol)
     fig, axs = plt.subplots(nrow, ncol, figsize=(5.2 * ncol, 4.0 * nrow), squeeze=False)
     # geometric spacing, as start:stop:num:log gives, is drawn on a log axis
-    log = [bool(np.all(ax > 0) and len(ax) > 2 and np.allclose(np.diff(np.log(ax)), np.log(ax[1] / ax[0]))) for ax in axes]
+    log = [
+        bool(
+            np.all(ax > 0)
+            and len(ax) > 2
+            and np.allclose(np.diff(np.log(ax)), np.log(ax[1] / ax[0]))
+        )
+        for ax in axes
+    ]
     cmap = LinearSegmentedColormap.from_list("seq", ["#eaf2fd", BLUE, "#0b3a73"])
     for ax_, q, f, z in zip(axs.flat, quantities, functions, values):
-        ax_.set_title(title(q.rpartition(":")[2], f), loc="left", fontsize=10, color=INK)
+        ax_.set_title(
+            title(q.rpartition(":")[2], f), loc="left", fontsize=10, color=INK
+        )
         isQ = q.rpartition(":")[2] == "Q"
         if len(names) == 1:
             x = axes[0]
             ax_.plot(x, z, color=BLUE, lw=2, marker="o", ms=6, mec="white", mew=1.5)
             if failed.any():
                 lo = np.nanmin(z) if np.isfinite(z).any() else 0.0
-                ax_.plot(x[failed], np.full(failed.sum(), lo), "x", color="#c0392b", ms=8, mew=1.5, label="failed")
+                ax_.plot(
+                    x[failed],
+                    np.full(failed.sum(), lo),
+                    "x",
+                    color="#c0392b",
+                    ms=8,
+                    mew=1.5,
+                    label="failed",
+                )
                 ax_.legend(frameon=False, fontsize=8)
             if isQ:
                 ax_.axhline(1.0, color=MUTED, lw=1, ls=":")
@@ -372,7 +480,16 @@ def plot(root, quantities):
                     ax_.clabel(c1, fmt="Q = 1", fontsize=8)
             ax_.plot(X[~failed], Y[~failed], ".", color=INK, ms=3, clip_on=False)
             if failed.any():
-                ax_.plot(X[failed], Y[failed], "x", color="#c0392b", ms=7, mew=1.5, label="failed", clip_on=False)
+                ax_.plot(
+                    X[failed],
+                    Y[failed],
+                    "x",
+                    color="#c0392b",
+                    ms=7,
+                    mew=1.5,
+                    label="failed",
+                    clip_on=False,
+                )
                 ax_.legend(frameon=False, fontsize=8, loc="best")
             ax_.set_xlabel(label(names[0]))
             ax_.set_ylabel(label(names[1]))
@@ -380,40 +497,82 @@ def plot(root, quantities):
                 ax_.set_xscale("log")
             if log[1]:
                 ax_.set_yscale("log")
-    for ax_ in list(axs.flat)[len(quantities):]:
+    for ax_ in list(axs.flat)[len(quantities) :]:
         ax_.set_visible(False)
     fixed = scan["fixed"]
     sub = f"{scan['base']} config" + (f", with {fixed}" if fixed else "")
-    sub += f";  {int((~failed).sum())}/{failed.size} points reached t = {scan['tfinal']:g}"
+    sub += (
+        f";  {int((~failed).sum())}/{failed.size} points {'reached steady state' if scan['tfinal'] is None else f"reached t = {scan['tfinal']:g}"}"
+    )
     fig.suptitle(f"{root.name}: {sub}", x=0.01, ha="left", fontsize=10, color=INK)
     fig.tight_layout()
     tag = "_".join(q.replace(":", ".") for q in quantities)
-    out = root / ("scan.png" if quantities == scan_quantities.DEFAULT else f"scan_{tag}.png")
+    out = root / (
+        "scan.png" if quantities == scan_quantities.DEFAULT else f"scan_{tag}.png"
+    )
     fig.savefig(out, dpi=90)
     print(f"wrote {out} and {root / 'values.csv'}")
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run a scan, then plot the default quantities")
     r.add_argument("name")
-    r.add_argument("--param", nargs=2, action="append", required=True, metavar=("NAME", "VALUES"),
-                   help="a parameter and its values; once for a line scan, twice for a contour")
-    r.add_argument("--config", default="Fusion", help="the configs.py config to start from (default Fusion)")
+    r.add_argument(
+        "--param",
+        nargs=2,
+        action="append",
+        required=True,
+        metavar=("NAME", "VALUES"),
+        help="a parameter and its values; once for a line scan, twice for a contour",
+    )
+    r.add_argument(
+        "--config",
+        default="Fusion",
+        help="the configs.py config to start from (default Fusion)",
+    )
     r.add_argument("--set", help="JSON of keywords fixed for the whole scan")
-    r.add_argument("--tfinal", type=float, default=40.0)
-    r.add_argument("--cells", type=int, default=25, help="Chebyshev-spaced cells (default 25)")
-    r.add_argument("--degree", type=int, default=5, help="polynomial degree (default 5)")
-    r.add_argument("--grid", default="cheb", help="cell spacing: cheb (default) or tanh:BETA, clustering at both walls")
+    r.add_argument("--tfinal", type=float, default=None)
+    r.add_argument(
+        "--cells", type=int, default=25, help="Chebyshev-spaced cells (default 25)"
+    )
+    r.add_argument(
+        "--degree", type=int, default=5, help="polynomial degree (default 5)"
+    )
+    r.add_argument(
+        "--grid",
+        default="cheb",
+        help="cell spacing: cheb (default) or tanh:BETA, clustering at both walls",
+    )
     r.add_argument("--jobs", type=int, default=4, help="points run at once (default 4)")
-    r.add_argument("--timeout", type=float, default=3600.0, help="seconds before a point counts as failed")
+    r.add_argument(
+        "--timeout",
+        type=float,
+        default=3600.0,
+        help="seconds before a point counts as failed",
+    )
     r.add_argument("--memory-max", help="cap each point with systemd-run, e.g. 3G")
     r.add_argument("--out-dir", default=str(HERE / "scans"))
-    r.add_argument("--force", action="store_true", help="overwrite an existing scan of this name")
-    p = sub.add_parser("plot", help="evaluate quantities on a finished scan and plot them")
+    r.add_argument(
+        "--force", action="store_true", help="overwrite an existing scan of this name"
+    )
+    r.add_argument(
+        "--quantity",
+        nargs="+",
+        help="quantities to plot after the run (default scan_quantities.DEFAULT)",
+    )
+    p = sub.add_parser(
+        "plot", help="evaluate quantities on a finished scan and plot them"
+    )
     p.add_argument("name")
-    p.add_argument("--quantity", nargs="+", help="module:function or a name in scan_quantities (default its DEFAULT)")
+    p.add_argument(
+        "--quantity",
+        nargs="+",
+        help="module:function or a name in scan_quantities (default its DEFAULT)",
+    )
     p.add_argument("--out-dir", default=str(HERE / "scans"))
     pt = sub.add_parser("_point")  # internal: one point, in a child process
     pt.add_argument("spec")

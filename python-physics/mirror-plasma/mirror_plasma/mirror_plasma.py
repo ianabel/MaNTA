@@ -378,7 +378,9 @@ class MirrorPlasma(VectorizedTransportSystem):
             / params.Constants.IonCollisionTime(state.n, state.Ti)
             * state.dTidpsi
             / state.Ti
-        ) + artificial_diffusion.bracket(state, Channel.IonEnergy, state.dTidpsi, x, t, params)
+        ) + artificial_diffusion.bracket(
+            state, Channel.IonEnergy, state.dTidpsi, x, t, params
+        )
 
         qi_out = (
             params.Constants.qi0() * HeatFlux
@@ -511,7 +513,9 @@ class MirrorPlasma(VectorizedTransportSystem):
         # Pi[-1] are not boundary values. ScalarGPrime differentiates this
         # with jax.grad, so the two agree by construction.
         k1 = integrator.phiL().shape[0]
-        deltaPi = jnp.dot(states.Pi[-k1:], integrator.phiR()) - jnp.dot(states.Pi[:k1], integrator.phiL())
+        deltaPi = jnp.dot(states.Pi[-k1:], integrator.phiR()) - jnp.dot(
+            states.Pi[:k1], integrator.phiL()
+        )
 
         sin = eqx.tree_at(lambda s: s.Scalars, states, jnp.zeros(states.Scalars.shape))
 
@@ -577,9 +581,6 @@ class MirrorPlasma(VectorizedTransportSystem):
                 return -integrator(domegadt)
             case Scalar.Integral:
                 return self.InitialScalarValue(Scalar.Error)
-
-    # isScalarDifferential is gone: `differential` is a field of MaNTA.Scalar
-    # now, and buildSpec above sets it.
 
     @ScalarG_Decorator
     def ScalarG(self, i, states_, states_dot_, integrator, t):
