@@ -133,9 +133,16 @@ public:
 
     if (nScalars > 0) {
       std::vector<std::string_view> missing_scalar_method;
-      for (const auto &method_name : required_scalar_methods)
-        if (!insert_if_present(method_name))
+      for (const auto &method_name : required_scalar_methods) {
+        // A vectorised case's ComputePhysicsDerivatives carries dS/dmu per
+        // point in its source dicts' "Scalars", and the solver asks the
+        // pointwise hook only where that block is empty -- so there it is
+        // optional, and dSources_dScalars below says what is missing if it is
+        // ever reached absent.
+        const bool optional = vectorized && method_name == "dSources_dScalars";
+        if (!insert_if_present(method_name) && !optional)
           missing_scalar_method.push_back(method_name);
+      }
       if (!missing_scalar_method.empty()) {
         std::string error_message = "The following required scalar methods are "
                                     "missing in the Python subclass:\n";
@@ -789,6 +796,17 @@ public:
 
     if (!initialized)
       initializeOverrides();
+
+    // Reached only where the batched source derivative left its per-point
+    // scalar block empty. A vectorised case may omit this hook, so the bare
+    // "needs the Python method" would contradict the documentation: say which
+    // of the two it has to supply instead.
+    if (vectorized && optional_override("dSources_dScalars") == nullptr)
+      throw std::runtime_error(
+          "ComputePhysicsDerivatives returned no per-point \"Scalars\" block "
+          "(shape (nPoints, nScalars)) in its source dicts, and the transport "
+          "system subclass defines no dSources_dScalars to fall back on. Return "
+          "dS/dmu at every point in that block, or define dSources_dScalars.");
 
     v = override_for("dSources_dScalars")(s, view(state), x, t).cast<Vector>();
   }

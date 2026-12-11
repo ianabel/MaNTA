@@ -473,7 +473,10 @@ def test_an_objective_reading_the_geometry_has_the_right_gradient(_float64):
         pytest.param(NATIVE, ("reduced", "consistent"), id="native"),
     ],
 )
-def test_global_scalars_read_the_geometry_at_every_tier(_float64, source, couplings):
+@pytest.mark.parametrize(
+    "vectorized", [False, True], ids=["pointwise", "vectorised-without-dSources_dScalars"]
+)
+def test_global_scalars_read_the_geometry_at_every_tier(_float64, source, couplings, vectorized):
     """A manta.jax case with global scalars beside a field, at every tier.
 
     Every scalar hook is handed the geometry at the basis nodes --
@@ -481,6 +484,9 @@ def test_global_scalars_read_the_geometry_at_every_tier(_float64, source, coupli
     dG_s/d(geometry)) and InitialScalarDerivative through the trampoline -- and
     the tiers, which differ only in their Jacobians, reach the same scalars to
     the integrator's tolerance.
+
+    The vectorised case has no dSources_dScalars, so at every tier the
+    source–scalar coupling must come from its batched source derivative.
     """
     pytest.importorskip("equinox")
     from theta_pinch_case import jax_theta_pinch
@@ -490,7 +496,9 @@ def test_global_scalars_read_the_geometry_at_every_tier(_float64, source, coupli
     try:
         for coupling in couplings:
             stem = f"scalar_geometry_{coupling}"
-            case = jax_theta_pinch(scalars=True)
+            case = jax_theta_pinch(
+                scalars=True, vectorized=vectorized, pointwise_scalar_hook=not vectorized
+            )
             runner = MaNTA.Runner(case)
             runner.configure(dict(tier(source, coupling), OutputFilename=stem))
             runner.run()
