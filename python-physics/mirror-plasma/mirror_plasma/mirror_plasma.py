@@ -686,14 +686,3 @@ class MirrorPlasma(VectorizedTransportSystem):
             [derivs_Error, derivs_Integral, derivs_Current],
             [sZero, derivs_dt_Integral, derivs_dt_Current],
         ]
-
-    # The conversion happens outside the jit, the way ScalarG/_ScalarG above are
-    # split. A pointwise hook is handed a manta.State -- a non-owning view, not
-    # a pytree of arrays -- so tracing through State.from_manta is what jax
-    # rejects with "Error interpreting argument ... as an abstract array".
-    def dSources_dScalars(self, i, _state, x, t):
-        return self._dSources_dScalars(i, State.from_manta(_state), x, t)
-
-    @partial(jax.jit, static_argnames=("self",))
-    def _dSources_dScalars(self, i, state, x, t):
-        return jax.grad(self.source, argnums=1)(i, state, x, t, self.params).Scalars

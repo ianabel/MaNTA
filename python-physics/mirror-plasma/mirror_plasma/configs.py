@@ -36,29 +36,6 @@ CMFX_ARGS = dict(
 )
 CMFX = MirrorPlasmaConfig(**CMFX_ARGS)
 
-CMFX1keV_ARGS = dict(
-    Rmin=0.05,
-    Rmax=0.25,
-    gamma=5e4,
-    gamma_d=100.0,
-    gamma_h=1e5,
-    InitialIonTemperatureHeight=0.2,
-    InitialElectronTemperatureHeight=0.2,
-    InitialMachNumber=8.0,
-    EdgeMachNumber=4.0,
-    Current=15.0,
-    useConstantVoltage=True,
-    useNeutralsModel=True,
-    NeutralDensity=1e14,
-    ParticleSourceHeight=100.0,
-    ParticleSourceWidth=0.1,
-    ParticleSourceCenter=0.2,
-    IonSpecies=Deuterium(),
-    PlasmaVoltage=100e3,
-    ADCoefficient=1.0,
-)
-CMFX1keV = MirrorPlasmaConfig(**CMFX1keV_ARGS)
-
 Fusion_ARGS = dict(
     Rmin=0.15,
     Rmax=1.05,
@@ -90,7 +67,7 @@ Fusion_ARGS = dict(
     #     (at 1e13 the edge Ti is ~10x the bulk);
     #   15 MV: 18 MV doubles the fusion power at the same Q, but the inner-edge
     #     Ti spike returns (8x the bulk).
-    NeutralDensity=5e12,
+    NeutralDensity=1e12,
     PlasmaVoltage=15.0e6,
     MagneticFieldStrength=4.5,
     ParticleSourceHeight=10.0,
@@ -98,7 +75,7 @@ Fusion_ARGS = dict(
     ParticleSourceCenter=0.45,
     Current=0.01,
     PlasmaLength=2.0,
-    MirrorRatio=8.0,
+    MirrorRatio=6.0,
     MagneticFieldSlope=0.2,
     useNeutralsModel=True,
     IonSpecies=DeuteriumTritium(),
@@ -112,7 +89,7 @@ Fusion_ARGS = dict(
     # and the inner-wall layer goes past the Larmor scale.
     ADCoefficient=[0.01, 10.0, 10.0, 10.0],
     ADDecayRates=4.0 * np.ones((4,)),
-    ADFinalCoeffs=[0.1, 3.0, 4.4, 200.0],
+    ADFinalCoeffs=[1.0, 3.0, 4.4, 200.0],
     ADLarmor=0.25,
 )
 Fusion = MirrorPlasmaConfig(**Fusion_ARGS)

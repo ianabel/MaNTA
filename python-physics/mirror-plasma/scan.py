@@ -501,16 +501,14 @@ def plot(root, quantities):
         ax_.set_visible(False)
     fixed = scan["fixed"]
     sub = f"{scan['base']} config" + (f", with {fixed}" if fixed else "")
-    sub += (
-        f";  {int((~failed).sum())}/{failed.size} points {'reached steady state' if scan['tfinal'] is None else f"reached t = {scan['tfinal']:g}"}"
-    )
+    sub += f";  {int((~failed).sum())}/{failed.size} points {'reached steady state' if scan['tfinal'] is None else f'reached t = {scan['tfinal']:g}'}"
     fig.suptitle(f"{root.name}: {sub}", x=0.01, ha="left", fontsize=10, color=INK)
     fig.tight_layout()
     tag = "_".join(q.replace(":", ".") for q in quantities)
     out = root / (
         "scan.png" if quantities == scan_quantities.DEFAULT else f"scan_{tag}.png"
     )
-    fig.savefig(out, dpi=90)
+    fig.savefig(out, dpi=400)
     print(f"wrote {out} and {root / 'values.csv'}")
 
 

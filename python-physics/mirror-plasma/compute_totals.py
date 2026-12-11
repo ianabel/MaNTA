@@ -143,7 +143,35 @@ print(f"Mach Number: {volume_average(final_state.M):.3f}")
 
 print(f"Current: {final_state.Current[0] * params.Constants.I0():.3f} A")
 print(f"Voltage: {Voltage:.4e} V")
-print(f"Input Power: {Voltage * final_state.Current[0] * params.Constants.I0():.4e} W")
+P_input = Voltage * final_state.Current[0] * params.Constants.I0()
+print(f"Input Power: {P_input:.4e} W")
+
+# fusion power as scan_quantities.P_fus counts it: the alpha power, scaled up
+# from 3.5 MeV per reaction to the 17.6 MeV total, neutrons included
+from scan_quantities import FUSION_MEV, ALPHA_MEV
+
+P_alpha = (
+    volume_average(params.Constants.TotalAlphaPower(final_state.n, final_state.pi))
+    * params.Constants.HeatEquationNormalization()
+    * dV
+)
+P_fusion = P_alpha * FUSION_MEV / ALPHA_MEV
+print(f"Alpha Power: {P_alpha:.4e} W")
+print(f"Fusion Power: {P_fusion:.4e} W")
+print(f"Q (P_fus / P_in): {P_fusion / P_input:.3f}")
+
+# thermal energy 3/2 (p_i + p_e), pressures in units of n0 T0; at steady state
+# the heating (driven input plus alphas) is what is lost, so tau_E = W / P_heat
+W_thermal = (
+    1.5
+    * volume_average(final_state.pi + final_state.pe)
+    * params.Constants.n0
+    * params.Constants.T0
+    * dV
+)
+tau_E = W_thermal / (P_input + P_alpha)
+print(f"Thermal Energy: {W_thermal:.4e} J")
+print(f"Energy Confinement Time (W / (P_in + P_alpha)): {tau_E:.4e} s")
 
 print("\n")
 print("DENSITY SOURCES")
