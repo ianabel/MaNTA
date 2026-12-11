@@ -11,7 +11,6 @@ import equinox as eqx
 
 from scipy.integrate import quad
 
-from mirror_plasma.configs import CMFX, Fusion
 from mirror_plasma.constants import PlasmaConstants
 from mirror_plasma.magnetic_field import StraightMagneticField
 from mirror_plasma.ion_species import Hydrogen
@@ -70,33 +69,10 @@ E = jnp.array(data.variables["VoltageError"][:])
 I = jnp.array(data.variables["VoltageErrorIntegral"][:])
 Current = jnp.array(data.variables["RadialCurrent"][:])
 
-nCells = 22
+# the case and solver settings run.py runs
+from run import CONFIG, solver_config
 
-
-def cheb_nodes(nCells):
-    nodes = np.ndarray((nCells + 1,))
-    for i in range(0, len(nodes)):
-        nodes[nCells - i] = 0.5 * (1 + np.cos(i * np.pi / nCells))
-    return nodes
-
-
-solver_config = {
-    "restart": False,
-    "OutputFilename": "mirror",
-    "GridPoints": cheb_nodes(nCells),
-    "PolynomialDegree": 7,
-    "GridSize": nCells,
-    "tau": 10000.0,
-    "LowerBoundary": 0.0,
-    "UpperBoundary": 1.0,
-    "RelativeTolerance": 1e-2,
-    "AbsoluteTolerance": [1e-3],
-    "MinStepSize": 1e-10,
-    "delta_t": 0.01,
-}
-
-
-MP = MirrorPlasma(Fusion, solver_config)
+MP = MirrorPlasma(CONFIG, solver_config)
 
 params = MP.params
 # x is linear in volume: dV/dx, the plasma volume, turns an integral over x
@@ -154,7 +130,9 @@ print("\n")
 print("VOLUME AVERAGES (temperatures density-weighted)")
 print("------------------------------------------------")
 print(f"Density: {volume_average(final_state.n) * params.Constants.n0:.3e} m^-3")
-print(f"Ion Temperature: {volume_average(final_state.pi) / volume_average(final_state.n) * params.Constants.T0eV:.3f} eV")
+print(
+    f"Ion Temperature: {volume_average(final_state.pi) / volume_average(final_state.n) * params.Constants.T0eV:.3f} eV"
+)
 print(
     f"Electron Temperature: {volume_average(final_state.pe) / volume_average(final_state.n) * params.Constants.T0eV:.3f} eV"
 )
@@ -176,7 +154,8 @@ for source in source_registry[Channel.Density]:
         final_state, x, t[-1], params
     )
     s_int = (
-        jax.scipy.integrate.trapezoid(sval, x) * dV
+        jax.scipy.integrate.trapezoid(sval, x)
+        * dV
         * params.Constants.DensityEquationNormalization()
     )
     density_sources += s_int
@@ -191,7 +170,8 @@ for sink in sink_registry[Channel.Density]:
         final_state, x, t[-1], params
     )
     s_int = (
-        jax.scipy.integrate.trapezoid(sval, x) * dV
+        jax.scipy.integrate.trapezoid(sval, x)
+        * dV
         * params.Constants.DensityEquationNormalization()
     )
     density_sinks += s_int
@@ -205,7 +185,8 @@ for source in source_registry[Channel.AngularMomentum]:
     sval = source(final_state, x, t[-1], params)
 
     s_int = (
-        jax.scipy.integrate.trapezoid(sval, x) * dV
+        jax.scipy.integrate.trapezoid(sval, x)
+        * dV
         * params.Constants.MomentumEquationNormalization()
     )
     angular_momentum_sources += s_int
@@ -221,7 +202,8 @@ for sink in sink_registry[Channel.AngularMomentum]:
     )
 
     s_int = (
-        jax.scipy.integrate.trapezoid(sval, x) * dV
+        jax.scipy.integrate.trapezoid(sval, x)
+        * dV
         * params.Constants.MomentumEquationNormalization()
     )
     angular_momentum_sinks += s_int
@@ -237,7 +219,8 @@ for source in source_registry[Channel.IonEnergy]:
         final_state, x, t[-1], params
     )
     s_int = (
-        jax.scipy.integrate.trapezoid(sval, x) * dV
+        jax.scipy.integrate.trapezoid(sval, x)
+        * dV
         * params.Constants.HeatEquationNormalization()
     )
     ion_energy_sources += s_int
@@ -253,7 +236,8 @@ for sink in sink_registry[Channel.IonEnergy]:
         final_state, x, t[-1], params
     )
     s_int = (
-        jax.scipy.integrate.trapezoid(sval, x) * dV
+        jax.scipy.integrate.trapezoid(sval, x)
+        * dV
         * params.Constants.HeatEquationNormalization()
     )
     ion_energy_sinks += s_int
@@ -269,7 +253,8 @@ for source in source_registry[Channel.ElectronEnergy]:
         final_state, x, t[-1], params
     )
     s_int = (
-        jax.scipy.integrate.trapezoid(sval, x) * dV
+        jax.scipy.integrate.trapezoid(sval, x)
+        * dV
         * params.Constants.HeatEquationNormalization()
     )
     electron_energy_sources += s_int
@@ -284,7 +269,8 @@ for sink in sink_registry[Channel.ElectronEnergy]:
         final_state, x, t[-1], params
     )
     s_int = (
-        jax.scipy.integrate.trapezoid(sval, x) * dV
+        jax.scipy.integrate.trapezoid(sval, x)
+        * dV
         * params.Constants.HeatEquationNormalization()
     )
     electron_energy_sinks += s_int
@@ -292,60 +278,34 @@ for sink in sink_registry[Channel.ElectronEnergy]:
 
 
 print("\n")
-print("PARTICLE CONSERVATION")
-print("---------------------")
-
-particle_flux_conservation = (
-    final_state.gamma[-1] - final_state.gamma[0]
-) * dV * params.Constants.DensityEquationNormalization()
-
-print("    |xR")
-print(
-    f"V'Γ | - (Sources - Sinks) = {particle_flux_conservation - (density_sources - density_sinks):.3e} #/s"
-)
-print("    |xL")
 
 
-print("\n")
-print("ANGULAR MOMENTUM CONSERVATION")
-print("-----------------------------")
-
-angular_momentum_flux_conservation = (
-    final_state.Pi[-1] - final_state.Pi[0]
-) * dV * params.Constants.MomentumEquationNormalization()
-
-print("    |xR")
-print(
-    f"V'π | - (Sources - Sinks) = {angular_momentum_flux_conservation - (angular_momentum_sources - angular_momentum_sinks):.3e} N*m/s"
-)
-print("    |xL")
-
-print("\n")
-print("ION ENERGY CONSERVATION")
-print("-----------------------")
-
-ion_energy_flux_conservation = (
-    final_state.qi[-1] - final_state.qi[0]
-) * dV * params.Constants.HeatEquationNormalization()
+def report_balance(label, symbol, flux, norm, sources, sinks, unit):
+    """Print the steady-state balance V' flux|_xL^xR - (sources - sinks), in
+    its units and as a percentage of the scale of the balance: the sum of
+    the magnitudes of every term in it (both boundary fluxes, the sources and
+    the sinks). A residual that is a small percentage of that is conserved to
+    that accuracy, whatever the units."""
+    fR, fL = flux[-1] * dV * norm, flux[0] * dV * norm
+    src, snk = float(jnp.sum(jnp.asarray(sources))), float(jnp.sum(jnp.asarray(sinks)))
+    residual = float(fR - fL - (src - snk))
+    scale = abs(float(fR)) + abs(float(fL)) + abs(src) + abs(snk)
+    print(f"{label}")
+    print("-" * len(label))
+    print(f"  V'flux at xR {float(fR): .3e} {unit},  at xL {float(fL): .3e} {unit}")
+    print(f"  sources {src: .3e} {unit},  sinks {snk: .3e} {unit}")
+    print("    |xR")
+    print(f"V'{symbol} | - (Sources - Sinks) = {residual:.3e} {unit}"
+          f"  ({100 * residual / scale:.3g}% of the total |terms|, {scale:.3e} {unit})")
+    print("    |xL")
+    print()
 
 
-print("    |xR")
-print(
-    f"V'q | - (Sources - Sinks) = {ion_energy_flux_conservation - (jnp.sum(ion_energy_sources) - jnp.sum(ion_energy_sinks)):.3e} W"
-)
-print("    |xL")
-
-
-print("\n")
-print("ELECTRON ENERGY CONSERVATION")
-print("----------------------------")
-
-electron_energy_flux_conservation = (
-    final_state.qe[-1] - final_state.qe[0]
-) * dV * params.Constants.HeatEquationNormalization()
-
-print("    |xR")
-print(
-    f"V'q | - (Sources - Sinks) = {electron_energy_flux_conservation - (electron_energy_sources - electron_energy_sinks):.3e} W"
-)
-print("    |xL")
+report_balance("PARTICLE CONSERVATION", "Γ", final_state.gamma,
+               params.Constants.DensityEquationNormalization(), density_sources, density_sinks, "#/s")
+report_balance("ANGULAR MOMENTUM CONSERVATION", "π", final_state.Pi,
+               params.Constants.MomentumEquationNormalization(), angular_momentum_sources, angular_momentum_sinks, "N*m")
+report_balance("ION ENERGY CONSERVATION", "q", final_state.qi,
+               params.Constants.HeatEquationNormalization(), ion_energy_sources, ion_energy_sinks, "W")
+report_balance("ELECTRON ENERGY CONSERVATION", "q", final_state.qe,
+               params.Constants.HeatEquationNormalization(), electron_energy_sources, electron_energy_sinks, "W")

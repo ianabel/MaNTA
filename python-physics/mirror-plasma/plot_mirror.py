@@ -11,7 +11,6 @@ import equinox as eqx
 
 from scipy.integrate import quad
 
-from mirror_plasma.configs import CMFX, Fusion
 from mirror_plasma.constants import PlasmaConstants
 from mirror_plasma.magnetic_field import StraightMagneticField
 from mirror_plasma.ion_species import Hydrogen
@@ -54,33 +53,10 @@ L = jnp.array(data.groups["AngularMomentum"].variables["u"][:])
 dL = jnp.array(data.groups["AngularMomentum"].variables["q"][:])
 phi = jnp.array(data.variables["AmbipolarPhi"][:])
 
-nCells = 22
+# the case and solver settings run.py runs
+from run import CONFIG, solver_config
 
-
-def cheb_nodes(nCells):
-    nodes = np.ndarray((nCells + 1,))
-    for i in range(0, len(nodes)):
-        nodes[nCells - i] = 0.5 * (1 + np.cos(i * np.pi / nCells))
-    return nodes
-
-
-solver_config = {
-    "restart": False,
-    "OutputFilename": "mirror",
-    "GridPoints": cheb_nodes(nCells),
-    "PolynomialDegree": 7,
-    "GridSize": nCells,
-    "tau": 10000.0,
-    "LowerBoundary": 0.0,
-    "UpperBoundary": 1.0,
-    "RelativeTolerance": 1e-2,
-    "AbsoluteTolerance": [1e-3],
-    "MinStepSize": 1e-10,
-    "delta_t": 0.01,
-}
-
-
-MP = MirrorPlasma(CMFX, solver_config)
+MP = MirrorPlasma(CONFIG, solver_config)
 
 params = MP.params
 if params.Config.useConstantVoltage:

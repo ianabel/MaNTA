@@ -108,3 +108,23 @@ Fusion_ARGS = dict(
     ADFinalCoeffs=[0.05, 2.8, 4.4, 200.0],
 )
 Fusion = MirrorPlasmaConfig(**Fusion_ARGS)
+
+# Fusion with the late-time artificial diffusion switched on only where it is
+# needed (artificial_diffusion.resolution_weight): where a cell under-resolves
+# a gradient (ADResolution) or a gradient length nears the ion Larmor radius
+# (ADLarmor, uncapped, to the power ADLarmorPower). The Larmor part of the
+# density's AD drives dn alone (ADLarmorDensityGradient), not n U, whose
+# temperature and rotation parts pinch toward the inner wall. Q ~ 2.25, the
+# core ~40% AD (from ~74%), and rho_i / L <= 1 at the inner wall except the
+# wall node's Ti (~1.1). ADElectronOffDiagonal is left off: at c_n = 0.05 it
+# changes nothing, and with power 4 it failed.
+Fusion_EdgeAD_ARGS = dict(
+    Fusion_ARGS,
+    ADFinalCoeffs=[0.1, 3.0, 4.4, 200.0],
+    ADResolution=0.1,
+    ADLarmor=0.1,
+    ADLarmorPower=2.0,
+    ADLarmorDensityGradient=True,
+    ADElectronOffDiagonal=False,
+)
+Fusion_EdgeAD = MirrorPlasmaConfig(**Fusion_EdgeAD_ARGS)

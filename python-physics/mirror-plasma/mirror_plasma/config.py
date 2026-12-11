@@ -38,6 +38,13 @@ class MirrorPlasmaConfig(eqx.Module):
     ADCoefficient: Float[ArrayLike, "4"]
     ADDecayRates: Float[ArrayLike, "..."]
     ADFinalCoeffs: Float[ArrayLike, "..."]
+    ADResolution: Float
+    ADLarmor: Float
+    ADLarmorPower: Float
+    ADLarmorDensityGradient: Bool
+    ADElectronOffDiagonal: Bool
+    ADCellCentres: Float[ArrayLike, "N"]
+    ADCellWidths: Float[ArrayLike, "N"]
     MagneticField: _MagneticField
     IonSpecies: _IonSpecies
     NormalizeToR: Bool = eqx.field(static=True)
@@ -81,6 +88,17 @@ class MirrorPlasmaConfig(eqx.Module):
         ADCoefficient: Float | Float[ArrayLike, "4"] = 0.0,
         ADDecayRates: Float[ArrayLike, "..."] = 0.1 * jnp.ones((4,)),
         ADFinalCoeffs: Float[ArrayLike, "..."] = 1e-2 * jnp.ones((4,)),
+        # 0: the final coefficients act everywhere. > 0: they are switched on
+        # where a cell under-resolves the channel's gradient; see
+        # artificial_diffusion.resolution_weight. MirrorPlasma fills the cells.
+        ADResolution: Float = 0.0,
+        # 0: off. > 0: also switched on where a gradient length nears the
+        # ion Larmor radius; see artificial_diffusion.resolution_weight.
+        ADLarmor: Float = 0.0,
+        ADLarmorPower: Float = 2.0,
+        # see artificial_diffusion.density_bracket and electron_bracket
+        ADLarmorDensityGradient: Bool = False,
+        ADElectronOffDiagonal: Bool = False,
         # Normalizations
         NormalizeToR: Bool = True,
     ):
@@ -115,6 +133,13 @@ class MirrorPlasmaConfig(eqx.Module):
         self.ADCoefficient = jnp.broadcast_to(jnp.asarray(ADCoefficient, dtype=float), (4,))
         self.ADDecayRates = ADDecayRates
         self.ADFinalCoeffs = ADFinalCoeffs
+        self.ADResolution = ADResolution
+        self.ADLarmor = ADLarmor
+        self.ADLarmorPower = ADLarmorPower
+        self.ADLarmorDensityGradient = jnp.asarray(ADLarmorDensityGradient)
+        self.ADElectronOffDiagonal = jnp.asarray(ADElectronOffDiagonal)
+        self.ADCellCentres = jnp.array([0.5])
+        self.ADCellWidths = jnp.array([1.0])
         self.IonSpecies = IonSpecies
         self.MagneticField = StraightMagneticField(
             _L_z=self.PlasmaLength,

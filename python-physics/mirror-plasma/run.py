@@ -26,16 +26,21 @@ solver_config = {
     "SteadyStateSolver": "TimeMarch",
     "LowerBoundary": 0.0,
     "UpperBoundary": 1.0,
-    "RelativeTolerance": 1e-3,
+    "RelativeTolerance": 1e-4,
     "AbsoluteTolerance": [1e-6],
     "MinStepSize": 1e-12,
-    "delta_t": 0.1,
+    "delta_t": 1.0,
     "Superconvergent": True,
 }
 
-MP = MirrorPlasma(config.CMFX, solver_config=solver_config)
-# Integrated in time, not solved for steady state: the artificial diffusion's
-# start-up part decays in t and the voltage controller ramps the current, so a
-# steady solve from the initial profiles does not converge. By t = 40 the
-# current has stopped moving (< 0.02% over the last quarter).
-MP.run()
+# The case to run. plot_mirror.py and compute_totals.py import CONFIG and
+# solver_config from here, so they always match what was last run.
+CONFIG = config.Fusion_EdgeAD
+
+if __name__ == "__main__":
+    MP = MirrorPlasma(CONFIG, solver_config=solver_config)
+    # Integrated in time, not solved for steady state: the artificial diffusion's
+    # start-up part decays in t and the voltage controller ramps the current, so a
+    # steady solve from the initial profiles does not converge. By t = 40 the
+    # current has stopped moving (< 0.02% over the last quarter).
+    MP.run()

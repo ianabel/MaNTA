@@ -1,3 +1,4 @@
+import numpy as np
 import jax
 import jax.numpy as jnp
 import equinox as eqx
@@ -11,7 +12,7 @@ from .plasma_state import (
 )
 from .parallel_physics import (
     InitialPhiValue,
-    ParallelCurrent,
+    AmbipolarConstraint,
 )
 
 from .sources import source_registry, sink_registry
@@ -48,6 +49,14 @@ def buildSpec(config: MirrorPlasmaConfig) -> MaNTA.SystemSpec:
     (Density, IonEnergy, ElectronEnergy, AngularMomentum). The two cases are
     independent implementations and no index is shared between them.
     """
+    # Density and the two energies are declared positive: the temperatures are
+    # p / n, so a trial state with n or p <= 0 sends the collision times and
+    # loss rates to NaN. The density at the walls sits ~40x below the bulk, and
+    # IDA's predictor carried it through zero on trial steps -- a NaN Newton
+    # update, a cut step, and repeat until the corrector failed outright, at
+    # parameter values that depended only on the step-size history. Bounded,
+    # the solver refuses such a state before the physics sees it and IDA
+    # retries with a smaller step (docs/dev/solver.md, "Bounds").
     variables = [
         # Density is Neumann at both ends; the other three are Dirichlet.
         MaNTA.Field(
@@ -57,6 +66,7 @@ def buildSpec(config: MirrorPlasmaConfig) -> MaNTA.SystemSpec:
             lower=MaNTA.Neumann,
             upper=MaNTA.Neumann,
             source_reads_time_derivatives=True,
+            bound=MaNTA.Bound.Positive,
         ),
         MaNTA.Field(
             "AngularMomentum",
@@ -67,11 +77,13 @@ def buildSpec(config: MirrorPlasmaConfig) -> MaNTA.SystemSpec:
             "IonEnergy",
             "ion energy density",
             "n0 T0",
+            bound=MaNTA.Bound.Positive,
         ),
         MaNTA.Field(
             "ElectronEnergy",
             "electron energy density",
             "n0 T0",
+            bound=MaNTA.Bound.Positive,
         ),
     ]
 
@@ -155,6 +167,14 @@ class MirrorPlasma(VectorizedTransportSystem):
                 self.k,
             )
         self.nPoints = len(self.points)
+        # the cells, for the artificial diffusion's resolution weight
+        edges = np.asarray(solver_config.get("GridPoints", np.linspace(
+            solver_config["LowerBoundary"], solver_config["UpperBoundary"], self.nCells + 1)))
+        self.params = eqx.tree_at(
+            lambda p: (p.Config.ADCellCentres, p.Config.ADCellWidths),
+            self.params,
+            (jnp.asarray(0.5 * (edges[1:] + edges[:-1])), jnp.asarray(np.diff(edges) / self.k)),
+        )
         self.runner = MaNTA.Runner(self)
         self.runner.configure(solver_config)
 
@@ -289,7 +309,7 @@ class MirrorPlasma(VectorizedTransportSystem):
 
     @MirrorPlasmaDecorator
     def aux(self, index, state, x, t, params):
-        return ParallelCurrent(state, x, t, params)
+        return AmbipolarConstraint(state, x, t, params)
 
     # ======================================================================= #
     # Fluxes                                                                  #
@@ -319,7 +339,7 @@ class MirrorPlasma(VectorizedTransportSystem):
 
         G = D * (
             Uei - 3.0 / 2.0 * state.dTedpsi / state.Te
-        ) + artificial_diffusion.bracket(state, Channel.Density, state.n * Uei, t, params)
+        ) + artificial_diffusion.density_bracket(state, Uei, x, t, params)
 
         return (
             G
@@ -338,7 +358,7 @@ class MirrorPlasma(VectorizedTransportSystem):
             / params.Constants.IonCollisionTime(state.n, state.Ti)
             * state.domegadpsi
         ) + artificial_diffusion.bracket(
-            state, Channel.AngularMomentum, state.domegadpsi, t, params
+            state, Channel.AngularMomentum, state.domegadpsi, x, t, params
         )
 
         Pi_out = (
@@ -367,7 +387,7 @@ class MirrorPlasma(VectorizedTransportSystem):
             / params.Constants.IonCollisionTime(state.n, state.Ti)
             * state.dTidpsi
             / state.Ti
-        ) + artificial_diffusion.bracket(state, Channel.IonEnergy, state.dTidpsi, t, params)
+        ) + artificial_diffusion.bracket(state, Channel.IonEnergy, state.dTidpsi, x, t, params)
 
         qi_out = (
             params.Constants.qi0() * HeatFlux
@@ -393,9 +413,7 @@ class MirrorPlasma(VectorizedTransportSystem):
             * state.Te
             / params.Constants.ElectronCollisionTime(state.n, state.Te)
             * (4.66 * state.dTedpsi / state.Te - 3.0 / 2.0 * Uei)
-        ) + artificial_diffusion.bracket(
-            state, Channel.ElectronEnergy, state.dTedpsi, t, params
-        )
+        ) + artificial_diffusion.electron_bracket(state, Uei, x, t, params)
 
         return (
             params.Constants.qe0()

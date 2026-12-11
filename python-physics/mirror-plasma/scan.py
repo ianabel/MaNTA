@@ -92,8 +92,25 @@ def point_args(spec):
 # ---------------------------------------------------- one point (child) --
 
 
-def solver_config(cells, degree):
-    nodes = np.array([0.5 * (1 + np.cos(i * np.pi / cells)) for i in range(cells, -1, -1)])
+def grid_nodes(cells, grid="cheb"):
+    """Cell boundaries on [0, 1]. "cheb": Chebyshev-spaced, cells shrinking
+    toward both walls as 1/cells^2. "tanh:BETA": 0.5 (1 + tanh(BETA (2s - 1)) /
+    tanh(BETA)) for s uniform, clustering harder at both walls the larger BETA
+    is -- for the thin inner-wall layer, where Chebyshev spacing is too coarse."""
+    s = np.linspace(0.0, 1.0, cells + 1)
+    if grid == "cheb":
+        nodes = 0.5 * (1 - np.cos(np.pi * s))
+    elif grid.startswith("tanh:"):
+        beta = float(grid.split(":", 1)[1])
+        nodes = 0.5 * (1 + np.tanh(beta * (2 * s - 1)) / np.tanh(beta))
+    else:
+        raise ValueError(f"grid {grid!r}: expected cheb or tanh:BETA")
+    nodes[0], nodes[-1] = 0.0, 1.0
+    return nodes
+
+
+def solver_config(cells, degree, grid="cheb"):
+    nodes = grid_nodes(cells, grid)
     return {
         "restart": False,
         "OutputFilename": "mirror",
@@ -123,7 +140,10 @@ def run_point(spec):
     from mirror_plasma import MirrorPlasma
     from mirror_plasma.config import MirrorPlasmaConfig
 
-    MP = MirrorPlasma(MirrorPlasmaConfig(**point_args(spec)), solver_config=solver_config(spec["cells"], spec["degree"]))
+    MP = MirrorPlasma(
+        MirrorPlasmaConfig(**point_args(spec)),
+        solver_config=solver_config(spec["cells"], spec["degree"], spec.get("grid", "cheb")),
+    )
     error = None
     try:
         MP.run(spec["tfinal"])
@@ -175,7 +195,9 @@ def cmd_run(a):
     root = Path(a.out_dir) / a.name
     if (root / "scan.json").exists() and not a.force:
         sys.exit(f"{root} already holds a scan; --force to overwrite it")
-    base = {"base": a.config, "fixed": fixed, "names": names, "tfinal": a.tfinal, "cells": a.cells, "degree": a.degree}
+    grid_nodes(a.cells, a.grid)  # a bad grid fails here, not in every child
+    base = {"base": a.config, "fixed": fixed, "names": names, "tfinal": a.tfinal,
+            "cells": a.cells, "degree": a.degree, "grid": a.grid}
     point_args({**base, "values": [ax[0] for ax in axes]})  # a bad keyword fails here, not in every child
     points = list(itertools.product(*axes))
     root.mkdir(parents=True, exist_ok=True)
@@ -383,6 +405,7 @@ def main():
     r.add_argument("--tfinal", type=float, default=40.0)
     r.add_argument("--cells", type=int, default=25, help="Chebyshev-spaced cells (default 25)")
     r.add_argument("--degree", type=int, default=5, help="polynomial degree (default 5)")
+    r.add_argument("--grid", default="cheb", help="cell spacing: cheb (default) or tanh:BETA, clustering at both walls")
     r.add_argument("--jobs", type=int, default=4, help="points run at once (default 4)")
     r.add_argument("--timeout", type=float, default=3600.0, help="seconds before a point counts as failed")
     r.add_argument("--memory-max", help="cap each point with systemd-run, e.g. 3G")

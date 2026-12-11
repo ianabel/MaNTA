@@ -12,7 +12,7 @@ import equinox as eqx
 def InitialPhiValue(state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams):
     def func(phi, args):
         state_new = eqx.tree_at(lambda s: s.phi, state, phi)
-        return ParallelCurrent(state_new, x, t, params)
+        return AmbipolarConstraint(state_new, x, t, params)
 
     solver = optx.Newton(rtol=1e-4, atol=1e-4)
     sol = optx.root_find(func, solver, 0.0)
@@ -48,50 +48,60 @@ def Xi_e(state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams):
     return CentrifugalPotential(state, x, t, params) - state.Ti / state.Te * state.phi
 
 
-def ElectronPastukhovLossRate(
+def LogElectronPastukhovLossRate(
     state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams
 ):
+    """ln of ElectronPastukhovLossRate, formed in logs: the rate itself
+    underflows where the confinement is strong, its log does not."""
     tau_ee = (
         params.Constants.ElectronCollisionTime(state.n, state.Te)
         * params.Constants.ReferenceElectronCollisionTime()
     )
     Sigma = 1 + params.Constants.Z_eff
     Xi = Xi_e(state, x, t, params)
-    PastukhovFactor = jnp.exp(-Xi) / Xi
-
     n = params.Constants.n0 * state.n
-
-    return (
-        2
-        * n
-        * Sigma
-        / (
-            jnp.sqrt(jnp.pi)
-            * tau_ee
-            * jnp.log(params.MagneticField.MirrorRatio(x) * Sigma)
-        )
-    ) * PastukhovFactor
+    prefactor = (
+        2 * n * Sigma
+        / (jnp.sqrt(jnp.pi) * tau_ee * jnp.log(params.MagneticField.MirrorRatio(x) * Sigma))
+    )
+    return jnp.log(prefactor) - Xi - jnp.log(Xi)
 
 
-def IonPastukhovLossRate(state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams):
+def ElectronPastukhovLossRate(
+    state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams
+):
+    return jnp.exp(LogElectronPastukhovLossRate(state, x, t, params))
+
+
+def LogIonPastukhovLossRate(state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams):
+    """ln of IonPastukhovLossRate, formed in logs."""
     tau_i = (
         params.Constants.IonCollisionTime(state.n, state.Ti)
         * params.Constants.ReferenceIonCollisionTime()
     )
     Sigma = 1.0
     Xi = Xi_i(state, x, t, params)
-
-    PastukhovFactor = jnp.exp(-Xi) / Xi
-
     n = params.Constants.n0 * state.n
+    prefactor = (
+        2 * n * Sigma
+        / (jnp.sqrt(jnp.pi) * tau_i * jnp.log(params.MagneticField.MirrorRatio(x) * Sigma))
+    )
+    return jnp.log(prefactor) - Xi - jnp.log(Xi)
 
-    return (
-        2
-        * n
-        * Sigma
-        / (
-            jnp.sqrt(jnp.pi)
-            * tau_i
-            * jnp.log(params.MagneticField.MirrorRatio(x) * Sigma)
-        )
-    ) * PastukhovFactor
+
+def IonPastukhovLossRate(state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams):
+    return jnp.exp(LogIonPastukhovLossRate(state, x, t, params))
+
+
+def AmbipolarConstraint(state: MirrorPlasmaState, x, t, params: MirrorPlasmaParams):
+    """Zero parallel current, as ln(ion loss rate) - ln(electron loss rate) = 0:
+    the same root as ParallelCurrent's, since both rates are positive, but
+    with d/dphi = -(1 + 1/Xi_i) - (Ti/Te)(1 + 1/Xi_e), of order one however
+    strong the confinement. The difference of the rates is exponentially
+    flat in phi where both are exponentially small -- at the outer edge of
+    the Fusion runs, 5e7 below the bulk -- and that near-singular pivot sent
+    single Newton corrections to 1e8 and NaN, failing IDA at parameter
+    values that depended only on its step-size history."""
+    return LogIonPastukhovLossRate(state, x, t, params) - LogElectronPastukhovLossRate(
+        state, x, t, params
+    )
