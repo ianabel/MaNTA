@@ -177,7 +177,7 @@ add_dependencies(typecheck manta_package)
 # The default is the layout CPython itself uses for a prefix, platlibdir and
 # all -- lib64 on Fedora, lib elsewhere -- which is what a venv, a pyenv or a
 # source-built interpreter searches. Debian's system python3 searches
-# /usr/local/lib/python3/dist-packages instead, and a prefix that is a venv
+# /usr/local/lib/python3.X/dist-packages instead, and a prefix that is a venv
 # wants that venv's site-packages: name either with -DMANTA_INSTALL_PYTHONDIR.
 # `pip install .` remains the other route, and knows where its interpreter looks.
 execute_process(
