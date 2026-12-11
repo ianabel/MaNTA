@@ -35,7 +35,7 @@ solver_config = {
 
 # The case to run. plot_mirror.py and compute_totals.py import CONFIG and
 # solver_config from here, so they always match what was last run.
-CONFIG = config.Fusion_EdgeAD
+CONFIG = config.Fusion
 
 if __name__ == "__main__":
     MP = MirrorPlasma(CONFIG, solver_config=solver_config)

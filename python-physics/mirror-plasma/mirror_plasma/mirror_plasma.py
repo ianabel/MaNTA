@@ -1,4 +1,3 @@
-import numpy as np
 import jax
 import jax.numpy as jnp
 import equinox as eqx
@@ -167,14 +166,6 @@ class MirrorPlasma(VectorizedTransportSystem):
                 self.k,
             )
         self.nPoints = len(self.points)
-        # the cells, for the artificial diffusion's resolution weight
-        edges = np.asarray(solver_config.get("GridPoints", np.linspace(
-            solver_config["LowerBoundary"], solver_config["UpperBoundary"], self.nCells + 1)))
-        self.params = eqx.tree_at(
-            lambda p: (p.Config.ADCellCentres, p.Config.ADCellWidths),
-            self.params,
-            (jnp.asarray(0.5 * (edges[1:] + edges[:-1])), jnp.asarray(np.diff(edges) / self.k)),
-        )
         self.runner = MaNTA.Runner(self)
         self.runner.configure(solver_config)
 
@@ -413,7 +404,9 @@ class MirrorPlasma(VectorizedTransportSystem):
             * state.Te
             / params.Constants.ElectronCollisionTime(state.n, state.Te)
             * (4.66 * state.dTedpsi / state.Te - 3.0 / 2.0 * Uei)
-        ) + artificial_diffusion.electron_bracket(state, Uei, x, t, params)
+        ) + artificial_diffusion.bracket(
+            state, Channel.ElectronEnergy, state.dTedpsi, x, t, params
+        )
 
         return (
             params.Constants.qe0()
