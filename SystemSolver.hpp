@@ -2946,8 +2946,13 @@ class SystemSolver
 
         double resNorm = 0.0; // Exclusively for unit testing purposes
 
-        double dt;
-        double t0, t, jt;
+        // Zero, which is t_initial's default, rather than left uninitialised: a
+        // SystemSolver built directly, as the unit tests build one, need not call
+        // setInitialTime, and setInitialConditions evaluates the boundary data at
+        // t0. An indeterminate t0 there made the initial condition NaN whenever
+        // the stack happened to hold one -- on one CI leg, now and then.
+        double dt = 0.0;
+        double t0 = 0.0, t = 0.0, jt = 0.0;
 
         // Really we should do init in the constructor and not need this flag. TODO
         bool initialised = false;
