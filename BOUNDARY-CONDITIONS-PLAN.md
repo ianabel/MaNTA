@@ -12,9 +12,10 @@ Ian's request, 2026-12-11:
 > BCs, alongside d/dt f(u)] and also extending to arbitrary linear combinations
 > of variables (so a u_1 + b u_2 = c is now allowed)
 
-The plan has two companions. `ACCUMULATION-PLAN.md` holds the other half of the
-widening: positivity is obtained by choosing the variable inside the model.
-`NEWTON-GUARDRAIL-PLAN.md` holds the solver-side guardrail. This plan also
+The plan has two companions. `ACCUMULATION-PLAN.md` held the other half of the
+widening, positivity by choosing the variable inside the model; it is parked,
+and nothing here depends on it. `NEWTON-GUARDRAIL-PLAN.md` holds the
+solver-side guardrail. This plan also
 amends decision D6 of `GEOMETRY-IO-PLAN.md` (branch `design/geometry-io`,
 paused); §3, D7 says how.
 
@@ -68,8 +69,8 @@ no geometry. Every coefficient is a number fixed at construction.
 * **A linear combination across variables**, `a u_1 + b u_2 = c`. This
   includes flux combinations such as `Gamma_1 + Gamma_2 = 0` at a wall shared by
   two species.
-* **A nonlinear condition in one variable.** The log-variable cases of
-  `ACCUMULATION-PLAN.md` need it. In `w = log n`:
+* **A nonlinear condition in one variable.** A case written in a transformed
+  variable needs it. In `w = log n`:
   * a Dirichlet value is linear, `w = log n_b`;
   * a zero gradient is linear, `w_x = 0`;
   * a decay-length condition `n_x + n/L = 0` becomes `w_x + 1/L = 0`, also

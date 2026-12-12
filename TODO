@@ -1,3 +1,16 @@
+Make the NewtonStep steady test check the residual before it accepts.
+Raised 2026-12-11, from the log-variable Shestakov runs (ACCUMULATION-PLAN.md §3.4).
+
+  The test accepts on the size of the Newton correction alone. Where the
+  Jacobian is enormous the correction is small whatever the residual is: a
+  Shestakov case in w = log n, where e^w reached about 1e38, ended Converged
+  with a residual norm of 1.3e26 and a correction test of 0.28. A residual
+  check at acceptance (scaled like IDA's error weights) would refuse it. The
+  case lives on the unmerged branch feat/accumulation-hook; a C++ fixture with
+  an exponential flux would pin it. NEWTON-GUARDRAIL-PLAN.md's shortened-step
+  trap is the same failure from another side, so fix them together.
+
+
 Finish the general boundary ends: the adjoint, and the autodiff and manta.jax layers.
 Raised 2026-12-11, when TraceRow and FluxRow were built (BOUNDARY-CONDITIONS-PLAN.md).
 

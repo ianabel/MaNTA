@@ -9,15 +9,15 @@ Ian's direction, 2026-12-11: add the step rule as a final guardrail, and, since
 the Newton solver is being changed anyway, see how big a patch it would be to
 give KINSOL the features MaNTA wants.
 
-The guardrail is the third of three layers for positive quantities:
+The guardrail is the second of two layers for positive quantities. A further
+layer, positivity by choice of variable (`w = log n`, `ACCUMULATION-PLAN.md`),
+is parked: measured on Shestakov's problem, it reached less far than the
+density and needed a Newton step limit of its own.
 
-1. **Positivity by choice of variable**, `w = log n`, through the accumulation
-   term and nonlinear boundary rows (`ACCUMULATION-PLAN.md`,
-   `BOUNDARY-CONDITIONS-PLAN.md`). This changes the discrete answer.
-2. **The declared bound** (`Bounds.cpp`): the model is never evaluated at a
+1. **The declared bound** (`Bounds.cpp`): the model is never evaluated at a
    breaching state, and no breaching state is accepted. This keeps the model
    out of the region where it is undefined.
-3. **This plan:** a Newton step may cover at most a fraction `tau` of the
+2. **This plan:** a Newton step may cover at most a fraction `tau` of the
    remaining distance to the bound, so iterates cannot run up to it in one
    step. This changes the path of the iteration, never its fixed point.
 
