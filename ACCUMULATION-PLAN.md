@@ -232,7 +232,7 @@ The error is the relative L1 error of the density against the closed form.
 | form | Newton | PseudoTransient | visits, 10 cells `k = 3` |
 |---|---|---|---|
 | `n` | 50/50 converge, `n_b` = 1e-1 ... 1e-12 and 0 | 50/50 | 9-35 (Newton), 13-91 (PT); 161 and 121 at 1e-10 |
-| `w` | 3/45 genuine; 8 more report convergence to states 1e36-1e118 off | the same | - |
+| `w` | 3/45 correct; 8 more converge to spurious roots, densities 1e36-1e118 | the same | - |
 | `w`, `max_newton_step = 1` | 34/45 | 34/45 | 21-115 (Newton), 25-75 (PT) |
 
 * The density form has no wall limit in a steady solve. At `n_b = 0` it gives
@@ -246,11 +246,19 @@ The error is the relative L1 error of the density against the closed form.
   the exact value is -1.97, and `e^w` overflows. The density form does not need a limit because its flux is
   homogeneous of degree 1 in `n`, so Newton corrects an amplitude error in one
   step.
-* **Eight of the log form's "converged" runs are not solutions.** At
-  `n_b = 1e-3`, 10 cells, `k = 3`, the run ends `Converged` with
-  `residual_norm = 1.3e26` and a correction test of 0.28: where `e^w ~ 1e38`
-  the Jacobian is so large that `J^-1 F` passes a test that `F` itself fails by
-  26 orders. This is a property of the NewtonStep test, not of the case.
+* **Eight of the log form's "converged" runs reach spurious roots of the
+  discrete equations.** At `n_b = 1e-3`, 10 cells, `k = 3`, the run ends
+  `Converged` on a plateau with `w` up to 89.7, where the exact `log n` is at
+  most -4.1. The state is a genuine attracting root, not a false acceptance:
+  started from it, Newton returns to the same state (`max w` agrees to 1e-14)
+  with a correction test of 2.3e-6, and started from the exact solution's
+  interpolant, undamped Newton reaches a similar plateau (`max w` = 95.2). The
+  reported `residual_norm = 1.3e26` is `||F||` at the *start* of the last
+  Newton solve (`SteadyState.cpp`, `nlsStartNorm`), not at the accepted state.
+  With that state re-projected as an initial condition it is 3.4e25, at the
+  round-off level of flux terms that reach 3.7e39.
+  No convergence test, on the residual or on the step, tells such a root from
+  the right one.
 * With the step limit, the log form's error exceeds the density form's below
   `n_b = 1e-3` (8.2e-2 against 1.4e-2 at 1e-10, 10 cells `k = 3`). The outer
   branch of the exact density is a cubic, exact at `k >= 3` in `n`; in `w` the

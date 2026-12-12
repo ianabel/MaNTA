@@ -1,14 +1,15 @@
-Make the NewtonStep steady test check the residual before it accepts.
-Raised 2026-12-11, from the log-variable Shestakov runs (ACCUMULATION-PLAN.md §3.4).
+Report the residual of the accepted state under SteadyStateTest = "NewtonStep".
+Raised 2026-12-12, from the log-variable Shestakov runs (ACCUMULATION-PLAN.md §3.4).
 
-  The test accepts on the size of the Newton correction alone. Where the
-  Jacobian is enormous the correction is small whatever the residual is: a
-  Shestakov case in w = log n, where e^w reached about 1e38, ended Converged
-  with a residual norm of 1.3e26 and a correction test of 0.28. A residual
-  check at acceptance (scaled like IDA's error weights) would refuse it. The
-  case lives on the unmerged branch feat/accumulation-hook; a C++ fixture with
-  an exponential flux would pin it. NEWTON-GUARDRAIL-PLAN.md's shortened-step
-  trap is the same failure from another side, so fix them together.
+  steadyStats()["residual_norm"] (SteadyStats::residualNorm) is documented as
+  the steady residual the solve ended on. Under NewtonStep it is ||F|| at the
+  start of the last Newton solve (nlsStartNorm, set by nlsSys on its first
+  call), because the loop never evaluates F at the state it accepts. A
+  Converged run therefore reports a residual from several iterations back --
+  1.3e26 on a run whose accepted state sits at round-off -- and the number
+  reads as a false acceptance. Either evaluate F once at acceptance (a flux
+  sweep, which the box-call budget of an expensive case will notice) or
+  document the field as the start-of-solve norm under NewtonStep.
 
 
 Finish the general boundary ends: the adjoint, and the autodiff and manta.jax layers.
