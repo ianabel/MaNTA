@@ -1,3 +1,16 @@
+Finish the general boundary ends: the adjoint, and the autodiff and manta.jax layers.
+Raised 2026-12-11, when TraceRow and FluxRow were built (BOUNDARY-CONDITIONS-PLAN.md).
+
+  assembleAdjointOperator refuses a general end. Lifting that means
+  transposing each row's derivative block from the Jacobian copies of the
+  boundary cell's trace blocks (factoriseAdjointTrace reads the residual's
+  H_cellwise, which holds none of it), and giving F_p lambda rows, which also
+  lets a Mixed or Neumann end carry a boundary parameter. The plan's step 3
+  has the tests. Separately, AutodiffTransportSystem and manta.jax have no
+  BoundaryRows of their own yet, so a case in either writes the row's
+  derivatives by hand.
+
+
 Move the built documentation out of this repository.
 Raised 2026-09-30, when the build stopped writing into the source tree.
 

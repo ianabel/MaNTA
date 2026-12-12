@@ -55,6 +55,7 @@ set(MANTA_TEST_SOURCES
   FieldModelSpecTests.cpp
   EquilibriumRegistryTests.cpp
   FieldRegistryTests.cpp
+  GeneralBoundaryTests.cpp
   GeometryDerivativeTests.cpp
   GlobalStateDerivativeTests.cpp
   GridTests.cpp

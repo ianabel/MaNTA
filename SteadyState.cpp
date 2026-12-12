@@ -36,7 +36,7 @@
 // would force del_y.lambda to (boundary value - current lambda) is commented
 // out, above the words "We really should do something here", and the boundary
 // data reaches the residual instead -- Dirichlet through RF_cellwise into the
-// sigma and q rows, Neumann through L_global into the lambda row. So ||F|| does
+// q and u rows, Neumann through L_global into the lambda row. So ||F|| does
 // see the boundary conditions, and KIN_LINESEARCH is a legitimate thing to try
 // later. It is simply not needed here.
 

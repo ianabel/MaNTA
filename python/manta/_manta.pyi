@@ -7,7 +7,7 @@ import enum
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['AdjointProblem', 'Aux', 'Bound', 'BoundaryCondition', 'BoundaryKind', 'Dirichlet', 'EquilibriumModel', 'EquilibriumResponse', 'EquilibriumSpec', 'EvaluationCadence', 'EvaluationEntry', 'EvaluationKind', 'EvaluationPlan', 'EvaluationSite', 'Field', 'GeometryDerivatives', 'GeometrySlot', 'Grid', 'Mixed', 'Neumann', 'Regrid', 'Runner', 'Scalar', 'State', 'StateField', 'SteadyOutcome', 'SystemSpec', 'TomlValue', 'TransportSystem', 'getNodes', 'getPhysicsNodes', 'getPhysicsWeights', 'load_physics_plugin', 'numbered_spec', 'physics_cases', 'registerEquilibriumModel', 'registerPhysicsCase', 'run']
+__all__: list[str] = ['AdjointProblem', 'Aux', 'Bound', 'BoundaryCondition', 'BoundaryKind', 'BoundarySide', 'Dirichlet', 'EquilibriumModel', 'EquilibriumResponse', 'EquilibriumSpec', 'EvaluationCadence', 'EvaluationEntry', 'EvaluationKind', 'EvaluationPlan', 'EvaluationSite', 'Field', 'FluxRow', 'GeometryDerivatives', 'GeometrySlot', 'Grid', 'Mixed', 'Neumann', 'Regrid', 'Runner', 'Scalar', 'State', 'StateField', 'SteadyOutcome', 'SystemSpec', 'TomlValue', 'TraceRow', 'TransportSystem', 'getNodes', 'getPhysicsNodes', 'getPhysicsWeights', 'load_physics_plugin', 'numbered_spec', 'physics_cases', 'registerEquilibriumModel', 'registerPhysicsCase', 'run']
 class AdjointProblem:
     spatialParameters: bool
     def __init__(self) -> None:
@@ -122,6 +122,15 @@ class BoundaryCondition:
     @property
     def kind(self) -> BoundaryKind:
         ...
+    @property
+    def rowA(self) -> list[float]:
+        ...
+    @property
+    def rowB(self) -> list[float]:
+        ...
+    @property
+    def rowD(self) -> list[float]:
+        ...
 class BoundaryKind:
     """
     Members:
@@ -131,11 +140,54 @@ class BoundaryKind:
       Neumann
     
       Mixed
+    
+      TraceRow
+    
+      FluxRow
     """
     Dirichlet: typing.ClassVar[BoundaryKind]  # value = <BoundaryKind.Dirichlet: 0>
+    FluxRow: typing.ClassVar[BoundaryKind]  # value = <BoundaryKind.FluxRow: 4>
     Mixed: typing.ClassVar[BoundaryKind]  # value = <BoundaryKind.Mixed: 2>
     Neumann: typing.ClassVar[BoundaryKind]  # value = <BoundaryKind.Neumann: 1>
-    __members__: typing.ClassVar[dict[str, BoundaryKind]]  # value = {'Dirichlet': <BoundaryKind.Dirichlet: 0>, 'Neumann': <BoundaryKind.Neumann: 1>, 'Mixed': <BoundaryKind.Mixed: 2>}
+    TraceRow: typing.ClassVar[BoundaryKind]  # value = <BoundaryKind.TraceRow: 3>
+    __members__: typing.ClassVar[dict[str, BoundaryKind]]  # value = {'Dirichlet': <BoundaryKind.Dirichlet: 0>, 'Neumann': <BoundaryKind.Neumann: 1>, 'Mixed': <BoundaryKind.Mixed: 2>, 'TraceRow': <BoundaryKind.TraceRow: 3>, 'FluxRow': <BoundaryKind.FluxRow: 4>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class BoundarySide:
+    """
+    Members:
+    
+      Lower
+    
+      Upper
+    """
+    Lower: typing.ClassVar[BoundarySide]  # value = <BoundarySide.Lower: 0>
+    Upper: typing.ClassVar[BoundarySide]  # value = <BoundarySide.Upper: 1>
+    __members__: typing.ClassVar[dict[str, BoundarySide]]  # value = {'Lower': <BoundarySide.Lower: 0>, 'Upper': <BoundarySide.Upper: 1>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -267,7 +319,10 @@ class EvaluationEntry:
       InitialScalarDerivative
     
       Pointwise
+    
+      BoundaryRows
     """
+    BoundaryRows: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.BoundaryRows: 7>
     ComputePhysics: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputePhysics: 0>
     ComputePhysicsDerivatives: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputePhysicsDerivatives: 1>
     ComputeSourceTimeDerivatives: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputeSourceTimeDerivatives: 2>
@@ -275,7 +330,7 @@ class EvaluationEntry:
     Pointwise: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.Pointwise: 6>
     ScalarG: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ScalarG: 3>
     ScalarGPrime: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ScalarGPrime: 4>
-    __members__: typing.ClassVar[dict[str, EvaluationEntry]]  # value = {'ComputePhysics': <EvaluationEntry.ComputePhysics: 0>, 'ComputePhysicsDerivatives': <EvaluationEntry.ComputePhysicsDerivatives: 1>, 'ComputeSourceTimeDerivatives': <EvaluationEntry.ComputeSourceTimeDerivatives: 2>, 'ScalarG': <EvaluationEntry.ScalarG: 3>, 'ScalarGPrime': <EvaluationEntry.ScalarGPrime: 4>, 'InitialScalarDerivative': <EvaluationEntry.InitialScalarDerivative: 5>, 'Pointwise': <EvaluationEntry.Pointwise: 6>}
+    __members__: typing.ClassVar[dict[str, EvaluationEntry]]  # value = {'ComputePhysics': <EvaluationEntry.ComputePhysics: 0>, 'ComputePhysicsDerivatives': <EvaluationEntry.ComputePhysicsDerivatives: 1>, 'ComputeSourceTimeDerivatives': <EvaluationEntry.ComputeSourceTimeDerivatives: 2>, 'ScalarG': <EvaluationEntry.ScalarG: 3>, 'ScalarGPrime': <EvaluationEntry.ScalarGPrime: 4>, 'InitialScalarDerivative': <EvaluationEntry.InitialScalarDerivative: 5>, 'Pointwise': <EvaluationEntry.Pointwise: 6>, 'BoundaryRows': <EvaluationEntry.BoundaryRows: 7>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -331,8 +386,11 @@ class EvaluationKind:
       MassMatrix
     
       DiscretisationEstimate
+    
+      BoundaryRows
     """
     Adjoint: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Adjoint: 9>
+    BoundaryRows: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.BoundaryRows: 13>
     DiscretisationEstimate: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.DiscretisationEstimate: 12>
     FieldCoupling: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.FieldCoupling: 8>
     InitialCondition: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.InitialCondition: 2>
@@ -345,7 +403,7 @@ class EvaluationKind:
     ScalarJacobian: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.ScalarJacobian: 6>
     TauFaces: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.TauFaces: 3>
     TauNodes: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.TauNodes: 4>
-    __members__: typing.ClassVar[dict[str, EvaluationKind]]  # value = {'Residual': <EvaluationKind.Residual: 0>, 'Jacobian': <EvaluationKind.Jacobian: 1>, 'InitialCondition': <EvaluationKind.InitialCondition: 2>, 'TauFaces': <EvaluationKind.TauFaces: 3>, 'TauNodes': <EvaluationKind.TauNodes: 4>, 'ScalarConstraint': <EvaluationKind.ScalarConstraint: 5>, 'ScalarJacobian': <EvaluationKind.ScalarJacobian: 6>, 'ScalarCoupling': <EvaluationKind.ScalarCoupling: 7>, 'FieldCoupling': <EvaluationKind.FieldCoupling: 8>, 'Adjoint': <EvaluationKind.Adjoint: 9>, 'InitialProjection': <EvaluationKind.InitialProjection: 10>, 'MassMatrix': <EvaluationKind.MassMatrix: 11>, 'DiscretisationEstimate': <EvaluationKind.DiscretisationEstimate: 12>}
+    __members__: typing.ClassVar[dict[str, EvaluationKind]]  # value = {'Residual': <EvaluationKind.Residual: 0>, 'Jacobian': <EvaluationKind.Jacobian: 1>, 'InitialCondition': <EvaluationKind.InitialCondition: 2>, 'TauFaces': <EvaluationKind.TauFaces: 3>, 'TauNodes': <EvaluationKind.TauNodes: 4>, 'ScalarConstraint': <EvaluationKind.ScalarConstraint: 5>, 'ScalarJacobian': <EvaluationKind.ScalarJacobian: 6>, 'ScalarCoupling': <EvaluationKind.ScalarCoupling: 7>, 'FieldCoupling': <EvaluationKind.FieldCoupling: 8>, 'Adjoint': <EvaluationKind.Adjoint: 9>, 'InitialProjection': <EvaluationKind.InitialProjection: 10>, 'MassMatrix': <EvaluationKind.MassMatrix: 11>, 'DiscretisationEstimate': <EvaluationKind.DiscretisationEstimate: 12>, 'BoundaryRows': <EvaluationKind.BoundaryRows: 13>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -797,6 +855,8 @@ class TransportSystem:
         ...
     def AuxG_v(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: dict[typing.Sequence[float]], arg2: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], arg3: typing.SupportsFloat | typing.SupportsIndex) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
         ...
+    def BoundaryRows(self, arg0: BoundarySide, arg1: State, arg2: typing.SupportsFloat | typing.SupportsIndex) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        ...
     def ComputePhysics(self, arg0: dict[typing.Sequence[float]], arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], arg2: typing.SupportsFloat | typing.SupportsIndex) -> typing.Annotated[list[list[typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]]], "FixedSize(3)"]:
         ...
     def InitialAuxValue(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: typing.SupportsFloat | typing.SupportsIndex) -> float:
@@ -835,6 +895,10 @@ class TransportSystem:
         ...
     def dAuxG_dt(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: State, arg2: typing.SupportsFloat | typing.SupportsIndex, arg3: typing.SupportsFloat | typing.SupportsIndex) -> float:
         ...
+    def dBoundaryRows(self, arg0: BoundarySide, arg1: State, arg2: typing.SupportsFloat | typing.SupportsIndex) -> dict:
+        ...
+    def dBoundaryRows_dt(self, arg0: BoundarySide, arg1: State, arg2: typing.SupportsFloat | typing.SupportsIndex) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        ...
     def dLowerBoundary_dt(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: typing.SupportsFloat | typing.SupportsIndex) -> float:
         ...
     def dSigma(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: dict[typing.Sequence[float]], arg2: dict[typing.Sequence[float]], arg3: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], arg4: typing.SupportsFloat | typing.SupportsIndex) -> None:
@@ -871,13 +935,29 @@ class TransportSystem:
         ...
     def isLowerBoundaryDirichlet(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> bool:
         ...
+    def isLowerBoundaryGeneral(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> bool:
+        ...
+    def isLowerBoundaryMixed(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> bool:
+        ...
     def isScalarDifferential(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> bool:
         ...
     def isUpperBoundaryDirichlet(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> bool:
         ...
+    def isUpperBoundaryGeneral(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> bool:
+        ...
+    def isUpperBoundaryMixed(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> bool:
+        ...
+    def lowerBoundaryCondition(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> BoundaryCondition:
+        ...
+    def lowerBoundaryKind(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> BoundaryKind:
+        ...
     def prepareEvaluation(self, plan: EvaluationPlan) -> None:
         ...
     def regridPolicy(self) -> Regrid:
+        ...
+    def upperBoundaryCondition(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> BoundaryCondition:
+        ...
+    def upperBoundaryKind(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> BoundaryKind:
         ...
     @property
     def evaluationPlan(self) -> manta._manta.EvaluationPlan | None:
@@ -894,9 +974,17 @@ class TransportSystem:
     @property
     def spec(self) -> SystemSpec:
         ...
+def FluxRow(a: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] | None = None, b: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] | None = None, d: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] | None = None) -> BoundaryCondition:
+    """
+    A flux row of a general end: n Phi + tau (u - lambda) = 0, with Phi = sum_j (a[j] lambda_j + b[j] q_j + d[j] sigma_j) - c, c from LowerBoundary/UpperBoundary and sigma the stored flux; an omitted coefficient vector is zeros. With all three omitted, Phi is what the case's BoundaryRows returns.
+    """
 def Mixed(a: typing.SupportsFloat | typing.SupportsIndex = 0.0, b: typing.SupportsFloat | typing.SupportsIndex = 0.0, d: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> BoundaryCondition:
     """
     A mixed/Robin boundary condition a u + b q + d sigma = c, where c is what LowerBoundary/UpperBoundary returns. sigma is the stored flux, which is -sigma_hat. At least one of b and d must be nonzero.
+    """
+def TraceRow(a: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] | None = None) -> BoundaryCondition:
+    """
+    A trace row of a general end, imposed strongly: sum_j a[j] lambda_j = c, with c from LowerBoundary/UpperBoundary, or with a omitted, the row Psi(lambda, t) = 0 that the case's BoundaryRows returns.
     """
 def _test_dSigmaFn_dGeometry(sys: TransportSystem, i: typing.SupportsInt | typing.SupportsIndex, geom: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, 1]"], x: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
     """

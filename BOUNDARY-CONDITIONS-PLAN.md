@@ -22,11 +22,11 @@ paused); §3, D7 says how.
 
 | step | what | solver change | state |
 |---|---|---|---|
-| 0 | things found while reading: the Mixed restart recovery, stale comments, dead declarations | small | design |
-| 1 | the general boundary end, from data: linear rows coupled across variables | yes | design |
-| 2 | nonlinear rows from a hook, with their Jacobian | yes | design |
-| 3 | the adjoint: the transposed rows, and boundary-parameter gradients at every kind of end | yes | design |
-| 4 | the autodiff layer, Python, `manta.jax`, stubs and docs | yes | design |
+| 0 | things found while reading: the Mixed restart recovery, stale comments, dead declarations | small | built, `feat/boundary-rows` (`HGlobalMat` kept: a test reads it) |
+| 1 | the general boundary end, from data: linear rows coupled across variables | yes | built, `feat/boundary-rows` |
+| 2 | nonlinear rows from a hook, with their Jacobian | yes | built, `feat/boundary-rows` |
+| 3 | the adjoint: the transposed rows, and boundary-parameter gradients at every kind of end | yes | design; the adjoint refuses a general end until then |
+| 4 | the autodiff layer, Python, `manta.jax`, stubs and docs | yes | Python, stubs and docs built; autodiff layer and `manta.jax` not started |
 | 5 | rows that read global scalars (optional) | yes | design |
 | 6 | rows that read geometry: replaces `GEOMETRY-IO-PLAN.md` step 7 | yes | design, paused with that plan |
 
@@ -188,11 +188,14 @@ term is on `lambda`, following the HDG Robin construction in
 `refs/HDG-Helmholtz-Robin.pdf`). It keeps `u_h` in the `tau` term only. A
 second face value of `u` would invite a different scheme.
 
-The hook receives a `State` with `u` holding the trace. It receives the
-**physical** flux through `sigmaHat()`, as `Source` and `GFunc` do in the
-autodiff layer. The solver negates the `sigma` block of the derivative to match
-the stored column. This differs from the data form's `d`, which follows Mixed.
-The difference is documented in both places (§8, Q2).
+The hook receives a `State` with `u` holding the trace. Like every `State`, it
+carries the stored flux in `sigma()` and the physical one in `sigmaHat()`, so a
+row may be written in either. The `sigma` block of `dBoundaryRows` is by the
+stored flux, as a hand-written `dSources_dsigma` is; the autodiff and
+`manta.jax` layers negate it when they differentiate in `sigmaHat`, as they do
+for `Source`. The data form's `d` multiplies the stored flux, as Mixed's does.
+(As built: this replaces the first draft, which handed the hook only the
+physical flux and negated the block inside the solver.)
 
 ### D4. Where a general row is assembled
 
@@ -558,10 +561,9 @@ no regression configuration exercises.
    a flux row's paired variable is nearly fixed by a trace row. Step 1's order
    test with a strongly coupled trace row would show it. Is the `e_r` pairing
    acceptable as a first version?
-2. **The flux a hook sees.** D3 hands the hook the physical flux, as `Source`
-   sees it, while the data form's `d` follows Mixed and multiplies the stored
-   `sigma`. The alternative is the stored `sigma` everywhere, which is
-   consistent with Mixed and inconsistent with every other hook.
+2. **The flux a hook sees.** Resolved as built (D3): the face `State` carries
+   both, and the derivative block is by the stored flux, matching
+   `dSources_dsigma`.
 3. **Dissipativity.** Warn, as proposed, or refuse? And for which operator: the
    identity-`D` rule of D5, or one that reads `dsigma_hat/dq` at the initial
    state?

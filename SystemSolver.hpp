@@ -2784,29 +2784,6 @@ class SystemSolver
         void allocateScalarWorkVectors();
         void freeScalarWorkVectors();
 
-        // The whole Jacobian, densely, in the solution vector's own ordering:
-
-        // The central-difference step: cbrt(eps) scaled by |t|. That is the
-        // exponent that balances a *central* difference's truncation against its
-        // round-off; sqrt(eps) is the one-sided choice and costs 2.5 decimal
-        // places here. See the note on the definition.
-        static double timeDifferenceStep(Time tEval);
-
-        // dF/dt at fixed state, by central difference of residual() in t alone.
-        // This is the whole right-hand side of the algebraic-derivative solve, and
-        // it is the only place the explicit time dependence of the boundary data,
-        // the flux, the sources and the aux constraint enters -- none of which has
-        // an analytic derivative anywhere in the tree.
-        //
-        // Exactly zero, bit for bit, for an autonomous case: residual() is a
-        // function of t only through those, so the two evaluations return
-        // identical vectors rather than nearly identical ones.
-        //
-        // Puts RF_cellwise and L_global back at tEval however it returns -- both
-        // residual() calls leave them at tEval - h, and they are what the forward
-        // residual reads.
-        Vector differenceResidualInTime(Time tEval, double h);
-
         void NLqMat(Matrix &, DGSoln const &, Index);
         void NLuMat(Matrix &, DGSoln const &, Index);
         void NLphiMat(Matrix &, DGSoln const &, Index);
@@ -2986,6 +2963,42 @@ class SystemSolver
         {
                 return effectiveBoundaryCondition(problem->upperBoundaryCondition(var));
         }
+
+        // A general end: one whose rows are TraceRow or FluxRow
+        // (SystemSpec.hpp). The static matrices hold only the rows' tau terms
+        // there -- a general row has a = b = d = 0, so initialiseMatrices and
+        // assembleTauBlocks assemble exactly `tau (u - lambda)` in its trace row,
+        // and L_global nothing -- and the rest is assembled from the state:
+        //
+        //   * residual: addBoundaryRows adds n Phi to a flux row, and replaces a
+        //     trace row with Psi;
+        //   * Jacobian: applyBoundaryRowJacobian adds n dPhi to the boundary
+        //     cell's CG_cellwise and H_jac_cellwise rows for that face, and
+        //     replaces a trace row's with dPsi/dlambda;
+        //   * dF/dt: addBoundaryRows with timeDerivative, from dc/dt or the hook.
+        //
+        // The cell rows see lambda through C and E as at any non-Dirichlet end.
+        struct BoundaryFace
+        {
+                Index cell;     // the boundary cell
+                Index face;     // index of the face's trace, 0 or nCells
+                Index side;     // the face's side of that cell: 0 lower, 1 upper
+                Position x;     // where it is
+                double normal;  // outward: -1 lower, +1 upper
+        };
+        BoundaryFace boundaryFace(BoundarySide side) const;
+        // The face State the rows are evaluated at (TransportSystem::BoundaryRows).
+        State boundaryFaceState(DGSoln const &Y, BoundarySide side, Time t) const;
+        // Every row at the end, from the coefficients or the hook: entries for
+        // variables whose row is not general are zero.
+        Vector boundaryRows(State const &face, BoundarySide side, Time t, bool timeDerivative) const;
+        BoundaryRowJacobian boundaryRowJacobian(State const &face, BoundarySide side, Time t) const;
+        void addBoundaryRows(DGSoln const &Y, Time t, DGSoln &res, bool timeDerivative = false) const;
+        void applyBoundaryRowJacobian(DGSoln const &Y, Time t);
+        // Refuses an end whose rows leave a combination of traces undetermined,
+        // and warns of a linear one that is anti-dissipative. At the state the
+        // run starts from, since a hook row's derivative depends on it.
+        void checkBoundaryRows(DGSoln const &Y, Time t) const;
 
         // Text output is opt-in; netCDF is what a run produces by default.
         bool writeOutput = true;

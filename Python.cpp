@@ -4,6 +4,7 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <optional>
 #include <string>
 #include <toml.hpp>
 
@@ -213,10 +214,16 @@ PYBIND11_MODULE(_manta, m) {
   py::enum_<BoundaryKind>(m, "BoundaryKind")
       .value("Dirichlet", BoundaryKind::Dirichlet)
       .value("Neumann", BoundaryKind::Neumann)
-      .value("Mixed", BoundaryKind::Mixed);
+      .value("Mixed", BoundaryKind::Mixed)
+      .value("TraceRow", BoundaryKind::TraceRow)
+      .value("FluxRow", BoundaryKind::FluxRow);
   // Also as bare module attributes, so a case reads `lower=manta.Neumann`.
   m.attr("Dirichlet") = BoundaryKind::Dirichlet;
   m.attr("Neumann") = BoundaryKind::Neumann;
+
+  py::enum_<BoundarySide>(m, "BoundarySide")
+      .value("Lower", BoundarySide::Lower)
+      .value("Upper", BoundarySide::Upper);
 
   // A whole boundary condition, which for a Mixed end carries the coefficients
   // of `a u + b q + d sigma = c`. `manta.Mixed(...)` is the way to build one;
@@ -234,6 +241,9 @@ PYBIND11_MODULE(_manta, m) {
       .def_readonly("a", &BoundaryCondition::a)
       .def_readonly("b", &BoundaryCondition::b)
       .def_readonly("d", &BoundaryCondition::d)
+      .def_readonly("rowA", &BoundaryCondition::rowA)
+      .def_readonly("rowB", &BoundaryCondition::rowB)
+      .def_readonly("rowD", &BoundaryCondition::rowD)
       // So `f.lower == manta.Dirichlet` keeps working; python-physics'
       // mirror_plasma reads its boundary kinds back out that way.
       .def("__eq__",
@@ -252,6 +262,24 @@ PYBIND11_MODULE(_manta, m) {
           return "BoundaryCondition(Mixed, a=" + std::to_string(bc.a) +
                  ", b=" + std::to_string(bc.b) + ", d=" + std::to_string(bc.d) +
                  ")";
+        case BoundaryKind::TraceRow:
+        case BoundaryKind::FluxRow:
+        {
+          auto list = [](std::vector<double> const &c) {
+            std::string out = "[";
+            for (std::size_t j = 0; j < c.size(); ++j)
+              out += (j ? ", " : "") + std::to_string(c[j]);
+            return out + "]";
+          };
+          const bool trace = bc.kind == BoundaryKind::TraceRow;
+          std::string out = trace ? "BoundaryCondition(TraceRow" : "BoundaryCondition(FluxRow";
+          if (!bc.isLinearRow())
+            return out + ", from BoundaryRows)";
+          out += ", a=" + list(bc.rowA);
+          if (!trace)
+            out += ", b=" + list(bc.rowB) + ", d=" + list(bc.rowD);
+          return out + ")";
+        }
         }
         return std::string("BoundaryCondition(?)");
       });
@@ -262,6 +290,34 @@ PYBIND11_MODULE(_manta, m) {
         "A mixed/Robin boundary condition a u + b q + d sigma = c, where c is "
         "what LowerBoundary/UpperBoundary returns. sigma is the stored flux, "
         "which is -sigma_hat. At least one of b and d must be nonzero.");
+
+  m.def(
+      "TraceRow",
+      [](std::optional<std::vector<double>> a) {
+        return a ? BoundaryCondition::traceRow(*a) : BoundaryCondition::traceRow();
+      },
+      py::arg("a") = py::none(),
+      "A trace row of a general end, imposed strongly: sum_j a[j] lambda_j = c, "
+      "with c from LowerBoundary/UpperBoundary, or with a omitted, the row "
+      "Psi(lambda, t) = 0 that the case's BoundaryRows returns.");
+  m.def(
+      "FluxRow",
+      [](std::optional<std::vector<double>> a, std::optional<std::vector<double>> b,
+         std::optional<std::vector<double>> d) {
+        if (!a && !b && !d)
+          return BoundaryCondition::fluxRow();
+        auto orZeros = [](std::optional<std::vector<double>> const &c, std::size_t n) {
+          return c ? *c : std::vector<double>(n, 0.0);
+        };
+        const std::size_t n = a ? a->size() : b ? b->size() : d->size();
+        return BoundaryCondition::fluxRow(orZeros(a, n), orZeros(b, n), orZeros(d, n));
+      },
+      py::arg("a") = py::none(), py::arg("b") = py::none(), py::arg("d") = py::none(),
+      "A flux row of a general end: n Phi + tau (u - lambda) = 0, with "
+      "Phi = sum_j (a[j] lambda_j + b[j] q_j + d[j] sigma_j) - c, c from "
+      "LowerBoundary/UpperBoundary and sigma the stored flux; an omitted "
+      "coefficient vector is zeros. With all three omitted, Phi is what the "
+      "case's BoundaryRows returns.");
 
   // A bound on a variable's value: SystemSpec.hpp's VariableBound. Bound
   // before Field, so the generated stub names it in Field's signature.
@@ -461,7 +517,8 @@ PYBIND11_MODULE(_manta, m) {
       .value("Adjoint", EvaluationKind::Adjoint)
       .value("InitialProjection", EvaluationKind::InitialProjection)
       .value("MassMatrix", EvaluationKind::MassMatrix)
-      .value("DiscretisationEstimate", EvaluationKind::DiscretisationEstimate);
+      .value("DiscretisationEstimate", EvaluationKind::DiscretisationEstimate)
+      .value("BoundaryRows", EvaluationKind::BoundaryRows);
 
   py::enum_<EvaluationEntry>(m, "EvaluationEntry")
       .value("ComputePhysics", EvaluationEntry::ComputePhysics)
@@ -471,7 +528,8 @@ PYBIND11_MODULE(_manta, m) {
       .value("ScalarG", EvaluationEntry::ScalarG)
       .value("ScalarGPrime", EvaluationEntry::ScalarGPrime)
       .value("InitialScalarDerivative", EvaluationEntry::InitialScalarDerivative)
-      .value("Pointwise", EvaluationEntry::Pointwise);
+      .value("Pointwise", EvaluationEntry::Pointwise)
+      .value("BoundaryRows", EvaluationEntry::BoundaryRows);
 
   py::enum_<EvaluationCadence>(m, "EvaluationCadence")
       .value("PerResidual", EvaluationCadence::PerResidual)
@@ -549,6 +607,42 @@ PYBIND11_MODULE(_manta, m) {
            &TransportSystem::isLowerBoundaryDirichlet)
       .def("isUpperBoundaryDirichlet",
            &TransportSystem::isUpperBoundaryDirichlet)
+      .def("lowerBoundaryKind", &TransportSystem::lowerBoundaryKind)
+      .def("upperBoundaryKind", &TransportSystem::upperBoundaryKind)
+      .def("isLowerBoundaryMixed", &TransportSystem::isLowerBoundaryMixed)
+      .def("isUpperBoundaryMixed", &TransportSystem::isUpperBoundaryMixed)
+      .def("isLowerBoundaryGeneral", &TransportSystem::isLowerBoundaryGeneral)
+      .def("isUpperBoundaryGeneral", &TransportSystem::isUpperBoundaryGeneral)
+      .def("lowerBoundaryCondition", &TransportSystem::lowerBoundaryCondition,
+           py::return_value_policy::copy)
+      .def("upperBoundaryCondition", &TransportSystem::upperBoundaryCondition,
+           py::return_value_policy::copy)
+      // A general end's hook rows, in the form a Python case writes them:
+      // returning the rows, and the derivatives as a dict of blocks (see
+      // PyTransportSystem.hpp). The base throws, naming the hook.
+      .def("BoundaryRows",
+           [](TransportSystem &self, BoundarySide side, State const &face, Time t) {
+             Vector out = Vector::Zero(self.getNumVars());
+             self.BoundaryRows(side, face, t, out);
+             return out;
+           })
+      .def("dBoundaryRows",
+           [](TransportSystem &self, BoundarySide side, State const &face, Time t) {
+             BoundaryRowJacobian J(self.getNumVars(), self.getNumAux());
+             self.dBoundaryRows(side, face, t, J);
+             py::dict out;
+             out["lambda"] = J.lambda;
+             out["q"] = J.q;
+             out["sigma"] = J.sigma;
+             out["aux"] = J.aux;
+             return out;
+           })
+      .def("dBoundaryRows_dt",
+           [](TransportSystem &self, BoundarySide side, State const &face, Time t) {
+             Vector out = Vector::Zero(self.getNumVars());
+             self.dBoundaryRows_dt(side, face, t, out);
+             return out;
+           })
       .def("ComputePhysics", &TransportSystem::ComputePhysics)
       // Not exposed, for the same reason as ScalarGPrime: its output parameter
       // is an array of GlobalDerivativeArray references, which has no Python type,

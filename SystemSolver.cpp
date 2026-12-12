@@ -695,6 +695,24 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
                 physicsPerCell, physicsNodes);
     }
 
+    // addBoundaryRows() on every residual, applyBoundaryRowJacobian() on every
+    // build, and once a run each checkBoundaryRows() and explicitTimeDerivative():
+    // one call per end whose rows are the case's, at that end's face. Linear
+    // rows ask the case for nothing but their datum.
+    {
+        std::vector<Position> rowFaces;
+        if (problem->boundaryRowsFromHook(BoundarySide::Lower))
+            rowFaces.push_back(grid.lowerBoundary());
+        if (problem->boundaryRowsFromHook(BoundarySide::Upper))
+            rowFaces.push_back(grid.upperBoundary());
+        if (!rowFaces.empty())
+        {
+            add(Kind::BoundaryRows, Entry::BoundaryRows, Cadence::PerResidual, 1, 0, rowFaces);
+            add(Kind::BoundaryRows, Entry::BoundaryRows, Cadence::PerJacobianBuild, 1, 0, rowFaces);
+            add(Kind::BoundaryRows, Entry::BoundaryRows, Cadence::OncePerRun, 2, 0, rowFaces);
+        }
+    }
+
     // faceStates(): both faces of every cell, one-sided, so each interior face
     // appears twice -- once as the upper face of the cell below it and once as
     // the lower face of the cell above.
@@ -2219,11 +2237,15 @@ void SystemSolver::assembleBoundaryData(double t, bool timeDerivative)
     // 2(k + 1) of them per Dirichlet variable and end on every residual.
     // Every variable reaches one of the two branches at each end, so this asks
     // for exactly the values the loops read.
-    Vector gLower(nVars), gUpper(nVars);
+    // A general end's rows are assembled from the state (addBoundaryRows), so
+    // nothing here asks for their data: a row the hook supplies has none.
+    Vector gLower = Vector::Zero(nVars), gUpper = Vector::Zero(nVars);
     for (Index var = 0; var < nVars; var++)
     {
-        gLower(var) = timeDerivative ? problem->dLowerBoundary_dt(var, t) : problem->LowerBoundary(var, t);
-        gUpper(var) = timeDerivative ? problem->dUpperBoundary_dt(var, t) : problem->UpperBoundary(var, t);
+        if (!problem->isLowerBoundaryGeneral(var))
+            gLower(var) = timeDerivative ? problem->dLowerBoundary_dt(var, t) : problem->LowerBoundary(var, t);
+        if (!problem->isUpperBoundaryGeneral(var))
+            gUpper(var) = timeDerivative ? problem->dUpperBoundary_dt(var, t) : problem->UpperBoundary(var, t);
     }
     auto lower = [&](Index var) { return gLower(var); };
     auto upper = [&](Index var) { return gUpper(var); };
@@ -2257,11 +2279,274 @@ void SystemSolver::assembleBoundaryData(double t, bool timeDerivative)
                 }
             }
 
-            if (I.x_l == grid.lowerBoundary() && /* is b.d. Neumann at lower boundary */ !problem->isLowerBoundaryDirichlet(var))
+            // Neumann and Mixed: the datum of `a u + b q + d sigma = c`.
+            if (I.x_l == grid.lowerBoundary() && !problem->isLowerBoundaryDirichlet(var) &&
+                !problem->isLowerBoundaryGeneral(var))
                 L_global(var * (nCells + 1) + i) += -lower(var);
-            if (I.x_u == grid.upperBoundary() && /* is b.d. Neumann at upper boundary */ !problem->isUpperBoundaryDirichlet(var))
+            if (I.x_u == grid.upperBoundary() && !problem->isUpperBoundaryDirichlet(var) &&
+                !problem->isUpperBoundaryGeneral(var))
                 L_global(var * (nCells + 1) + i + 1) += upper(var);
         }
+    }
+}
+
+SystemSolver::BoundaryFace SystemSolver::boundaryFace(BoundarySide side) const
+{
+    if (side == BoundarySide::Lower)
+        return {0, 0, 0, grid.lowerBoundary(), -1.0};
+    return {static_cast<Index>(nCells) - 1, static_cast<Index>(nCells), 1, grid.upperBoundary(), +1.0};
+}
+
+State SystemSolver::boundaryFaceState(DGSoln const &Y, BoundarySide side, Time t) const
+{
+    const BoundaryFace f = boundaryFace(side);
+    Interval const &I(grid[f.cell]);
+    Vector phi(k + 1);
+    for (Index j = 0; j < k + 1; j++)
+        phi(j) = y.getBasis().Evaluate(I, j, f.x);
+
+    State face(nVars, 0, nAux);
+    for (Index v = 0; v < nVars; v++)
+    {
+        // A Dirichlet variable's trace is its datum, which the state need not
+        // hold: a cold start's lambda is u_h's trace until ApplyDirichletBCs.
+        face.u(v) = problem->isBoundaryDirichlet(side, v)
+                        ? (side == BoundarySide::Lower ? problem->LowerBoundary(v, t) : problem->UpperBoundary(v, t))
+                        : Y.lambda(v)[f.face];
+        face.q(v) = phi.dot(Y.q(v).getCoeff(f.cell).second);
+        face.sigma(v) = phi.dot(Y.sigma(v).getCoeff(f.cell).second);
+    }
+    for (Index a = 0; a < nAux; a++)
+        face.phi(a) = phi.dot(Y.Aux(a).getCoeff(f.cell).second);
+    return face;
+}
+
+Vector SystemSolver::boundaryRows(State const &face, BoundarySide side, Time t, bool timeDerivative) const
+{
+    Vector rows = Vector::Zero(nVars);
+    if (problem->boundaryRowsFromHook(side))
+    {
+        if (timeDerivative)
+            problem->dBoundaryRows_dt(side, face, t, rows);
+        else
+            problem->BoundaryRows(side, face, t, rows);
+    }
+    for (Index r = 0; r < nVars; r++)
+    {
+        auto const &bc = problem->boundaryCondition(side, r);
+        if (!bc.isGeneral())
+        {
+            rows(r) = 0.0;
+            continue;
+        }
+        if (!bc.isLinearRow())
+            continue;
+        const double c = side == BoundarySide::Lower
+                             ? (timeDerivative ? problem->dLowerBoundary_dt(r, t) : problem->LowerBoundary(r, t))
+                             : (timeDerivative ? problem->dUpperBoundary_dt(r, t) : problem->UpperBoundary(r, t));
+        if (timeDerivative)
+        {
+            // The coefficients are constant: only the datum moves.
+            rows(r) = -c;
+            continue;
+        }
+        double row = -c;
+        for (Index j = 0; j < nVars; j++)
+        {
+            row += bc.rowA[j] * face.u(j);
+            if (bc.kind == BoundaryKind::FluxRow)
+                row += bc.rowB[j] * face.q(j) + bc.rowD[j] * face.sigma(j);
+        }
+        rows(r) = row;
+    }
+    return rows;
+}
+
+BoundaryRowJacobian SystemSolver::boundaryRowJacobian(State const &face, BoundarySide side, Time t) const
+{
+    BoundaryRowJacobian J(nVars, nAux);
+    if (problem->boundaryRowsFromHook(side))
+        problem->dBoundaryRows(side, face, t, J);
+    for (Index r = 0; r < nVars; r++)
+    {
+        auto const &bc = problem->boundaryCondition(side, r);
+        if (bc.isGeneral() && !bc.isLinearRow())
+            continue;
+        J.lambda.row(r).setZero();
+        J.q.row(r).setZero();
+        J.sigma.row(r).setZero();
+        J.aux.row(r).setZero();
+        if (!bc.isGeneral())
+            continue;
+        for (Index j = 0; j < nVars; j++)
+        {
+            J.lambda(r, j) = bc.rowA[j];
+            if (bc.kind == BoundaryKind::FluxRow)
+            {
+                J.q(r, j) = bc.rowB[j];
+                J.sigma(r, j) = bc.rowD[j];
+            }
+        }
+    }
+    return J;
+}
+
+// The residual's share of a general end. The static product in
+// assembleTransportResidual has already put tau (u - lambda) into each of the
+// end's trace rows and nothing else, so a flux row adds n Phi and a trace row
+// is overwritten with Psi. With timeDerivative, `res` holds the zero-state
+// assembly explicitTimeDerivative makes, whose entries here are zero, and the
+// rows' explicit time derivatives are added at Y.
+void SystemSolver::addBoundaryRows(DGSoln const &Y, Time t, DGSoln &res, bool timeDerivative) const
+{
+    for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+    {
+        if (!problem->hasGeneralBoundary(side))
+            continue;
+        const BoundaryFace f = boundaryFace(side);
+        const State face = boundaryFaceState(Y, side, t);
+        const Vector rows = boundaryRows(face, side, t, timeDerivative);
+        for (Index r = 0; r < nVars; r++)
+        {
+            auto const &bc = problem->boundaryCondition(side, r);
+            if (bc.kind == BoundaryKind::FluxRow)
+                res.lambda(r)[f.face] += f.normal * rows(r);
+            else if (bc.kind == BoundaryKind::TraceRow)
+                res.lambda(r)[f.face] = timeDerivative ? res.lambda(r)[f.face] + rows(r) : rows(r);
+        }
+    }
+}
+
+// The Jacobian's share, into the blocks applyJacobianTau has just put back to
+// their tau-only values: a flux row's derivative is added, and a trace row's
+// replaces the row, tau terms and their derivatives included. Columns of a
+// Dirichlet variable's trace are left out: that trace is not an unknown.
+void SystemSolver::applyBoundaryRowJacobian(DGSoln const &Y, Time t)
+{
+    const Index blk = nVars * (k + 1);
+    const Index sigCol = 0, qCol = blk, auxCol = 3 * blk;
+    for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+    {
+        if (!problem->hasGeneralBoundary(side))
+            continue;
+        const BoundaryFace f = boundaryFace(side);
+        Interval const &I(grid[f.cell]);
+        Eigen::Matrix<double, 1, Eigen::Dynamic> phi(k + 1);
+        for (Index j = 0; j < k + 1; j++)
+            phi(j) = y.getBasis().Evaluate(I, j, f.x);
+
+        const State face = boundaryFaceState(Y, side, t);
+        const BoundaryRowJacobian J = boundaryRowJacobian(face, side, t);
+
+        Matrix &CG = CG_cellwise[f.cell];
+        Matrix &H = H_jac_cellwise[f.cell];
+        for (Index r = 0; r < nVars; r++)
+        {
+            auto const &bc = problem->boundaryCondition(side, r);
+            if (!bc.isGeneral())
+                continue;
+            const Index row = 2 * r + f.side;
+            const bool trace = bc.kind == BoundaryKind::TraceRow;
+            const double scale = trace ? 1.0 : f.normal;
+            if (trace)
+            {
+                CG.row(row).setZero();
+                H.row(row).setZero();
+            }
+            for (Index j = 0; j < nVars; j++)
+            {
+                if (!problem->isBoundaryDirichlet(side, j))
+                    H(row, 2 * j + f.side) += scale * J.lambda(r, j);
+                if (trace)
+                    continue;
+                CG.block(row, qCol + j * (k + 1), 1, k + 1) += scale * J.q(r, j) * phi;
+                CG.block(row, sigCol + j * (k + 1), 1, k + 1) += scale * J.sigma(r, j) * phi;
+            }
+            if (!trace)
+                for (Index a = 0; a < nAux; a++)
+                    CG.block(row, auxCol + a * (k + 1), 1, k + 1) += scale * J.aux(r, a) * phi;
+        }
+    }
+}
+
+void SystemSolver::checkBoundaryRows(DGSoln const &Y, Time t) const
+{
+    for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+    {
+        if (!problem->hasGeneralBoundary(side))
+            continue;
+        const char *end = side == BoundarySide::Lower ? "lower" : "upper";
+        const State face = boundaryFaceState(Y, side, t);
+        const BoundaryRowJacobian J = boundaryRowJacobian(face, side, t);
+
+        // The traces' system as tau grows without bound: a trace row's
+        // dPsi/dlambda, and lambda_r = u_r for every other row. Singular, and
+        // some combination of the traces is fixed by nothing.
+        Matrix M = Matrix::Identity(nVars, nVars);
+        for (Index r = 0; r < nVars; r++)
+            if (problem->boundaryCondition(side, r).kind == BoundaryKind::TraceRow)
+            {
+                M.row(r) = J.lambda.row(r);
+                for (Index j = 0; j < nVars; j++)
+                    if (problem->isBoundaryDirichlet(side, j))
+                        M(r, j) = 0.0;
+            }
+        Eigen::FullPivLU<Matrix> lu(M);
+        if (lu.rank() < nVars)
+        {
+            std::string rows;
+            for (Index r = 0; r < nVars; r++)
+                if (problem->boundaryCondition(side, r).kind == BoundaryKind::TraceRow)
+                    rows += (rows.empty() ? "" : ", ") + problem->spec().variables[r].name;
+            throw std::invalid_argument(std::format(
+                "The trace rows at the {} boundary (those of {}) leave a combination of the traces there fixed by "
+                "nothing: with every other variable's trace, they are a singular system. Each trace row has to "
+                "constrain a combination that no other row at that end does.",
+                end, rows));
+        }
+
+        // Dissipativity, for an end whose every row is a linear flux row, a
+        // Mixed or a Neumann one. With the unit diffusion the sign rule is
+        // derived for, the stored sigma is -q, so a row reads
+        // A lambda + (B - D) q = c, and the boundary term of the energy identity
+        // is dissipative when sym(-(B - D)^-1 A) is positive semi-definite at
+        // the lower end and negative semi-definite at the upper.
+        bool linearFlux = true;
+        Matrix A = Matrix::Zero(nVars, nVars), B = Matrix::Zero(nVars, nVars);
+        for (Index r = 0; r < nVars && linearFlux; r++)
+        {
+            const BoundaryCondition bc = effectiveBoundaryCondition(problem->boundaryCondition(side, r));
+            if (bc.kind == BoundaryKind::Mixed)
+            {
+                A(r, r) = bc.a;
+                B(r, r) = bc.b - bc.d;
+            }
+            else if (bc.kind == BoundaryKind::FluxRow && bc.isLinearRow())
+                for (Index j = 0; j < nVars; j++)
+                {
+                    A(r, j) = bc.rowA[j];
+                    B(r, j) = bc.rowB[j] - bc.rowD[j];
+                }
+            else
+                linearFlux = false;
+        }
+        if (!linearFlux)
+            continue;
+        Eigen::FullPivLU<Matrix> luB(B);
+        if (!luB.isInvertible())
+            continue;
+        const Matrix R = -luB.solve(A);
+        const Matrix S = 0.5 * (R + R.transpose());
+        const Vector ev = Eigen::SelfAdjointEigenSolver<Matrix>(S).eigenvalues();
+        const double scale = std::max(1.0, S.cwiseAbs().maxCoeff());
+        const bool antiDissipative = side == BoundarySide::Lower ? ev.minCoeff() < -1e-12 * scale
+                                                                 : ev.maxCoeff() > 1e-12 * scale;
+        if (antiDissipative)
+            logmsg<LOG_LEVEL::WARNING>(
+                "The flux rows at the {} boundary are anti-dissipative for a unit diffusion: the symmetric part of "
+                "-(B - D)^-1 A has eigenvalues of the wrong sign (it should be {} semi-definite). A run may diverge "
+                "rather than lose accuracy; see docs/physics_interface.rst on the signs of boundary coefficients.",
+                end, side == BoundarySide::Lower ? "positive" : "negative");
     }
 }
 
@@ -2958,7 +3243,14 @@ void SystemSolver::updateMatricesForJacSolve()
         }
         if (tauRefreshedPerJacobian())
             freezeTauAt(yJac, jt);
+        // A general end adds its rows' derivatives to the trace blocks below,
+        // so they are put back to their tau-only values first, as the two
+        // branches above do: applying the held tau again, with no derivative,
+        // is exactly what they hold already.
+        if (problem->hasGeneralBoundary())
+            applyJacobianTau(tauJac);
     }
+    applyBoundaryRowJacobian(yJac, jt);
 
     // Cell-independent: iteration i reads MBlocks[i] and grid[i] and writes only
     // MXSolvers[i]. The quadrature `assembleCellMatrix` reaches through
@@ -4075,6 +4367,7 @@ int SystemSolver::residual(sunrealtype tres, N_Vector Y, N_Vector dYdt, N_Vector
     auto values = problem->ComputePhysics(states, points, tres);
 
     assembleTransportResidual(Y_h, dYdt_h, values, res);
+    addBoundaryRows(Y_h, tres, res);
 
     if (nScalars > 0)
     {
@@ -4219,6 +4512,9 @@ void SystemSolver::explicitTimeDerivative(DGSoln const &Y_h, DGSoln const &dYdt_
     // `out` arrives zeroed, as residual()'s does: the trace rows accumulate.
     assembleTransportResidual(zero, zero, values, out);
     assembleBoundaryData(tEval, false);
+    // A general end's rows are not linear in the state, so their d/dt is taken
+    // at the state itself rather than read off the zero-state assembly.
+    addBoundaryRows(Y_h, tEval, out, true);
 
     if (nScalars > 0)
     {
@@ -4497,6 +4793,12 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
                                "field. Couple it (\"reduced\") or the field model (\"coupled\").");
     if (nScalars > 0 && (fieldModel || equilibriumModel))
         throw std::logic_error(scalarGeometryAdjointRefusal());
+    // The transposed operator below is built from the static trace blocks,
+    // which hold none of a general end's rows; transposing it would give a
+    // gradient wrong by the boundary's share beside a correct G.
+    if (problem->hasGeneralBoundary())
+        throw std::logic_error("No adjoint can be solved with a TraceRow or FluxRow boundary yet: the adjoint "
+                               "operator does not carry a general end's rows.");
     if (reducedCoupling() && !src.reduced.valid)
         throw std::logic_error("The derivatives the adjoint operator is assembled from carry no tier-1 "
                                "blocks: whatever recorded them has to build them beside the transport "
