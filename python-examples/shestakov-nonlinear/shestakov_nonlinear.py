@@ -161,5 +161,121 @@ class ShestakovNonlinear(manta.TransportSystem):
                                    + 3.0 * (LX - x) ** 3)
 
 
+def WallMatchedDensity(x, n_b=BOUNDARY_DENSITY):
+    """A start whose amplitude is set by the physics: `(n, dn/dx)` at `x`.
+
+    The shipped start's shape, `n_b + A (Lx - x)^3 (1 + 3x)`, with `A` taken
+    from the exact solution's wall amplitude `c^3`, `c = (S0 d/D0)^(1/3)/3`,
+    instead of from `n(0) = 1`. It keeps the zero gradient on the axis and the
+    Dirichlet value at the wall, and its flux is of the size of the exact one
+    near the wall instead of 1080 times too large (`ANALYSIS.md`, section 1).
+    """
+    x = np.asarray(x, dtype=float)
+    amp = ((S0 * SOURCE_WIDTH / D0) ** (1.0 / 3.0) / 3.0) ** 3 / 4.0
+    n = n_b + amp * (LX - x) ** 3 * (1.0 + 3.0 * x)
+    dn = amp * (-3.0 * (LX - x) ** 2 * (1.0 + 3.0 * x) + 3.0 * (LX - x) ** 3)
+    return n, dn
+
+
+class ShestakovLog(manta.TransportSystem):
+    """Shestakov's problem with the density evolved as `w = log n`.
+
+    With `n = e^w` and `n_x = e^w w_x` the equation becomes
+
+        d_t e^w - d_x[ D0 e^w w_x^3 ] = S
+
+    so the stored variable is `w` and its gradient `q = w_x`. The flux is the
+    same physical flux, `D0 e^w w_x^3 = D0 n_x^3/n^2`, and in `w` it and both
+    its derivatives stay bounded as the wall density falls:
+    `d sigma_hat/d q = 3 D0 e^w q^2` vanishes at the wall and
+    `d sigma_hat/d w = sigma_hat`. The Dirichlet value is `w = log n_b`, so
+    `n_b` may be small but not zero, and `n = exp(w_h)` is positive by
+    construction.
+
+    `transient = False` gives the steady problem only: the time term is the
+    solver's `d_t w`, which has the right steady state and the wrong
+    transient. `transient = True` writes the missing part of the time term
+    into the source,
+
+        S_case = S + (1 - e^w) d_t w,      dSources_dudot = 1 - e^w
+
+    so that the u row carries `d_t w - (1 - e^w) d_t w = e^w d_t w = d_t e^w`.
+    The effective mass coefficient `1 - dS/d(udot) = e^w` is positive, and
+    `dSources_du = -e^w d_t w` is the term a Jacobian of that time derivative
+    needs. The cancellation of the two `d_t w` terms is exact only because
+    `aFn = 1`: the mass matrix and the interpolated source then apply the same
+    operator to `d_t w_h`, which lies in the polynomial space.
+
+    `lower` is the axis condition, `manta.Neumann` (`w_x = 0`, the same row as
+    the density case's `n_x = 0`) or `manta.Mixed(d=1.0)` (zero flux).
+    """
+
+    # See ShestakovNonlinear.
+    regrid = manta.Regrid.InPlace
+
+    def __init__(self, config=None, grid=None, n_b=BOUNDARY_DENSITY,
+                 transient=False, lower=manta.Neumann, initial=None,
+                 max_newton_step=None):
+        super().__init__(variables=[manta.Field(
+            "w", "log density", "", lower=lower, upper=manta.Dirichlet,
+            source_reads_time_derivatives=transient,
+            max_newton_step=max_newton_step)])
+        if not n_b > 0.0:
+            raise ValueError("w = log n needs a positive wall density n_b")
+        self.n_b = n_b
+        self.transient = transient
+        # (n, dn/dx) at x; the log is taken here.
+        self.initial = initial or (lambda x: WallMatchedDensity(x, n_b))
+        self.reset_counts()
+
+    def reset_counts(self):
+        self.nFlux = 0
+        self.nDeriv = 0
+
+    # --- boundaries --------------------------------------------------------
+    def LowerBoundary(self, index, t):
+        return 0.0
+
+    def UpperBoundary(self, index, t):
+        return float(np.log(self.n_b))
+
+    # --- physics -----------------------------------------------------------
+    def SigmaFn(self, index, state, x, t):
+        self.nFlux += 1
+        return D0 * np.exp(state.u[0]) * state.q[0] ** 3
+
+    def Sources(self, index, state, x, t):
+        s = S0 if x < SOURCE_WIDTH else 0.0
+        if self.transient:
+            s += (1.0 - np.exp(state.u[0])) * state.udot[0]
+        return s
+
+    # --- derivatives -------------------------------------------------------
+    def dSigmaFn_dq(self, index, state, x, t):
+        self.nDeriv += 1
+        return np.array([3.0 * D0 * np.exp(state.u[0]) * state.q[0] ** 2])
+
+    def dSigmaFn_du(self, index, state, x, t):
+        return np.array([D0 * np.exp(state.u[0]) * state.q[0] ** 3])
+
+    def dSources_du(self, index, state, x, t):
+        if not self.transient:
+            return np.array([0.0])
+        return np.array([-np.exp(state.u[0]) * state.udot[0]])
+
+    def dSources_dudot(self, index, state, x, t):
+        return np.array([1.0 - np.exp(state.u[0])])
+
+    # --- initial condition -------------------------------------------------
+    def InitialValue(self, index, x):
+        n, _ = self.initial(x)
+        return float(np.log(n))
+
+    def InitialDerivative(self, index, x):
+        n, dn = self.initial(x)
+        return float(dn / n)
+
+
 def registerTransportSystems():
     manta.registerPhysicsCase("ShestakovNonlinear", ShestakovNonlinear)
+    manta.registerPhysicsCase("ShestakovLog", ShestakovLog)

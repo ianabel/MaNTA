@@ -291,10 +291,17 @@ the diagnosis, not a setting: the boundary cell is where the error is made, so
 the general fix is in how MaNTA treats a degenerate flux boundary, not in this
 config file.
 
-## 7. `n_b = 0` (`diagnostics.py 2`, `4`)
+## 7. `n_b = 0` (`diagnostics.py 2`, `4`; `log_benchmark.py region`)
 
-Shestakov's Section 2.1 value remains out of reach, and now for a stated reason
-rather than an observation. With `n(Lx) = 0` exactly, `d(sigma_hat)/du =
+**This section is about time marching.** A steady solve reaches `n_b = 0`:
+`Newton` and `PseudoTransient` from start B converge at all five resolutions of
+the paper's table, with errors of 5.1e-2, 2.8e-2, 1.2e-2, 2.1e-2 and 5.4e-3 and
+9 to 13 visits per point (187 at 20 cells, `k = 3`). The physics is evaluated
+at interior nodes only, and from a start of the right amplitude the Newton
+iterates keep `u` away from zero there. What follows is the time march.
+
+In a time march Shestakov's Section 2.1 value remains out of reach, and for a
+stated reason rather than an observation. With `n(Lx) = 0` exactly, `d(sigma_hat)/du =
 -2 sigma_hat/u` diverges as the wall is approached, and no initial condition or
 mesh removes a divergent Jacobian entry at a Dirichlet node. Tried and failed:
 all four initial conditions of section 2, all five `w`-ramps of section 4, the
@@ -303,9 +310,10 @@ well (16 cells) — most failing inside `IDACalcIC`. The shipped IC reaches it a
 exactly one resolution, and only because it starts three orders of magnitude
 away from the singular region.
 
-The two things that would close the gap are the ones `README.md` already names:
-a positivity-preserving discretisation, or a lagged-diffusivity iteration that
-never forms the divergent derivative. Both are properties of the scheme.
+Evolving `w = log n` does not close it either: from start B a time march in
+`w` reaches `n_b = 1e-4` and fails at every resolution from `1e-6` down, almost
+all in `IDACalcIC`, where the density form reaches `1e-6` at four of five
+(`log_benchmark.py transient`; `README.md`, "Evolving `w = log n`").
 
 ## 8. Imposing the condition on the flux (`diagnostics.py 9`)
 

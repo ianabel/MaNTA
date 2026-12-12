@@ -21,13 +21,17 @@ is the paper's example of what the current formulation cannot do.
 
 | step | what | solver change | state |
 |---|---|---|---|
-| 0a | steady Shestakov in `w = log n`, as a case | none | design |
-| 0b | transient Shestakov in `w`, through the du/dt source with `aFn = 1` | none | design |
-| 1 | the accumulation hook: spec flag, residual, Jacobian, initial condition | yes | design |
-| 2 | the hook in the autodiff, Python and `manta.jax` layers | yes | design |
-| 3 | Shestakov moved onto the hook; the paper's Shestakov section and outlook | none | design |
+| 0a | steady Shestakov in `w = log n`, as a case | none | measured: premise not confirmed |
+| 0b | transient Shestakov in `w`, through the du/dt source with `aFn = 1` | none | measured: premise not confirmed |
+| 1 | the accumulation hook: spec flag, residual, Jacobian, initial condition | yes | not built |
+| 2 | the hook in the autodiff, Python and `manta.jax` layers | yes | not built |
+| 3 | Shestakov moved onto the hook; the paper's Shestakov section and outlook | none | not built |
 
-Steps 0a and 0b decide whether steps 1-3 are worth building.
+Steps 0a and 0b decide whether steps 1-3 are worth building. They were run on
+2026-12-11 (§3.4), and they do not support building them for Shestakov's
+problem: from a physically scaled start the density form reaches every wall
+value down to `n_b = 0` in a steady solve, and in a time march the log form
+reaches less far than the density form does.
 
 ---
 
@@ -203,6 +207,91 @@ If 0a reaches `n_b <= 1e-6` without `SuppressAlgebraicError`, and 0b conserves
 to round-off and integrates without it, the hook is worth building: it removes
 the `aFn = 1` restriction and puts the time term where it belongs. If not, the
 measurements say why, and this plan stops at step 0.
+
+### 3.4 What step 0 measured
+
+`ShestakovLog` and `WallMatchedDensity` are in
+`python-examples/shestakov-nonlinear/shestakov_nonlinear.py`, and
+`log_benchmark.py` beside it reproduces every number here (`region`, `rate`,
+`adapt`, `transient`, `conservation`). Both forms start from the same density,
+the shipped shape with its amplitude taken from the exact wall amplitude
+(`ANALYSIS.md` §2's start B); both use `rtol = 1e-6`, `atol = 1e-3`, the
+NewtonStep test at 0.33 and a Jacobian reuse of 1; both impose the same axis row.
+The error is the relative L1 error of the density against the closed form.
+
+**Steady (0a).** Uniform mesh, Neumann axis, the paper's five resolutions:
+
+| form | Newton | PseudoTransient | visits, 10 cells `k = 3` |
+|---|---|---|---|
+| `n` | 50/50 converge, `n_b` = 1e-1 ... 1e-12 and 0 | 50/50 | 9-35 (Newton), 13-91 (PT); 161 and 121 at 1e-10 |
+| `w` | 3/45 genuine; 8 more report convergence to states 1e36-1e118 off | the same | - |
+| `w`, `max_newton_step = 1` | 34/45 | 34/45 | 21-115 (Newton), 25-75 (PT) |
+
+* The density form has no wall limit in a steady solve. At `n_b = 0` it gives
+  errors of 5.1e-2, 2.8e-2, 1.2e-2, 2.1e-2, 5.4e-3 at the five resolutions,
+  in 9-13 visits per point except 187 at 20 cells `k = 3`. Below `n_b = 1e-6`
+  the density undershoots slightly at the wall: -1.3e-6 at `k = 1` and -5e-9
+  at 10 cells `k = 3`, `n_b = 1e-12`. The paper's limits (§1.1) are those of a
+  time march from the shipped start, which is 1080x too large in the flux.
+* The log form fails without a step limit because undamped Newton on `e^w`
+  overshoots: at `n_b = 0.05` the iterates reach `w = 330` on the axis, where
+  the exact value is -1.97, and `e^w` overflows. The density form does not need a limit because its flux is
+  homogeneous of degree 1 in `n`, so Newton corrects an amplitude error in one
+  step.
+* **Eight of the log form's "converged" runs are not solutions.** At
+  `n_b = 1e-3`, 10 cells, `k = 3`, the run ends `Converged` with
+  `residual_norm = 1.3e26` and a correction test of 0.28: where `e^w ~ 1e38`
+  the Jacobian is so large that `J^-1 F` passes a test that `F` itself fails by
+  26 orders. This is a property of the NewtonStep test, not of the case.
+* With the step limit, the log form's error exceeds the density form's below
+  `n_b = 1e-3` (8.2e-2 against 1.4e-2 at 1e-10, 10 cells `k = 3`). The outer
+  branch of the exact density is a cubic, exact at `k >= 3` in `n`; in `w` the
+  wall cell carries `3 log(n_b^(1/3) + c (Lx - x))`, which no polynomial on that
+  cell resolves.
+* With the zero-flux axis, `Mixed(d = 1)`, the log form converges at 29/45 and
+  the density form at 50/50 (Newton) and 48/50 (PT).
+* Superconvergent with the adaptive mesh: the density form's sensor flags the
+  axis for `n_b >= 1e-6` (error 1.3e-6 to 8.0e-6 on the graded mesh) and the
+  wall at `n_b = 1e-10`, where the graded solve returns an error of 8.65. The
+  log form fails all ten runs, fixed and graded, even with the step limit.
+* Newton near convergence, 10 cells `k = 3`, `n_b = 0.05`: the distance to the
+  converged solution goes 4.8e-4, 1.6e-5, 2.0e-8, 3.0e-14 over the last four
+  iterations in `n`, and 1.9e-10, 5.2e-15 in `w`. Neither is the linear 2/3 of
+  §3.1 from this start.
+
+**Transient (0b).** Time march to `t = 1e3`, `SuppressAlgebraicError` off, the
+log form through the du/dt source with `aFn = 1`:
+
+* density form: `n_b >= 1e-4` at all five resolutions except three scattered
+  failures, `1e-6` at four of five, nothing below; 172-389 visits at 10 cells
+  `k = 3`;
+* log form: `n_b >= 1e-4` at all five, nothing at `1e-6` or below (19 of the
+  20 failures in `IDACalcIC`, one in `IDASolve`); 481-945 visits.
+
+With `SuppressAlgebraicError` on, the density form also completes at
+`n_b = 1e-10`, `1e-12` and 0 at 10 cells `k = 1` and nowhere else new; the log
+form's results do not change. A graded wall (nine cells halving into
+the last one) made both forms worse.
+
+**Conservation (0b).** A closed box, `d_t(V' e^w) - d_x[V' e^w w_x] = 0`, zero
+flux at both ends, `n0 = 1 + cos(pi x)/2`. With `aFn = 1` the interpolated
+content `sum_K (I_h[V' e^w], 1)_K` follows the tolerance down: at
+`rtol = atol = 1e-10` it moves by 4e-11 to 7e-10 over `t in [0, 0.1]`, for
+`V' = 1` and `V' = 1 + sin(pi x)/2`. With `aFn = V'` it stops at 3.7e-8
+(10 cells, `k = 2`) and 7.4e-8 (10 cells, `k = 3`), and falls 13 and 16 times
+at 20 cells. The integral of `V' exp(w_h)` stops at 4e-7 to 7e-7 (10 cells,
+`k = 2`) in every variant. So §3.2's claim holds: exact to the solver's tolerance with `aFn = 1`,
+an `O(h^{k+1})`-or-better defect otherwise. Round-off is not reachable in a time
+march, whose corrector converges only to its own tolerance. In the slab the
+transient density converges to the closed form
+`1 + exp(-pi^2 t) cos(pi x)/2` at order 3.1 (`k = 2`) and 4.05 (`k = 3`).
+
+**The self-similar reference** (§3.2, item 3) belongs to Shestakov's §2.1
+problem: `n0 = 1`, `n(Lx) = 0`. His `eta_f = 3.339` is fitted to his own
+numerical front at `t = 1e-5`, so the front positions test the similarity law
+against his scheme, not against an independent solution. Neither datum is
+available here: `n(Lx) = 0` has no `w`, and a constant `n0` makes the flux and
+its `q` derivative vanish everywhere.
 
 ---
 

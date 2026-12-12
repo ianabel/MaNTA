@@ -226,20 +226,49 @@ inner Newton starts rejecting steps as `dt` grows, and the continuation spends i
 iterations backing off. With a fresh Jacobian every iteration -- MaNTA's default
 now -- that does not happen.
 
+## Evolving `w = log n`
+
+`ShestakovLog` is the same problem with the density evolved as `w = log n`: the
+flux `D0 e^w w_x^3` is the same physical flux, and in `w` it and both its
+derivatives stay bounded as the wall density falls. `transient = True` writes
+the rest of the time term, `(1 - e^w) d_t w`, into the source, which is exact
+with `aFn = 1`. `log_benchmark.py` compares it with the density form from the
+same physically scaled start (`WallMatchedDensity`, `ANALYSIS.md` §2's start B),
+at the same tolerances and with the same axis row:
+
+    python log_benchmark.py region        # steady: smallest n_b reached, n and w
+    python log_benchmark.py transient     # time marching, n and w
+    python log_benchmark.py conservation  # content of a closed box along a transient
+    python log_benchmark.py rate adapt    # Newton near convergence; the adaptive mesh
+
+What it measures, on the uniform meshes of the tables above:
+
+* **A steady solve in the density form has no wall limit.** `Newton` and
+  `PseudoTransient` converge at every `n_b` from 1e-1 to 1e-12, and at
+  Shestakov's `n_b = 0`, at all five resolutions; at `n_b = 0` the errors are
+  5.1e-2, 2.8e-2, 1.2e-2, 2.1e-2 and 5.4e-3 in 9 to 13 visits per point, 187
+  at 20 cells `k = 3`. The physics is evaluated at interior nodes only, where
+  `u > 0`, and from a start of the right amplitude the iterates stay there.
+* **The log form reaches less far.** Without a Newton step limit it converges
+  at 3 of 45 steady runs, and 8 more stop on states 1e36 to 1e118 from the
+  answer, which the NewtonStep test accepts because the Jacobian there is of
+  order `e^w`. With `max_newton_step = 1` it converges at 34 of 45, at two to
+  five times the cost, and with a larger error below `n_b = 1e-3`, since the
+  density's outer branch is a cubic and its logarithm is not a polynomial. A
+  time march reaches `n_b = 1e-4` in `w` and `1e-6` (four resolutions of five)
+  in `n`.
+* **The interpolated content is conserved** to the integrator's tolerance when
+  the time term goes through the source with `aFn = 1`; with `aFn = V'` it stops
+  at about 5e-8.
+
 ## What would close the remaining gap
 
-Of the three things Shestakov's scheme has and MaNTA does not, one has now been
-tried. `IDASetSuppressAlg` is in the tree as `SuppressAlgebraicError`, and it
-moved the wall from `n_b >= 0.07` to `n_b >= 1e-2` while making the runs a third
-cheaper — but it did not reach `n_b = 0`, and it is not free, so it is off by
-default.
-
-The two that remain are the ones that would: a **positivity-preserving
-discretisation**, which is what Shestakov's lumped M-matrix construction gives
-him and what stops `u` ever reaching the region where `q^3/u^2` is meaningless;
-or a **lagged-diffusivity iteration** that never differentiates the flux at all,
-which is what makes his scheme indifferent to a Jacobian entry that diverges.
-Neither is a small change, and neither is a defect to be fixed by tuning.
+A steady solve from a start of the right amplitude reaches `n_b = 0` already.
+What remains is the time march, which reaches `n_b = 1e-6` from that start and
+`n_b = 1e-2` from the shipped one. `SuppressAlgebraicError` moved the shipped
+start's wall from `n_b >= 0.07` to `n_b >= 1e-2` while making the runs a third
+cheaper; it is not free, so it is off by default. Evolving `log n` does not move
+the wall further.
 
 Those two are about *tractability*. The accuracy has a separate and narrower
 gap, now identified and **measured**: a **zero-flux boundary condition at a point
@@ -262,4 +291,4 @@ which is `FEATURES.md`'s first item. Collocating at a node set that includes the
 cell ends would address the same thing differently.
 
 See [`ANALYSIS.md`](ANALYSIS.md) §5–8 for the evidence — §8 for the measurement
-above — and §7 for why `n_b = 0` is beyond all of it.
+above — and §7 for `n_b = 0`.
