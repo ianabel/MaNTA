@@ -1508,15 +1508,29 @@ failure, with the physics not called --- and a step whose result breaches is
 **not taken**. What each solver does with that:
 
 ``SteadyStateTest = "NewtonStep"`` (the default)
-   A damped continuation step's result is checked before it is accepted. If it
+   Each Newton correction is first scaled so that it covers at most the fraction
+   ``BoundStepFraction`` (default 0.9) of the distance from the iterate to the
+   bound, at every value the bound is checked at --- the fraction-to-the-boundary
+   rule of interior-point methods. The whole correction is scaled, so its
+   direction is kept. A correction the rule shortened never ends the solve: near
+   a bound it can be arbitrarily small with the iterate far from converged, so
+   the convergence test waits for a correction the rule left whole. The rule
+   changes the path of the iteration and never the solution it converges to.
+   The steady statistics report ``shortened_steps`` and
+   ``smallest_step_factor``, and ``SteadyStateStepDiagnostics`` marks each step
+   that shortened any. ``BoundStepFraction = 1`` turns the rule off.
+
+   A damped continuation step's result is still checked before it is accepted. If it
    breaches, ``Y`` goes back to where the step started and the step counts as a
    rejection: ``dt`` is cut by four, towards ``MaxRejectedSteps``. An undamped
    attempt whose iterate or result breaches fails like any other, and
    continuation carries on damped. Checking before acceptance is cheaper than
    discovering the breach at the next step and undoing it, which is what a
-   non-finite residual costs: on the saturating-sink fixture of
-   ``VariableBoundTests.cpp`` the bounded solve takes 11 continuation steps,
-   the same as the unbounded one, against 14 through the undo.
+   non-finite residual costs. On the saturating-sink fixture of
+   ``VariableBoundTests.cpp``, whose first damped step would take the profile
+   far below zero, the solve takes 8 continuation steps with the rule, one of
+   them shortened and none refused; 11 with the rule off, three refused; and 14
+   when the breach is found only at the next step and undone.
 
 ``SteadyStateTest = "Residual"``
    KINSOL answers a refused residual by halving its Newton step, up to five

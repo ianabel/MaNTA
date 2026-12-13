@@ -55,6 +55,7 @@ struct SolverConfig
     double                   tauFloor;
     std::string              TauKappa;
     std::string              BoundCheck;
+    double                   BoundStepFraction;
     double                   delta_t;
     double                   t_initial;
     double                   RelativeTolerance;

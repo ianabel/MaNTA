@@ -12,7 +12,11 @@
 //  * that a time march honours a bound: the physics never sees a breach, and a
 //    solution that must cross the bound stops with the breach named;
 //  * that the clamp's Jacobian is the derivative of the residual it clamps;
-//  * that a breaching initial condition is refused by name.
+//  * that a breaching initial condition is refused by name;
+//  * the fraction-to-the-boundary rule of the NewtonStep loop: its factor
+//    against hand values, nodal, superconvergent and whole-cell; that it
+//    replaces refusal on the steady fixture without moving the answer; and
+//    that a correction it shortened never ends a solve.
 
 #include <boost/test/unit_test.hpp>
 
@@ -122,12 +126,14 @@ struct SteadyAnswer
     std::string message;
     double minSeen = 0.0;
     long rejections = 0;
+    long shortened = 0;
     double maxError = 0.0;
     int steps = 0;
 };
 
 SteadyAnswer solveSaturating(VariableBound bound, SystemSolver::SteadyTest test, bool superconvergent = false,
-                             SystemSolver::BoundCheck check = SystemSolver::BoundCheck::Nodal)
+                             SystemSolver::BoundCheck check = SystemSolver::BoundCheck::Nodal,
+                             double boundStepFraction = 0.9)
 {
     const std::string stem = "variable_bound_steady";
     Grid grid(0.0, 1.0, nCells);
@@ -136,6 +142,7 @@ SteadyAnswer solveSaturating(VariableBound bound, SystemSolver::SteadyTest test,
     configure(sys, stem);
     sys.setSuperconvergent(superconvergent);
     sys.setBoundCheck(check);
+    sys.setBoundStepFraction(boundStepFraction);
     sys.setSteadyMode(SystemSolver::SteadyMode::PseudoTransient);
     sys.setPseudoTransientInitialStep(1.0);
     sys.setSteadyStateTolerance(test == SystemSolver::SteadyTest::Residual ? 1e-8 : 1e-3);
@@ -158,6 +165,7 @@ SteadyAnswer solveSaturating(VariableBound bound, SystemSolver::SteadyTest test,
     a.converged = a.message.empty() && sys.lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged;
     a.minSeen = problem.minSeen;
     a.rejections = sys.boundRejections();
+    a.shortened = sys.lastSteadyStats().shortenedSteps;
     a.steps = sys.lastSteadyStats().steps;
     for (Index i = 0; i < 9; ++i)
         a.maxError = std::max(a.maxError, std::abs(sys.yJac.u(0)(0.1 * (i + 1)) - SaturatingSink::uStar()));
@@ -273,9 +281,11 @@ BOOST_AUTO_TEST_CASE(the_whole_cell_check_sees_a_dip_between_the_nodes)
 BOOST_AUTO_TEST_CASE(a_bound_keeps_a_steady_solve_physical)
 {
     // The fixture's first damped step goes far below zero with a finite
-    // residual. Unbounded, the physics is evaluated there; bounded, every such
-    // step is refused, dt is cut, and the solve converges to the same u*
-    // without the case ever being handed a breaching value.
+    // residual. Unbounded, the physics is evaluated there. Bounded, with the
+    // fraction-to-the-boundary rule off, every such step is refused and dt is
+    // cut; on the NewtonStep loop the rule (on by default) shortens those
+    // steps instead. Either way the solve converges to the same u* without
+    // the case ever being handed a breaching value. KINSOL has no rule.
     for (auto test : {SystemSolver::SteadyTest::NewtonStep, SystemSolver::SteadyTest::Residual})
     {
         const SteadyAnswer free = solveSaturating(VariableBound::Uncontrolled, test);
@@ -285,24 +295,35 @@ BOOST_AUTO_TEST_CASE(a_bound_keeps_a_steady_solve_physical)
                                        free.message));
         BOOST_TEST(free.minSeen < -1.0, "the unbounded solve never went negative, so this tests nothing");
         BOOST_TEST(free.rejections == 0);
+        BOOST_TEST(free.shortened == 0);
 
         for (auto bound : {VariableBound::Positive, VariableBound::NonNegative})
-        {
-            const SteadyAnswer a = solveSaturating(bound, test);
-            BOOST_TEST_MESSAGE(std::format("{} {}: converged {}, least u seen {:.3g}, {} states refused, "
-                                           "error {:.2e}, {} steps {}",
-                                           name(test), name(bound), a.converged, a.minSeen, a.rejections,
-                                           a.maxError, a.steps, a.message));
-            BOOST_TEST(a.converged, name(test) << " " << name(bound) << ": " << a.message);
-            BOOST_TEST(a.rejections > 0);
-            // Positive: never at or below zero. NonNegative: never below zero,
-            // since anything in [-eps, 0) is handed over as 0.
-            if (bound == VariableBound::Positive)
-                BOOST_TEST(a.minSeen > 0.0);
-            else
-                BOOST_TEST(a.minSeen >= 0.0);
-            BOOST_TEST(a.maxError < 1e-5);
-        }
+            for (double tau : {1.0, 0.9})
+            {
+                const SteadyAnswer a =
+                    solveSaturating(bound, test, false, SystemSolver::BoundCheck::Nodal, tau);
+                BOOST_TEST_MESSAGE(std::format("{} {}, BoundStepFraction {:g}: converged {}, least u seen "
+                                               "{:.3g}, {} states refused, {} steps shortened, error {:.2e}, "
+                                               "{} steps {}",
+                                               name(test), name(bound), tau, a.converged, a.minSeen,
+                                               a.rejections, a.shortened, a.maxError, a.steps, a.message));
+                BOOST_TEST(a.converged, name(test) << " " << name(bound) << " " << tau << ": " << a.message);
+                const bool rule = tau < 1.0 && test == SystemSolver::SteadyTest::NewtonStep;
+                if (rule)
+                    BOOST_TEST(a.shortened > 0, "the rule never acted, so this tests nothing");
+                else
+                {
+                    BOOST_TEST(a.rejections > 0);
+                    BOOST_TEST(a.shortened == 0);
+                }
+                // Positive: never at or below zero. NonNegative: never below
+                // zero, since anything in [-eps, 0) is handed over as 0.
+                if (bound == VariableBound::Positive)
+                    BOOST_TEST(a.minSeen > 0.0);
+                else
+                    BOOST_TEST(a.minSeen >= 0.0);
+                BOOST_TEST(a.maxError < 1e-5);
+            }
     }
 }
 
@@ -314,12 +335,13 @@ BOOST_AUTO_TEST_CASE(a_bound_reads_u_star_under_the_superconvergent_scheme)
     {
         const SteadyAnswer a =
             solveSaturating(VariableBound::Positive, SystemSolver::SteadyTest::NewtonStep, true, check);
-        BOOST_TEST_MESSAGE(std::format("superconvergent, {}: converged {}, least u* seen {:.3g}, {} refused {}",
+        BOOST_TEST_MESSAGE(std::format("superconvergent, {}: converged {}, least u* seen {:.3g}, {} refused, "
+                                       "{} shortened {}",
                                        check == SystemSolver::BoundCheck::Nodal ? "Nodal" : "WholeCell",
-                                       a.converged, a.minSeen, a.rejections, a.message));
+                                       a.converged, a.minSeen, a.rejections, a.shortened, a.message));
         BOOST_TEST(a.converged, a.message);
         BOOST_TEST(a.minSeen > 0.0);
-        BOOST_TEST(a.rejections > 0);
+        BOOST_TEST(a.rejections + a.shortened > 0);
         BOOST_TEST(a.maxError < 1e-5);
     }
 }
@@ -726,6 +748,186 @@ BOOST_AUTO_TEST_CASE(a_margin_without_a_bound_or_below_zero_is_refused)
     BOOST_CHECK_NO_THROW((SystemSpec{.variables = {f}}.validate()));
     f.boundEpsilon = -1e-3;
     BOOST_CHECK_THROW((SystemSpec{.variables = {f}}.validate()), std::invalid_argument);
+}
+
+namespace
+{
+// An initialised solver on SaturatingSink, and a state and a correction of its
+// layout, all zero, for boundStepFactor's arithmetic.
+struct FactorRig
+{
+    Grid grid{0.0, 1.0, nCells};
+    SaturatingSink problem;
+    SystemSolver sys;
+    std::vector<double> um, dm;
+    DGSoln U, D;
+
+    FactorRig(VariableBound bound, bool superconvergent = false,
+              SystemSolver::BoundCheck check = SystemSolver::BoundCheck::Nodal)
+        : problem(bound), sys(grid, k, &problem), um(DGSoln::getDoF(1, nCells, k, 0, 0, 0), 0.0),
+          dm(DGSoln::getDoF(1, nCells, k, 0, 0, 0), 0.0), U(1, grid, k, um.data()), D(1, grid, k, dm.data())
+    {
+        configure(sys, "variable_bound_factor");
+        sys.setSuperconvergent(superconvergent);
+        sys.setBoundCheck(check);
+        CapturedOutput quiet;
+        sys.initialize();
+        for (Index i = 0; i < nCells; ++i)
+            U.u(0).getCoeff(i).second.setConstant(1.0);
+    }
+    ~FactorRig()
+    {
+        CapturedOutput quiet;
+        sys.destroySundials();
+        removeOutput("variable_bound_factor");
+    }
+};
+} // namespace
+
+BOOST_AUTO_TEST_CASE(the_step_factor_is_the_fraction_of_the_nearest_approach)
+{
+    namespace tt = boost::test_tools;
+    FactorRig r(VariableBound::Positive);
+    SystemSolver &sys = r.sys;
+
+    // Nothing lowered: the whole step.
+    BOOST_TEST(sys.boundStepFactor(r.U, r.D) == 1.0);
+
+    // In cell 2, two nodes are lowered towards the bound at 0: slack 1 at
+    // rate 4, and slack 0.5 at rate 1. The nearer approach is the first.
+    r.U.u(0).getCoeff(2).second << 1.0, 2.0, 0.5;
+    r.D.u(0).getCoeff(2).second << -4.0, 1.0, -1.0;
+    BOOST_TEST(sys.boundStepFactor(r.U, r.D) == 0.9 * 0.25, tt::tolerance(1e-15));
+    sys.setBoundStepFraction(0.5);
+    BOOST_TEST(sys.boundStepFactor(r.U, r.D) == 0.5 * 0.25, tt::tolerance(1e-15));
+    // tau = 1 is off.
+    sys.setBoundStepFraction(1.0);
+    BOOST_TEST(!sys.boundStepRuleActive());
+    BOOST_TEST(sys.boundStepFactor(r.U, r.D) == 1.0);
+    sys.setBoundStepFraction(0.9);
+
+    // A correction that stops short of the fraction is left whole.
+    r.D.u(0).getCoeff(2).second *= 0.1;
+    BOOST_TEST(sys.boundStepFactor(r.U, r.D) == 1.0);
+
+    // A value already at the bound sets nothing (refusal deals with it).
+    r.U.u(0).getCoeff(2).second << 0.0, 2.0, 0.5;
+    r.D.u(0).getCoeff(2).second << -4.0, 1.0, 0.0;
+    BOOST_TEST(sys.boundStepFactor(r.U, r.D) == 1.0);
+
+    BOOST_CHECK_THROW(sys.setBoundStepFraction(0.0), std::invalid_argument);
+    BOOST_CHECK_THROW(sys.setBoundStepFraction(1.5), std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(a_non_negative_bound_steps_to_its_margin)
+{
+    // NonNegative's limit is -eps, eps = AbsoluteTolerance = 1e-8 here: a
+    // value at zero still has slack eps, and the rule is measured from there.
+    namespace tt = boost::test_tools;
+    FactorRig r(VariableBound::NonNegative);
+    r.U.u(0).getCoeff(3).second(1) = 0.0;
+    r.D.u(0).getCoeff(3).second(1) = -1.0;
+    BOOST_TEST(r.sys.boundStepFactor(r.U, r.D) == 0.9e-8, tt::tolerance(1e-12));
+}
+
+BOOST_AUTO_TEST_CASE(the_step_factor_reads_u_star_under_the_superconvergent_scheme)
+{
+    // u* = B11 q + B12 u at the k+2 star nodes, of the state and of the
+    // correction alike. A correction in q alone moves u* and not u.
+    namespace tt = boost::test_tools;
+    FactorRig r(VariableBound::Positive, true);
+    SystemSolver &sys = r.sys;
+    r.D.q(0).getCoeff(1).second << 300.0, -200.0, 500.0;
+    BOOST_TEST(r.D.u(0).getCoeff(1).second.isZero());
+
+    const Vector v = sys.postprocessor->B12(1) * r.U.u(0).getCoeff(1).second;
+    const Vector d = sys.postprocessor->B11(1) * r.D.q(0).getCoeff(1).second;
+    double expected = 1.0;
+    for (Index m = 0; m < k + 2; ++m)
+        if (d(m) < 0.0 && v(m) > 0.0)
+            expected = std::min(expected, 0.9 * v(m) / -d(m));
+    BOOST_TEST_REQUIRE(expected < 1.0, "the correction lowers no u* far enough, so this tests nothing");
+    BOOST_TEST(sys.boundStepFactor(r.U, r.D) == expected, tt::tolerance(1e-14));
+}
+
+BOOST_AUTO_TEST_CASE(the_whole_cell_rule_sees_an_approach_between_the_nodes)
+{
+    // A linear correction through the nodes, -0.85 at the lowest node and
+    // +0.85 at the highest, on u = 1: at every node u keeps more than a tenth
+    // of its distance to 0, so the nodal rule takes the whole step. The
+    // Chebyshev nodes are interior, so the interpolant falls below -0.9 at the
+    // cell's end, and the whole-cell rule halves until the minimum keeps that
+    // tenth -- and not one halving further.
+    FactorRig nodal(VariableBound::Positive, false, SystemSolver::BoundCheck::Nodal);
+    FactorRig whole(VariableBound::Positive, false, SystemSolver::BoundCheck::WholeCell);
+    const Vector s = NodalBasis::getBasis(k).getNodes();
+    const double lo = s.minCoeff(), hi = s.maxCoeff(), mid = 0.5 * (lo + hi);
+    Vector d(k + 1);
+    for (Index m = 0; m <= k; ++m)
+        d(m) = -0.85 * (s(m) - mid) / (lo - mid);
+    nodal.D.u(0).getCoeff(4).second = d;
+    whole.D.u(0).getCoeff(4).second = d;
+
+    BOOST_TEST(nodal.sys.boundStepFactor(nodal.U, nodal.D) == 1.0);
+    const double lambda = whole.sys.boundStepFactor(whole.U, whole.D);
+    BOOST_TEST_MESSAGE(std::format("whole-cell factor {:g}", lambda));
+    BOOST_TEST(lambda < 1.0);
+    BOOST_TEST(std::log2(lambda) == std::round(std::log2(lambda)), "not a halving of 1: " << lambda);
+
+    manta::PolynomialMinimum minimum(s);
+    const Vector v = Vector::Ones(k + 1);
+    BOOST_TEST(minimum.minimum(v + lambda * d).value >= 0.1);
+    BOOST_TEST(minimum.minimum(v + 2.0 * lambda * d).value < 0.1);
+}
+
+BOOST_AUTO_TEST_CASE(a_shortened_correction_never_ends_a_steady_solve)
+{
+    // UniformSink's steady state is 0.05 - x(1-x)/2, negative in the middle,
+    // so a Positive bound has no steady solution to reach. The problem is
+    // linear: undamped Newton aims at that solution from anywhere, and the
+    // rule cuts each step to nine tenths of the way to zero at the nearest
+    // node. The corrections then shrink tenfold an iteration, a contraction
+    // the convergence test would accept at once, at a state that solves
+    // nothing. Told the steps were shortened, it does not: the solve ends
+    // unconverged, having shortened steps and never handed the case a
+    // breach.
+    const std::string stem = "variable_bound_shortened";
+    Grid grid(0.0, 1.0, nCells);
+    UniformSink problem(VariableBound::Positive);
+    SystemSolver sys(grid, k, &problem);
+    configure(sys, stem);
+    sys.setSteadyMode(SystemSolver::SteadyMode::Newton);
+    sys.setSteadyTest(SystemSolver::SteadyTest::NewtonStep);
+    sys.setSteadyStateTolerance(1e-3);
+    sys.setMaxContinuationSteps(40);
+
+    std::string message;
+    {
+        CapturedOutput quiet;
+        sys.initialize();
+        try
+        {
+            sys.solveSteadyState();
+        }
+        catch (std::exception const &e)
+        {
+            message = e.what();
+        }
+    }
+    const auto outcome = sys.lastSteadyOutcome();
+    const auto stats = sys.lastSteadyStats();
+    BOOST_TEST_MESSAGE(std::format("outcome {}, {} steps, {} shortened (least factor {:.3g}), {} refused, "
+                                   "least u seen {:.3g}; {}",
+                                   static_cast<int>(outcome), stats.steps, stats.shortenedSteps,
+                                   stats.smallestStepFactor, sys.boundRejections(), problem.minSeen, message));
+    BOOST_TEST(stats.shortenedSteps > 0, "the rule never acted, so this tests nothing");
+    BOOST_TEST((outcome != SystemSolver::SteadyOutcome::Converged));
+    BOOST_TEST(problem.minSeen > 0.0);
+    {
+        CapturedOutput quiet;
+        sys.destroySundials();
+    }
+    removeOutput(stem);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

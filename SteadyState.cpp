@@ -273,10 +273,46 @@ int SystemSolver::nlsLSolve(N_Vector b)
         std::println("Caught exception in the linear solve : {} ; Retrying. ", e.what());
         return 1;
     }
-    limitNewtonCorrection(nlsTmp);
+    guardNewtonCorrection();
     N_VScale(1.0, nlsTmp, b);
     ++nlsSolvesSinceBuild;
     return 0;
+}
+
+// The two guards on a NewtonStep correction, in nlsTmp, taken from the iterate
+// Sys last evaluated, nlsU: maxNewtonStep clips components, then the
+// fraction-to-the-boundary rule scales what is left as a whole, which keeps
+// the direction. Either way the correction is no longer the Newton step, so
+// nlsConvTest is told, with the norm the step had before. Nothing runs, and
+// nothing is computed, for a case with neither a step limit nor an active
+// bound rule.
+void SystemSolver::guardNewtonCorrection()
+{
+    nlsStepModified = false;
+    const bool rule = boundStepRuleActive();
+    if (newtonStepLimit.empty() && !rule)
+        return;
+
+    const double full = errorWeightedNorm(nlsTmp, nlsEwt);
+    const long clipped = limitNewtonCorrection(nlsTmp);
+    double lambda = 1.0;
+    if (rule)
+    {
+        const DGSoln U(nVars, grid, k, N_VGetArrayPointer(nlsU), nScalars, nAux, nField);
+        const DGSoln D(nVars, grid, k, N_VGetArrayPointer(nlsTmp), nScalars, nAux, nField);
+        lambda = boundStepFactor(U, D);
+        if (lambda < 1.0)
+        {
+            N_VScale(lambda, nlsTmp, nlsTmp);
+            ++nShortenedSteps;
+            nlsMinStepFactor = std::min(nlsMinStepFactor, lambda);
+        }
+    }
+    if (clipped > 0 || lambda < 1.0)
+    {
+        nlsStepModified = true;
+        nlsFullNorm = full;
+    }
 }
 
 // idaNlsConvTest (ida_nls.c), with MaNTA's masked norm, IDA's RATEMAX only where
@@ -291,12 +327,32 @@ int SystemSolver::nlsConvTest(SUNNonlinearSolver NLS, N_Vector del, double tol, 
         return -1;
 
     // A damped step takes its one iteration whatever it measures; only a
-    // correction that is not a number fails it.
+    // correction that is not a number fails it. Its first correction is the
+    // loop's gauge of how far the state still wants to move, so a guarded one
+    // reports the norm it had before the guard.
     if (nlsSingleIteration)
     {
-        nlsFirstNorm = delnrm;
+        nlsFirstNorm = nlsStepModified ? nlsFullNorm : delnrm;
         nlsLastTest = std::numeric_limits<double>::quiet_NaN();
         return std::isfinite(delnrm) ? SUN_SUCCESS : SUN_NLS_CONV_RECVR;
+    }
+
+    // A correction that maxNewtonStep clipped or the bound rule scaled is
+    // shorter than the Newton step by a factor the guard chose, so it is no
+    // measure of the distance left: near a bound it can be arbitrarily small
+    // with the iterate nowhere near converged. The iteration continues, and
+    // the rate is measured afresh from the next whole correction, since a
+    // ratio of norms across the guard measures the guard. KINSOL makes the
+    // same judgement after its own constraints shorten a step: a tiny step is
+    // "stuck", not converged (kinsol.c, STEP_TOO_SMALL).
+    if (nlsStepModified)
+    {
+        if (m == 0)
+            nlsFirstNorm = nlsFullNorm;
+        nlsRateValid = false;
+        nlsObjectiveTest = nlsObjectivePrevTest = std::numeric_limits<double>::quiet_NaN();
+        nlsLastTest = std::numeric_limits<double>::infinity();
+        return SUN_NLS_CONTINUE;
     }
 
     // The correction is at round-off in the error weights: the iteration has
@@ -318,11 +374,19 @@ int SystemSolver::nlsConvTest(SUNNonlinearSolver NLS, N_Vector del, double tol, 
         }
     }
 
-    if (m == 0)
+    if (m == 0 || !nlsRateValid)
     {
+        // The rate's baseline: the first correction, or the first whole one
+        // after a guarded one, which is then tested as IDA tests a first
+        // iteration, with ss at NLS_SS_FIRST.
+        if (m > 0)
+            nlsSS = NLS_SS_FIRST;
+        else
+            nlsFirstNorm = delnrm;
         nlsOldNorm = delnrm;
         nlsPrevNorm = delnrm;
-        nlsFirstNorm = delnrm;
+        nlsRateBase = m;
+        nlsRateValid = true;
         if (stoppedMoving)
         {
             nlsLastTest = nlsSS * delnrm;
@@ -352,7 +416,7 @@ int SystemSolver::nlsConvTest(SUNNonlinearSolver NLS, N_Vector del, double tol, 
         // from 10% to 4.5% with exact derivatives, p_e's from 6.5% to 3.3%
         // with T3D's finite-differenced ones, for at most 4 more box calls.
         // Where IDA's estimate is accurate the two agree.
-        const double meanRate = std::pow(delnrm / nlsOldNorm, 1.0 / m);
+        const double meanRate = std::pow(delnrm / nlsOldNorm, 1.0 / (m - nlsRateBase));
         const double rate = std::max(meanRate, delnrm / nlsPrevNorm);
         nlsPrevNorm = delnrm;
         // RATEMAX is IDA's test, on IDA's rate.
@@ -564,6 +628,9 @@ int SystemSolver::steadyNewtonSolve(SteadyStepStats &rec)
     nlsStartThrew = false;
     nlsBoundRejected = false;
     nonFiniteJacobian = false;
+    nlsRateBase = 0;
+    nlsRateValid = false;
+    nlsStepModified = false;
 
     SUNNonlinSolSetMaxIters(steadyNLS, static_cast<int>(newtonMaxIters));
     SUNNonlinSolSetup(steadyNLS, nlsYcor, this);
@@ -1576,7 +1643,8 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
         rec.dt = nsUndampedNext ? std::numeric_limits<double>::infinity() : ptcStep;
         const long stepResidualEvals0 = nResidualEvals, stepJacBuilds0 = nJacBuilds,
                    stepJacSolves0 = nJacSolves, stepAdjointSolves0 = nAdjointSolves,
-                   stepLimited0 = nLimitedCorrections;
+                   stepLimited0 = nLimitedCorrections, stepShortened0 = nShortenedSteps;
+        nlsMinStepFactor = 1.0;
 
         auto closeRecord = [&](bool accepted, std::string_view outcome)
         {
@@ -1586,10 +1654,12 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
             rec.jacSolves = nJacSolves - stepJacSolves0;
             rec.adjointSolves = nAdjointSolves - stepAdjointSolves0;
             rec.limitedCorrections = nLimitedCorrections - stepLimited0;
+            rec.shortenedSteps = nShortenedSteps - stepShortened0;
+            rec.smallestStepFactor = nlsMinStepFactor;
             stats.add(rec);
             steadyStepStats.push_back(rec);
             if (steadyStepDiagnostics)
-                std::println("  {:>4}  {:>10.3e}  {:>10.3e}  {:>5}  {:>5}  {:>5}  {:>6}  {:>10.3e}  {:>10.3e}  {}{}{}",
+                std::println("  {:>4}  {:>10.3e}  {:>10.3e}  {:>5}  {:>5}  {:>5}  {:>6}  {:>10.3e}  {:>10.3e}  {}{}{}{}",
                              rec.step, rec.dt, rec.residualNorm, rec.newtonIters,
                              rec.residualEvals, rec.jacBuilds, rec.jacSolves,
                              rec.firstCorrection, rec.correctionTest,
@@ -1597,6 +1667,10 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
                              outcome,
                              rec.limitedCorrections > 0
                                  ? std::format(" ({} limited)", rec.limitedCorrections)
+                                 : std::string{},
+                             rec.shortenedSteps > 0
+                                 ? std::format(" ({} shortened, least factor {:.3g})", rec.shortenedSteps,
+                                               rec.smallestStepFactor)
                                  : std::string{});
         };
 

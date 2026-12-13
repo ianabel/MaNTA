@@ -537,8 +537,10 @@ same way, for the same reason.
 
 It applies to every Newton correction the solver takes: IDA's corrector and its
 initial-condition solve, KINSOL's steps and the ``NewtonStep`` loop's. A clipped
-step is not the Newton step, but the next one starts from where it landed. Near
-a solution no correction is that large, so the answer does not change; a limit
+step is not the Newton step, but the next one starts from where it landed; the
+``NewtonStep`` loop does not converge on a clipped correction, since its size is
+the limit's and not the distance left. Near a solution no correction is that
+large, so the answer does not change; a limit
 much smaller than the unknown's natural variation only slows convergence. The
 steady statistics count the clipped components as ``limited_corrections``,
 and ``SteadyStateStepDiagnostics`` marks each step that clipped any. A limit must be
