@@ -397,7 +397,7 @@ condition already breaches (k = 1 at the smallest walls) are left out.
   starts at `dt = 1e3` and makes the same excursion.
 * **Not traced**: why the first Newton correction from either start is that
   large (a candidate is the axis, where `q = 0` makes the flux, and with it the
-  Jacobian, insensitive to both `u` and `q`); and the four solves that fail at
+  Jacobian, insensitive to both `u` and `q`); and the three solves that fail at
   20 cells whatever the rule and the initial step (pseudo-transient at
   `u_b = 1e-6` with `k = 2` and at 0 with `k = 3`; Newton at 0 with `k = 3`).
 
