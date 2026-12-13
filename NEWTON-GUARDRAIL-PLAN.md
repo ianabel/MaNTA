@@ -370,4 +370,35 @@ condition already breaches (k = 1 at the smallest walls) are left out.
   relative L1 error. They are converged to that tolerance, not to the same
   discrete solution.
 
+**Why the failures fail** (traced afterwards, on single runs with
+`SteadyStateStepDiagnostics`):
+
+* **The k = 1 entries left out**: the start's projection onto linears
+  undershoots in the wall cell (-2.5e-4 from the shipped start, -2.3e-7 from
+  the matched one), so the initial condition is refused before any solve.
+* **Refusal alone, rule off**: an accepted step can land a node next to the
+  wall within round-off of zero (1e-25 at `u_b = 0`). Every later damped step
+  then breaches whatever `dt` is, and `dt` falls to 1e-28 over the remaining
+  steps. This is the failure the rule exists for, and it rescues these runs.
+* **Pseudo-transient from the matched start is mostly an artefact of the
+  benchmark**: the first pseudo-time step is 1e3 (the configuration's
+  `delta_t`), effectively undamped, and it throws the profile to `n` of order
+  100 and below zero. Without a bound the iteration recovers through negative
+  densities; with one it cannot. With `PseudoTransientInitialStep = 0.1`, six
+  of the eight such failures with the rule on converge in 8-13 steps, and the
+  rule never acts in them. So the matched pseudo-transient row above measures
+  the start more than the rule.
+* **The one Newton solve the rule breaks** (matched start, `u_b = 0.05`, 20
+  cells, `k = 3`): from the matched start the first Newton correction has a
+  norm of 3e9 in the error weights, and the next one undoes it. Without the
+  rule the undamped solve converges in 18 iterations. With it, six shortened
+  iterations slow the return, and the solve stops at the 20-iteration cap
+  (`NewtonMaxIterations`) with the correction at 2.4. The damped fallback then
+  starts at `dt = 1e3` and makes the same excursion.
+* **Not traced**: why the first Newton correction from either start is that
+  large (a candidate is the axis, where `q = 0` makes the flux, and with it the
+  Jacobian, insensitive to both `u` and `q`); and the four solves that fail at
+  20 cells whatever the rule and the initial step (pseudo-transient at
+  `u_b = 1e-6` with `k = 2` and at 0 with `k = 3`; Newton at 0 with `k = 3`).
+
 The paper's sentence (§4) waits until the branch is merged.
