@@ -129,6 +129,9 @@ installs into ``./sundials/install``, where the configure step looks on its own:
 
    cmake --preset default -DSUNDIALS_ROOT=/somewhere/else/sundials/install
 
+``-DSUNDIALS_DIR`` works too, naming either that install prefix or a SUNDIALS
+build directory.
+
 Anything else somewhere unusual is named the same way: ``-DEigen3_ROOT``,
 ``-DBOOST_ROOT``, or ``-DCMAKE_PREFIX_PATH="/opt/a;/opt/b"`` for several at once.
 The quotes on that last one matter — the semicolon is CMake's list separator, not
@@ -531,8 +534,9 @@ The directories are CMake's ``GNUInstallDirs`` ones, so ``lib`` is ``lib64``
 where the platform says so. The package directory follows the interpreter the
 build was configured for rather than ``GNUInstallDirs``, because that is where
 the interpreter will look. A distribution Python may look elsewhere — Debian's
-reads ``/usr/local/lib/python3/dist-packages`` — so set
-``-DMANTA_INSTALL_PYTHONDIR`` for one of those, or install the package with
+reads ``/usr/local/lib/python3.X/dist-packages`` — so set
+``-DMANTA_INSTALL_PYTHONDIR`` for one of those
+(``lib/python3.X/dist-packages`` there), or install the package with
 ``pip install .`` instead.
 
 The ``docs`` component also copies the HTML into the checkout, at

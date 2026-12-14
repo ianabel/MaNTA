@@ -12,7 +12,11 @@
 //  * the sweep budget, one flux and one derivative sweep per Newton iteration;
 //  * that a sliced solve resumes exactly where it stopped;
 //  * that a solve whose dt is capped still finishes after an undamped attempt
-//    fails.
+//    fails;
+//  * that a step landing outside the case's domain is undone, whether the
+//    case says so in its residual, by throwing, or only in its Jacobian;
+//  * that maxNewtonStep keeps a damped step from overshooting at all, and is
+//    laid out on u and its trace and nothing else.
 
 #include <boost/test/unit_test.hpp>
 
@@ -23,6 +27,7 @@
 #include <cmath>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <filesystem>
 #include <format>
@@ -141,13 +146,28 @@ public:
 // dips to 0.01 mid-way, where the linearised source has almost no restoring
 // term, a damped step at dt ~ 1 overshoots far past 1. Above U_MAX the case is
 // outside its domain: it returns NaN or, with `throws`, throws -- the two ways a
-// case says so.
+// case says so. With `nanJacobian` it says so only in its derivative, as a case
+// does where a value has underflowed and its derivative has not: the residual
+// stays finite everywhere and dS/du is NaN above U_NAN_JACOBIAN, which is lower
+// than U_MAX because the overshoot passes U_MAX at a face before it does at the
+// nodes the Jacobian is taken at. `maxNewtonStep` is the variable's.
 class OvershootingSource : public TransportSystem
 {
 public:
-    static constexpr double S0 = 100.0, U_MAX = 2.0;
+    static constexpr double S0 = 100.0, U_MAX = 2.0, U_NAN_JACOBIAN = 1.5;
 
-    explicit OvershootingSource(bool throws) : TransportSystem({.variables = numberedFields(1)}), throws(throws) {}
+    explicit OvershootingSource(bool throws, bool nanJacobian = false,
+                                std::optional<double> maxNewtonStep = std::nullopt)
+        : TransportSystem(spec(maxNewtonStep)), throws(throws), nanJacobian(nanJacobian)
+    {
+    }
+
+    static SystemSpec spec(std::optional<double> maxNewtonStep)
+    {
+        SystemSpec s{.variables = numberedFields(1)};
+        s.variables[0].maxNewtonStep = maxNewtonStep;
+        return s;
+    }
 
     Value LowerBoundary(Index, Time) const override { return 1.0; }
     Value UpperBoundary(Index, Time) const override { return 1.0; }
@@ -162,7 +182,8 @@ public:
     void dSigmaFn_du(Index, VectorRef, const State &, Position, Time) override {}
     void dSources_du(Index, VectorRef v, const State &s, Position, Time) override
     {
-        v[0] = -2.0 * S0 * std::abs(s.u(0));
+        v[0] = nanJacobian && s.u(0) > U_NAN_JACOBIAN ? std::numeric_limits<double>::quiet_NaN()
+                                                      : -2.0 * S0 * std::abs(s.u(0));
     }
     void dSources_dq(Index, VectorRef, const State &, Position, Time) override {}
     void dSources_dsigma(Index, VectorRef, const State &, Position, Time) override {}
@@ -173,13 +194,13 @@ public:
 private:
     Value guard(const State &s, Value v) const
     {
-        if (s.u(0) <= U_MAX)
+        if (s.u(0) <= U_MAX || nanJacobian)
             return v;
         if (throws)
             throw std::runtime_error("u outside the case's domain");
         return std::numeric_limits<double>::quiet_NaN();
     }
-    bool throws;
+    bool throws, nanJacobian;
 };
 
 struct Answer
@@ -470,16 +491,22 @@ BOOST_AUTO_TEST_CASE(a_damped_step_onto_a_state_with_no_residual_is_undone)
 {
     // A damped step is one Newton iteration, accepted before the residual at its
     // result is evaluated. When that residual is NaN, or the case throws there,
-    // the next step cannot start: retrying from the same state at a smaller dt
-    // evaluates the same residual. So the loop goes back to where the bad step
-    // started, with a quarter of its dt. It used to retry in place -- the NaN
-    // case then rejected every step until MaxRejectedSteps -- and to end the
-    // solve on the throw.
-    for (bool throws : {false, true})
+    // or the residual is finite and a derivative of it is not, the next step
+    // cannot start: retrying from the same state at a smaller dt evaluates the
+    // same residual and the same derivatives. So the loop goes back to where
+    // the bad step started, with a quarter of its dt. It used to retry in
+    // place -- the NaN case then rejected every step until MaxRejectedSteps --
+    // and to end the solve on the throw. The NaN Jacobian it did worse with:
+    // the NaN did not reach the correction, and the solve "converged" on its
+    // correction at |F| = 6520, u between 2 and 6.
+    enum class Outside { NaN, Throws, NaNJacobian };
+    for (Outside outside : {Outside::NaN, Outside::Throws, Outside::NaNJacobian})
     {
+        const bool throws = outside == Outside::Throws;
+        const char *name = outside == Outside::NaN ? "NaN" : throws ? "throwing" : "NaN Jacobian";
         const std::string stem = "newton_step_undo";
         Grid grid(0.0, 1.0, nCells);
-        OvershootingSource problem(throws);
+        OvershootingSource problem(throws, outside == Outside::NaNJacobian);
         SystemSolver sys(grid, k, &problem);
         configure(sys, stem);
         sys.setSteadyMode(SystemSolver::SteadyMode::PseudoTransient);
@@ -501,15 +528,19 @@ BOOST_AUTO_TEST_CASE(a_damped_step_onto_a_state_with_no_residual_is_undone)
             }
             sys.captureState();
         }
-        BOOST_TEST(message.empty(), (throws ? "throwing: " : "NaN: ") << message);
+        BOOST_TEST(message.empty(), name << ": " << message);
         BOOST_TEST((sys.lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged),
-                   (throws ? "throwing" : "NaN") << " case did not converge");
+                   name << " case did not converge");
 
+        // Undone at the overshoot's result: no residual there, or, for the NaN
+        // Jacobian, a finite one and no correction.
         int undone = 0;
         for (auto const &rec : sys.lastSteadyStepStats())
-            if (!rec.accepted && !std::isfinite(rec.residualNorm))
+            if (!rec.accepted && (outside == Outside::NaNJacobian
+                                      ? std::isfinite(rec.residualNorm) && !std::isfinite(rec.firstCorrection)
+                                      : !std::isfinite(rec.residualNorm)))
                 ++undone;
-        BOOST_TEST(undone >= 1, "the fixture never overshot, so it tests nothing");
+        BOOST_TEST(undone >= 1, name << ": the fixture never overshot, so it tests nothing");
 
         for (Index i = 0; i < 9; ++i)
             BOOST_TEST(sys.yJac.u(0)(0.1 * (i + 1)) == 1.0, boost::test_tools::tolerance(1e-6));
@@ -589,6 +620,113 @@ BOOST_AUTO_TEST_CASE(a_capped_solve_retries_its_undamped_attempt)
         sys.destroySundials();
     }
     removeOutput(stem);
+}
+
+BOOST_AUTO_TEST_CASE(a_limited_newton_step_never_leaves_the_domain)
+{
+    // The fixture above overshoots far past U_MAX on its first damped step.
+    // With maxNewtonStep = 0.25 on u, no correction moves u by more than 0.25 at
+    // a node, so no step can reach U_MAX from below 1.25: the solve converges
+    // to the same answer without ever being undone or rejected, and the clipped
+    // components are counted.
+    const std::string stem = "newton_step_limited";
+    constexpr double LIMIT = 0.25;
+    Grid grid(0.0, 1.0, nCells);
+    OvershootingSource problem(false, false, LIMIT);
+    SystemSolver sys(grid, k, &problem);
+    configure(sys, stem);
+    sys.setSteadyMode(SystemSolver::SteadyMode::PseudoTransient);
+    sys.setPseudoTransientInitialStep(1.0);
+    sys.setSteadyStateTolerance(1e-3);
+    sys.setSteadyTest(SystemSolver::SteadyTest::NewtonStep);
+
+    std::string message;
+    {
+        CapturedOutput quiet;
+        sys.initialize();
+        try
+        {
+            sys.solveSteadyState();
+        }
+        catch (std::exception const &e)
+        {
+            message = e.what();
+        }
+        sys.captureState();
+    }
+    BOOST_TEST(message.empty(), message);
+    BOOST_TEST((sys.lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    BOOST_TEST(sys.lastSteadyStats().limitedCorrections > 0, "nothing was limited, so this tests nothing");
+    for (auto const &rec : sys.lastSteadyStepStats())
+        BOOST_TEST(std::isfinite(rec.residualNorm), "step " << rec.step << " left the domain");
+    BOOST_TEST(sys.lastSteadyStats().rejected == 0);
+    for (Index i = 0; i < 9; ++i)
+        BOOST_TEST(sys.yJac.u(0)(0.1 * (i + 1)) == 1.0, boost::test_tools::tolerance(1e-6));
+
+    {
+        CapturedOutput quiet;
+        sys.destroySundials();
+    }
+    removeOutput(stem);
+}
+
+BOOST_AUTO_TEST_CASE(the_newton_step_limit_is_on_u_and_its_trace)
+{
+    // A limited variable's limit covers its value at every node and its trace
+    // at every face; sigma and q are found from the rest and are not limited,
+    // and nor is anything in a run that limits nothing.
+    constexpr double LIMIT = 0.25, BIG = 10.0;
+    for (bool limited : {true, false})
+    {
+        const std::string stem = "newton_step_layout";
+        Grid grid(0.0, 1.0, nCells);
+        OvershootingSource problem(false, false, limited ? std::optional<double>{LIMIT} : std::nullopt);
+        SystemSolver sys(grid, k, &problem);
+        configure(sys, stem);
+        {
+            CapturedOutput quiet;
+            sys.initialize();
+        }
+        const Index dof = static_cast<Index>(DGSoln::getDoF(1, nCells, k, 0, 0, 0));
+        N_Vector x = N_VClone(sys.Y);
+        BOOST_REQUIRE(N_VGetLength(x) == dof);
+        N_VConst(-BIG, x);
+        const long clipped = sys.limitNewtonCorrection(x);
+
+        DGSoln view(1, grid, k, N_VGetArrayPointer(x));
+        if (limited)
+        {
+            BOOST_TEST(clipped == static_cast<long>(nCells * (k + 1) + nCells + 1));
+            for (Index c = 0; c < static_cast<Index>(nCells); ++c)
+                for (Index l = 0; l <= k; ++l)
+                {
+                    BOOST_TEST(view.u(0).getCoeff(c).second(l) == -LIMIT);
+                    BOOST_TEST(view.q(0).getCoeff(c).second(l) == -BIG);
+                    BOOST_TEST(view.sigma(0).getCoeff(c).second(l) == -BIG);
+                }
+            for (Index f = 0; f <= static_cast<Index>(nCells); ++f)
+                BOOST_TEST(view.lambda(0)(f) == -LIMIT);
+        }
+        else
+        {
+            BOOST_TEST(clipped == 0);
+            for (Index j = 0; j < dof; ++j)
+                BOOST_TEST(NV_Ith_S(x, j) == -BIG);
+        }
+        N_VDestroy(x);
+        {
+            CapturedOutput quiet;
+            sys.destroySundials();
+        }
+        removeOutput(stem);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_newton_step_limit_must_be_positive)
+{
+    for (double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN()})
+        BOOST_CHECK_THROW(OvershootingSource(false, false, bad), std::invalid_argument);
+    BOOST_CHECK_NO_THROW(OvershootingSource(false, false, std::numeric_limits<double>::infinity()));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

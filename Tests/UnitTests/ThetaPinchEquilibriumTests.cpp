@@ -52,9 +52,9 @@ Vector perturbedField(Model const &m)
     return psi;
 }
 
-GlobalStateMatrix zeroDerivatives(Index nRows, Grid const &grid, Index k)
+FunctionalDerivativeArray zeroDerivatives(Index nRows, Grid const &grid, Index k)
 {
-    GlobalStateMatrix out(nRows);
+    FunctionalDerivativeArray out(nRows);
     for (Index m = 0; m < nRows; ++m)
         out.add(grid.getNCells(), k, 1, 0, 1);
     return out;
@@ -225,7 +225,7 @@ BOOST_AUTO_TEST_CASE(the_residual_derivatives_match_finite_differences)
         return out;
     };
 
-    GlobalStateMatrix dR = zeroDerivatives(n, gradedGrid, k), dRdot = zeroDerivatives(n, gradedGrid, k);
+    FunctionalDerivativeArray dR = zeroDerivatives(n, gradedGrid, k), dRdot = zeroDerivatives(n, gradedGrid, k);
     Matrix dRdpsi = Matrix::Zero(n, n), dRddpsidt = Matrix::Zero(n, n);
     m.FieldResidualPrime(dR, dRdot, dRdpsi, dRddpsidt, psi, zero, states, points, weights, 0.0);
 
@@ -289,7 +289,7 @@ BOOST_AUTO_TEST_CASE(the_field_block_solves_agree_with_a_dense_solve)
     auto [states, points, weights] = pressureOnNodes(unitGrid, 3, [](double x) { return 0.2 * (1.0 - x); });
     const Vector psi = perturbedField(m);
     const Index n = psi.size();
-    GlobalStateMatrix dR = zeroDerivatives(n, unitGrid, 3), dRdot = zeroDerivatives(n, unitGrid, 3);
+    FunctionalDerivativeArray dR = zeroDerivatives(n, unitGrid, 3), dRdot = zeroDerivatives(n, unitGrid, 3);
     Matrix dRdpsi = Matrix::Zero(n, n), dRddpsidt = Matrix::Zero(n, n);
     m.FieldResidualPrime(dR, dRdot, dRdpsi, dRddpsidt, psi, Vector::Zero(n), states, points, weights, 0.0);
     m.updateFieldJacobian(dRdpsi, dRddpsidt, 0.0);
@@ -350,7 +350,7 @@ BOOST_AUTO_TEST_CASE(the_equilibrium_converges_to_the_closed_form_at_fourth_orde
         const Index n = m.nCoefficients() + 1;
         Vector psi(n), R(n), dpsi(n);
         m.InitialFieldValue(psi);
-        GlobalStateMatrix dR = zeroDerivatives(n, fine, k), dRdot = zeroDerivatives(n, fine, k);
+        FunctionalDerivativeArray dR = zeroDerivatives(n, fine, k), dRdot = zeroDerivatives(n, fine, k);
         Matrix dRdpsi(n, n), dRddpsidt = Matrix::Zero(n, n);
         for (int it = 0; it < 30; ++it)
         {

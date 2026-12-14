@@ -295,3 +295,77 @@ def test_a_spatial_scalar_coupling_reads_each_nodes_parameters(tmp_path):
         assert abs(adjoint[j] - fd) < 1e-9 * scale, (
             f"node {j}: adjoint {adjoint[j]}, finite difference {fd}, largest {scale}"
         )
+
+
+class BatchedCouplingOnly(VectorizedScalars):
+    """VectorizedScalars with the pointwise source-scalar hook taken away.
+
+    ComputePhysicsDerivatives hands the solver dS/dmu at every node -- jax.vmap
+    of grad(source) is per point in the unmapped scalars -- and the solver
+    builds the coupling from that. The pointwise dSources_dScalars is now only
+    the fallback for a batched case whose derivative dicts carry 1-D scalars,
+    so a run that reaches it here has fallen back when it should not have.
+    """
+
+    def dSources_dScalars(self, index, state, x, t):
+        raise AssertionError("the batched source derivative carries dS/dmu per point")
+
+
+@pytest.mark.parametrize("superconvergent", [False, True], ids=["basis", "star"])
+def test_the_source_scalar_coupling_comes_from_the_batched_derivative(
+    tmp_path, superconvergent
+):
+    points = physics_points(superconvergent)
+    G, gradients = run(
+        BatchedCouplingOnly(points, False), tmp_path / "batched", superconvergent
+    ).getAdjointGradients()
+
+    G_ref, G_p_ref = oracle(False, superconvergent, tmp_path)
+    assert float(np.asarray(G)[0]) == pytest.approx(G_ref, rel=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(gradients["G_p"]), G_p_ref, rtol=0.0, atol=1e-10 * np.abs(G_p_ref).max()
+    )
+
+
+class WithoutPointwiseCoupling(VectorizedScalars):
+    """VectorizedScalars with no dSources_dScalars at all -- not overridden to
+    raise, but absent, as pybind11's lookup sees it. A case supplying
+    ComputePhysics and ComputePhysicsDerivatives carries dS/dmu per point in
+    its source dicts, so the pointwise hook is optional and the case must be
+    accepted without it."""
+
+    def __getattribute__(self, name):
+        if name == "dSources_dScalars":
+            raise AttributeError(name)
+        return super().__getattribute__(name)
+
+
+@pytest.mark.parametrize("superconvergent", [False, True], ids=["basis", "star"])
+def test_a_vectorised_case_need_not_define_dSources_dScalars(tmp_path, superconvergent):
+    points = physics_points(superconvergent)
+    G, gradients = run(
+        WithoutPointwiseCoupling(points, False), tmp_path / "absent", superconvergent
+    ).getAdjointGradients()
+    G_ref, G_p_ref = oracle(False, superconvergent, tmp_path)
+    assert float(np.asarray(G)[0]) == pytest.approx(G_ref, rel=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(gradients["G_p"]), G_p_ref, rtol=0.0, atol=1e-10 * np.abs(G_p_ref).max()
+    )
+
+
+class NeitherCoupling(WithoutPointwiseCoupling):
+    """No dSources_dScalars, and source dicts whose Scalars are the 1-D vector,
+    which the solver reads as "not supplied": the coupling has no source at
+    all, and the solver must say which of the two to provide."""
+
+    def ComputePhysicsDerivatives(self, states, positions, t):
+        out = super().ComputePhysicsDerivatives(states, positions, t)
+        for block in out[1]:
+            block["Scalars"] = np.zeros(self.nScalars)
+        return out
+
+
+def test_a_vectorised_case_with_neither_form_of_the_coupling_is_told_both(tmp_path):
+    points = physics_points(False)
+    with pytest.raises(RuntimeError, match=r'per-point "Scalars" block.*dSources_dScalars'):
+        run(NeitherCoupling(points, False), tmp_path / "neither", False)

@@ -278,7 +278,7 @@ BOOST_AUTO_TEST_CASE(compute_physics_derivatives_fills_the_right_state_slices)
     const auto points = makePoints(static_cast<Index>(states.size()));
     const Time t = 0.5;
 
-    GlobalStateMatrix dSigma(nVars), dSource(nVars), dAux(nAux);
+    GlobalDerivativeArray dSigma(nVars), dSource(nVars), dAux(nAux);
     for (Index v = 0; v < nVars; ++v)
     {
         dSigma.add(nCells, k, nVars, 0, nAux);
@@ -339,7 +339,7 @@ BOOST_AUTO_TEST_CASE(the_aux_slices_are_left_alone_when_there_are_no_aux_variabl
     GlobalState states = makeStates(nCells, k, nVars, 0, 0);
     const auto points = makePoints(static_cast<Index>(states.size()));
 
-    GlobalState out(nCells, k, nVars, 0, 0);
+    GlobalStateDerivative out(nCells, k, nVars, 0, 0);
     BOOST_CHECK_NO_THROW(sys.dSigma(0, out, states, points, 0.0));
     BOOST_CHECK_NO_THROW(sys.dSources(0, out, states, points, 0.0));
 }
@@ -359,7 +359,7 @@ BOOST_AUTO_TEST_CASE(batched_aux_wrappers_match_the_scalar_versions)
             BOOST_TEST(g(j) == sys.AuxG(a, states[j], points[j], t),
                        boost::test_tools::tolerance(1e-14));
 
-        GlobalState out(nCells, k, nVars, 0, nAux);
+        GlobalStateDerivative out(nCells, k, nVars, 0, nAux);
         sys.AuxGPrime(a, out, states, points, t);
         for (size_t j = 0; j < states.size(); ++j)
         {
@@ -401,7 +401,7 @@ BOOST_AUTO_TEST_CASE(optional_hooks_throw_when_the_case_declares_scalars_or_aux)
     std::vector<Position> abscissae(nodal.size(), 0.0);
     Vector weights = Vector::Zero(nodal.size());
     Matrix phiBoundary = Matrix::Zero(2, 2);
-    GlobalStateMatrix dG(2), dGdot(2);
+    FunctionalDerivativeArray dG(2), dGdot(2);
     for (Index i = 0; i < 2; ++i)
     {
         dG.add(2, 1, 2, 2, 1);
@@ -660,7 +660,7 @@ BOOST_AUTO_TEST_CASE(a_state_is_born_zeroed_not_merely_sized)
 
 BOOST_AUTO_TEST_CASE(a_global_state_is_born_zeroed_too)
 {
-    // SystemSolver builds a fresh GlobalStateMatrix for every Jacobian
+    // SystemSolver builds a fresh GlobalDerivativeArray for every Jacobian
     // evaluation and hands its columns straight to the hooks.
     GlobalState g(3, 2, 4, 3, 2);
     BOOST_TEST(g.Variable().isZero());

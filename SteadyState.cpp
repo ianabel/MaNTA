@@ -69,7 +69,18 @@ namespace
     int SteadyJacSetup(N_Vector u, N_Vector /* fu */, SUNMatrix /* J */,
                        void *user_data, N_Vector /* tmp1 */, N_Vector /* tmp2 */)
     {
-        reinterpret_cast<SystemSolver *>(user_data)->steadyJacSetup(u);
+        auto *solver = reinterpret_cast<SystemSolver *>(user_data);
+        try
+        {
+            solver->steadyJacSetup(u);
+        }
+        catch (NonFiniteJacobian const &e)
+        {
+            // KINSOL ends the call with KIN_LSETUP_FAIL, which the loop takes
+            // as a rejected step when this flag says why.
+            solver->noteNonFiniteJacobian(e.what());
+            return 1;
+        }
         return 0;
     }
 
@@ -214,6 +225,13 @@ int SystemSolver::nlsLSetup()
     {
         steadyJacSetup(nlsU);
     }
+    catch (NonFiniteJacobian const &e)
+    {
+        // Recoverable: SUNNonlinSolSolve returns it, the step has no correction,
+        // and the loop undoes the step that led here (see nsLastGood).
+        noteNonFiniteJacobian(e.what());
+        return 1;
+    }
     catch (...)
     {
         nlsException = std::current_exception();
@@ -222,6 +240,12 @@ int SystemSolver::nlsLSetup()
     nlsSolvesSinceBuild = 0;
     nlsSS = NLS_SS_FIRST;
     return 0;
+}
+
+void SystemSolver::noteNonFiniteJacobian(std::string_view what)
+{
+    nonFiniteJacobian = true;
+    logmsg<LOG_LEVEL::WARNING>("{}", what);
 }
 
 int SystemSolver::nlsLSolve(N_Vector b)
@@ -239,11 +263,17 @@ int SystemSolver::nlsLSolve(N_Vector b)
         }
         solveJacEq(b, nlsTmp);
     }
+    catch (NonFiniteJacobian const &e)
+    {
+        noteNonFiniteJacobian(e.what());
+        return 1;
+    }
     catch (std::exception &e)
     {
         std::println("Caught exception in the linear solve : {} ; Retrying. ", e.what());
         return 1;
     }
+    limitNewtonCorrection(nlsTmp);
     N_VScale(1.0, nlsTmp, b);
     ++nlsSolvesSinceBuild;
     return 0;
@@ -533,6 +563,7 @@ int SystemSolver::steadyNewtonSolve(SteadyStepStats &rec)
     nlsException = nullptr;
     nlsStartThrew = false;
     nlsBoundRejected = false;
+    nonFiniteJacobian = false;
 
     SUNNonlinSolSetMaxIters(steadyNLS, static_cast<int>(newtonMaxIters));
     SUNNonlinSolSetup(steadyNLS, nlsYcor, this);
@@ -1131,7 +1162,7 @@ void SystemSolver::solveSteadyState(bool resume)
         rec.step = step;
         rec.dt = ptcStep;
         const long stepResidualEvals0 = nResidualEvals, stepJacBuilds0 = nJacBuilds,
-                   stepJacSolves0 = nJacSolves;
+                   stepJacSolves0 = nJacSolves, stepLimited0 = nLimitedCorrections;
 
         // Bring the record up to date with everything counted so far. Called at
         // each exit from the step, because two of the three leave through a
@@ -1144,6 +1175,7 @@ void SystemSolver::solveSteadyState(bool resume)
             rec.residualEvals = nResidualEvals - stepResidualEvals0;
             rec.jacBuilds = nJacBuilds - stepJacBuilds0;
             rec.jacSolves = nJacSolves - stepJacSolves0;
+            rec.limitedCorrections = nLimitedCorrections - stepLimited0;
             stats.add(rec);
             steadyStepStats.push_back(rec);
             reportSteadyStep(rec);
@@ -1186,6 +1218,7 @@ void SystemSolver::solveSteadyState(bool resume)
         const long kinNormStamp = kinSteadyNormStamp;
 
         const long stepBoundRejections0 = nBoundRejections;
+        nonFiniteJacobian = false;
         const int retval = KINSol(kin_mem, Y, KIN_NONE, kinScale, fScale);
         rec.kinRetval = retval;
 
@@ -1198,9 +1231,15 @@ void SystemSolver::solveSteadyState(bool resume)
         // KIN_REPTD_SYSFUNC_ERR, which is a rejected step like any other here,
         // not a broken solve. Every iterate KINSOL accepts was evaluated, so
         // the check of Y itself is belt and braces.
-        if (boundsActive() &&
-            ((retval == KIN_REPTD_SYSFUNC_ERR && nBoundRejections != stepBoundRejections0) ||
-             refuseBreach(Y)))
+        //
+        // Likewise a Jacobian build that met a derivative that is not finite
+        // (NonFiniteJacobian, which SteadyJacSetup turns into KIN_LSETUP_FAIL):
+        // an iterate outside the case's domain, which a smaller dt keeps the
+        // next call's iterates away from.
+        if ((retval == KIN_LSETUP_FAIL && nonFiniteJacobian) ||
+            (boundsActive() &&
+             ((retval == KIN_REPTD_SYSFUNC_ERR && nBoundRejections != stepBoundRejections0) ||
+              refuseBreach(Y))))
         {
             closeRecord(std::numeric_limits<double>::quiet_NaN(), false);
             N_VScale(1.0, uPrev, Y);
@@ -1536,7 +1575,8 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
         rec.undamped = nsUndampedNext;
         rec.dt = nsUndampedNext ? std::numeric_limits<double>::infinity() : ptcStep;
         const long stepResidualEvals0 = nResidualEvals, stepJacBuilds0 = nJacBuilds,
-                   stepJacSolves0 = nJacSolves, stepAdjointSolves0 = nAdjointSolves;
+                   stepJacSolves0 = nJacSolves, stepAdjointSolves0 = nAdjointSolves,
+                   stepLimited0 = nLimitedCorrections;
 
         auto closeRecord = [&](bool accepted, std::string_view outcome)
         {
@@ -1545,15 +1585,19 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
             rec.jacBuilds = nJacBuilds - stepJacBuilds0;
             rec.jacSolves = nJacSolves - stepJacSolves0;
             rec.adjointSolves = nAdjointSolves - stepAdjointSolves0;
+            rec.limitedCorrections = nLimitedCorrections - stepLimited0;
             stats.add(rec);
             steadyStepStats.push_back(rec);
             if (steadyStepDiagnostics)
-                std::println("  {:>4}  {:>10.3e}  {:>10.3e}  {:>5}  {:>5}  {:>5}  {:>6}  {:>10.3e}  {:>10.3e}  {}{}",
+                std::println("  {:>4}  {:>10.3e}  {:>10.3e}  {:>5}  {:>5}  {:>5}  {:>6}  {:>10.3e}  {:>10.3e}  {}{}{}",
                              rec.step, rec.dt, rec.residualNorm, rec.newtonIters,
                              rec.residualEvals, rec.jacBuilds, rec.jacSolves,
                              rec.firstCorrection, rec.correctionTest,
                              objectiveTest ? std::format("{:>10.3e}  ", rec.objectiveTest) : "",
-                             outcome);
+                             outcome,
+                             rec.limitedCorrections > 0
+                                 ? std::format(" ({} limited)", rec.limitedCorrections)
+                                 : std::string{});
         };
 
         if (tauFrozenPerStep() && !tauAtY)
@@ -1597,13 +1641,21 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
         ptcStep = dampedStep;
         lastStartNorm = rec.residualNorm;
 
-        // The step's starting state has no finite residual: the last damped
-        // step was accepted before its result's residual was evaluated, and
-        // landed outside the case's domain. Its result cannot be retried from,
-        // so go back to where that step started, with a quarter of its dt.
-        if ((startThrew || !std::isfinite(rec.residualNorm)) && nsHaveLastGood)
+        // The step's starting state has no finite residual, or a finite one and
+        // no finite correction -- most often a derivative the case returned
+        // that is not finite (NonFiniteJacobian), sometimes a linear solve that
+        // gave NaN: the last damped step was accepted before its result was
+        // evaluated, and landed outside the case's domain. The physics'
+        // derivatives do not depend on dt, so a smaller dt in place meets the
+        // same ones, and the result cannot be retried from: go back to where
+        // that step started, with a quarter of its dt.
+        const bool noCorrection =
+            !rec.undamped && retval > 0 && !std::isfinite(rec.firstCorrection);
+        if ((startThrew || !std::isfinite(rec.residualNorm) || noCorrection) && nsHaveLastGood)
         {
-            closeRecord(false, "no residual at the last step's result: undone");
+            closeRecord(false, !noCorrection        ? "no residual at the last step's result: undone"
+                               : nonFiniteJacobian ? "no finite Jacobian at the last step's result: undone"
+                                                   : "no correction at the last step's result: undone");
             N_VScale(1.0, nsLastGood, Y);
             ptcStep = nsLastGoodDt * 0.25;
             nsFprev = nsLastGoodFprev;
@@ -1752,7 +1804,9 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
 
         // A rejected step. In Newton mode there is no dt to damp, so drop to a
         // finite one and continue as pseudo-transient, as the Residual path does.
-        closeRecord(false, nlsBoundRejected ? "result breaches a bound: rejected" : "rejected");
+        closeRecord(false, nlsBoundRejected    ? "result breaches a bound: rejected"
+                           : nonFiniteJacobian ? "no finite Jacobian: rejected"
+                                               : "rejected");
         ptcStep = std::isfinite(ptcStep) ? ptcStep * 0.25 : fallback;
         nsUndampedNext = false;
         ++rejected;

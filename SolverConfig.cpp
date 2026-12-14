@@ -312,6 +312,7 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
     READ(solveAdjoint, bool);
     READ(WriteAdjoints, bool);
     READ(WriteOutput, bool);
+    READ(WriteGeometry, bool);
     READ(WriteDatFile, bool);
     READ(WriteDebugDatFiles, bool);
     READ(zeroFlux, bool);
@@ -1099,6 +1100,7 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
     // the decision rather than the raw key.
     system.setSuperconvergent(config.Superconvergent.value_or(false));
     system.setWriteOutput(config.WriteOutput);
+    system.setWriteGeometry(config.WriteGeometry);
     system.setWriteDatFile(config.WriteDatFile);
     system.setWriteDebugDatFiles(config.WriteDebugDatFiles);
     system.setAggressiveTimesteps(config.AggressiveTimesteps);

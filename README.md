@@ -115,6 +115,9 @@ package SUNDIALS 7:
 cmake --preset default -DSUNDIALS_ROOT=/path/to/sundials/install
 ```
 
+`-DSUNDIALS_DIR=` works too, naming either that install prefix or a SUNDIALS
+build directory.
+
 ...unless you used the bundled `./build_sundials`, which installs into
 `./sundials/install`; the configure step looks there on its own, so a checkout
 that ran it needs no arguments at all.
@@ -213,7 +216,8 @@ the headers under `include/manta/`, the Python package under
 the HTML under `share/doc/MaNTA/html/`. The installed `manta` command finds its
 package relative to itself, so nothing needs to be on `PYTHONPATH`. A
 distribution Python that searches somewhere else — Debian's reads
-`/usr/local/lib/python3/dist-packages` — takes `-DMANTA_INSTALL_PYTHONDIR=...`.
+`/usr/local/lib/python3.X/dist-packages` — takes
+`-DMANTA_INSTALL_PYTHONDIR=lib/python3.X/dist-packages`, with its own `X`.
 `--component runtime|devel|python|docs` installs one part.
 
 ### Testing

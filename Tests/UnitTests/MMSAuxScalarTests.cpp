@@ -2,8 +2,8 @@
 // scalars, with the superconvergent flag off and on.
 //
 // The flag-on Jacobian assembles star blocks for both -- Sigma_phi, Sphi and the
-// aux constraint rows at SystemSolver.cpp:688-734, dSources_dScalars_StarMat at
-// :783 -- and until this file existed nothing measured whether the observed
+// aux constraint rows at SystemSolver.cpp:688-734, dSources_dScalars_Mat on the
+// star nodes -- and until this file existed nothing measured whether the observed
 // order survived either. That gap mattered because the Jacobian is never
 // assembled: an error in those blocks costs Newton iterations rather than
 // accuracy, so the regression suite cannot see it and an order study is the only
@@ -283,7 +283,7 @@ public:
         return y.Scalars()(0) - mass(y, weights);
     }
 
-    void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &, GlobalState const &,
+    void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &, GlobalState const &,
                       GlobalState const &, std::vector<Position> const &,
                       Values const &weights, Matrix const &, Time) override
     {
@@ -326,7 +326,7 @@ public:
         return ydot.Scalars()(0) - mass(y, weights);
     }
 
-    void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot, GlobalState const &,
+    void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot, GlobalState const &,
                       GlobalState const &, std::vector<Position> const &,
                       Values const &weights, Matrix const &, Time) override
     {
@@ -604,7 +604,7 @@ public:
         return ydot.Scalars()(1) - weighted(y, 1, x, w, 1) - y.Scalars()(0);
     }
 
-    void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot, GlobalState const &,
+    void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot, GlobalState const &,
                       GlobalState const &, std::vector<Position> const &x, Values const &w,
                       Matrix const &, Time) override
     {

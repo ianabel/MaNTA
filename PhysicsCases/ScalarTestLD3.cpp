@@ -199,7 +199,7 @@ Value ScalarTestLD3::ScalarG(Index s, GlobalState const &y, GlobalState const &y
     }
 }
 
-void ScalarTestLD3::ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot,
+void ScalarTestLD3::ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot,
                                  GlobalState const &, GlobalState const &,
                                  std::vector<Position> const &, Values const &weights,
                                  Matrix const &phiBoundary, Time)

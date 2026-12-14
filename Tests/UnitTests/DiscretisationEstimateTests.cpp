@@ -74,7 +74,7 @@ public:
         ++values;
         return TransportSystem::ComputePhysics(s, x, t);
     }
-    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalStateMatrix>,
+    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalDerivativeArray>,
                                               NPHYSICS_FUNCTIONS> &&out,
                                    GlobalState const &s, std::vector<Position> const &x,
                                    Time t) override

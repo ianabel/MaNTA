@@ -169,6 +169,26 @@ enum class VariableBound
     NonNegative,
 };
 
+/*
+    Newton step limits.
+
+    maxNewtonStep on a variable, a scalar or an auxiliary variable caps the
+    change any one Newton correction makes to it: a correction component beyond
+    the limit is clipped to it, at each node on its own (each DOF of u and of
+    u's trace, of phi, or the scalar), and the rest of the correction is left as
+    it is. It is the limiting circuit simulators apply to a junction voltage,
+    and for the same reason: an unknown that enters through an exponential --
+    a potential in a Boltzmann factor -- has a Newton step that is wildly too
+    long wherever the exponential is flat, and a single such step can carry it
+    somewhere the physics overflows. A clipped step is not the Newton step, but
+    the next one is taken from where it landed, and near a solution no
+    correction is that large, so the converged answer is unchanged.
+
+    It applies to every Newton correction the solver takes: IDA's corrector and
+    its initial-condition solve, KINSOL's steps and the NewtonStep loop's. Not
+    to q, sigma or lambda of an unlimited variable, which are found from the
+    rest. A run in which no limit is set is bit for bit what it was.
+ */
 struct FieldSpec
 {
     std::string name;
@@ -194,6 +214,12 @@ struct FieldSpec
     // knows the tolerance. Trailing and defaulted, for the reason above.
     VariableBound bound = VariableBound::Uncontrolled;
     std::optional<double> boundEpsilon = std::nullopt;
+
+    // The largest change one Newton correction may make to u (and to its
+    // trace) at any node, in the variable's own units; see "Newton step
+    // limits" below. Absent, the default, limits nothing. Trailing and
+    // defaulted, for the reason above.
+    std::optional<double> maxNewtonStep = std::nullopt;
 };
 
 struct ScalarSpec
@@ -205,6 +231,9 @@ struct ScalarSpec
     // explicitly on dy/dt, which is also what makes InitialScalarDerivative be
     // consulted for this scalar.
     bool differential = false;
+    // The largest change one Newton correction may make to the scalar; see
+    // "Newton step limits" below. Absent, the default, limits nothing.
+    std::optional<double> maxNewtonStep = std::nullopt;
 };
 
 struct AuxSpec
@@ -212,6 +241,9 @@ struct AuxSpec
     std::string name;
     std::string description;
     std::string units;
+    // The largest change one Newton correction may make to phi at any node;
+    // see "Newton step limits" below. Absent, the default, limits nothing.
+    std::optional<double> maxNewtonStep = std::nullopt;
 };
 
 struct SystemSpec
@@ -228,7 +260,8 @@ struct SystemSpec
     // every existing `{.variables = ...}` initialiser keeps its meaning.
     RegridPolicy regrid = RegridPolicy::Fixed;
 
-    // Whether the flux, sources or aux rows may read State::geom -- the only
+    // Whether the flux, sources, aux rows or scalar constraints may read the
+    // geometry (State::geom, GlobalState::GeometryMatrix) -- the only
     // channel by which a field model reaches the transport physics. A field
     // model can be attached only to a case that sets it (SystemSolver::
     // setFieldModel refuses any other), since its field could not reach the
@@ -255,6 +288,15 @@ struct SystemSpec
     {
         return std::any_of(variables.begin(), variables.end(),
                            [](FieldSpec const &v) { return v.sourceReadsTimeDerivatives; });
+    }
+
+    /// Does any unknown declare a Newton step limit? Gates the clipping, so a
+    /// case that declares none pays nothing.
+    bool anyNewtonStepLimit() const
+    {
+        auto has = [](auto const &list)
+        { return std::any_of(list.begin(), list.end(), [](auto const &e) { return e.maxNewtonStep.has_value(); }); };
+        return has(variables) || has(scalars) || has(aux);
     }
 
     Index numVars() const { return static_cast<Index>(variables.size()); }
@@ -335,6 +377,22 @@ struct SystemSpec
                                                 "; it must be finite and non-negative");
             }
         }
+
+        // A limit is a positive size: zero would freeze the unknown, and a
+        // negative or NaN one means nothing. Infinity is accepted, as "none".
+        auto checkLimit = [](std::optional<double> const &limit, std::string const &name, char const *what)
+        {
+            if (limit && !(*limit > 0.0))
+                throw std::invalid_argument(std::string("The ") + what + " '" + name +
+                                            "' sets maxNewtonStep = " + std::to_string(*limit) +
+                                            "; it must be positive");
+        };
+        for (auto const &v : variables)
+            checkLimit(v.maxNewtonStep, v.name, "variable");
+        for (auto const &s : scalars)
+            checkLimit(s.maxNewtonStep, s.name, "scalar");
+        for (auto const &a : aux)
+            checkLimit(a.maxNewtonStep, a.name, "auxiliary variable");
 
         // Derivatives in a geometry the case says it does not read are a
         // contradiction, and would buy a coupled Jacobian for a field that

@@ -128,34 +128,57 @@ class PythonThetaPinch(manta.TransportSystem):
         return self.T * (self.edge + (self.centre - self.edge) * (1.0 - x * x))
 
 
-def jax_theta_pinch(**kwargs):
+def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True, **kwargs):
     """The same case on manta.jax, its geometry derivatives by autodiff.
 
     Built in a function so the module imports without JAX; the caller needs
     float64 enabled.
+
+    With ``scalars``, two global scalars that read the geometry, the shape of a
+    mirror's controllers: an algebraic M = Int n B dx (n = N / V', the density
+    read through the geometry) feeding back into the source, and a differential
+    H with dH/dt = M, whose initial derivative is Int n B dx again -- read off
+    the geometry InitialScalarDerivative is handed. The geometry each hook saw
+    is recorded, by shape.
+
+    With ``vectorized``, the case is a ``VectorizedTransportSystem``, whose
+    batched source derivative carries dS/dmu at every node. Without
+    ``pointwise_scalar_hook`` it then has no ``dSources_dScalars`` at all, as
+    pybind11's lookup sees it, so the source–scalar coupling can come only from
+    that batched block.
     """
     from typing import NamedTuple
 
     import jax.numpy as jnp
 
-    from manta.jax import JAXTransportSystem
+    from manta.jax import JAXTransportSystem, VectorizedTransportSystem
+
+    assert pointwise_scalar_hook or vectorized, "only a vectorised case may omit the hook"
 
     class Params(NamedTuple):
         D0: float
         T: float
 
-    class JAXThetaPinch(JAXTransportSystem):
+    class JAXThetaPinch(VectorizedTransportSystem if vectorized else JAXTransportSystem):
         readsGeometry = True
         geometryDerivatives = manta.GeometryDerivatives.Analytic
         regrid = manta.Regrid.InPlace
 
-        def __init__(self, D0=0.5, T=0.3):
+        def __init__(self, D0=0.5, T=0.3, scalars=False):
+            self.with_scalars = scalars
             super().__init__(
                 manta.SystemSpec(
                     variables=list(PythonThetaPinch.variables),
+                    scalars=[
+                        manta.Scalar("M", "Int n B dx"),
+                        manta.Scalar("H", "Int M dt", differential=True),
+                    ]
+                    if scalars
+                    else [],
                     aux=list(PythonThetaPinch.aux),
                 )
             )
+            self.scalar_geometry, self.initial_derivative_geometry = [], []
             self.params = Params(D0=D0, T=T)
             self.gamma, self.S0, self.width = 2.0, 1.0, 0.3
             self.edge, self.centre, self.wallA = 0.1, 1.0, math.pi
@@ -166,7 +189,25 @@ def jax_theta_pinch(**kwargs):
             return D * g2 * (state.Derivative[0] - state.Variable[0] * dVp / Vp)
 
         def source(self, index, state, x, t, params):
-            return state.Geometry[0] * self.S0 * jnp.exp(-x * x / (self.width * self.width))
+            S = state.Geometry[0] * self.S0 * jnp.exp(-x * x / (self.width * self.width))
+            return S * (1.0 + 0.1 * state.Scalars[0]) if self.with_scalars else S
+
+        # Only with `scalars`: G_M = M - Int n B dx, G_H = dH/dt - M.
+        def scalar(self, index, states, states_dot, integrator, t, params):
+            self.scalar_geometry.append(tuple(states.Geometry.shape))
+            if index == 0:
+                n = states.Variable[:, 0] / states.Geometry[:, 0]
+                return states.Scalars[0] - integrator(n * states.Geometry[:, 3])
+            return states_dot.Scalars[1] - states.Scalars[0]
+
+        def InitialScalarValue(self, s):
+            return 1.0 if s == 0 else 0.0
+
+        def InitialScalarDerivative(self, s, states, states_dot, weights):
+            g = np.asarray(states["Geometry"])
+            self.initial_derivative_geometry.append(g.shape)
+            n = np.asarray(states["Variable"])[:, 0] / g[:, 0]
+            return float(np.dot(n * g[:, 3], np.asarray(weights)))
 
         def aux(self, index, state, x, t, params):
             return state.Aux[0] - params.T * state.Variable[0] / state.Geometry[0]
@@ -193,4 +234,13 @@ def jax_theta_pinch(**kwargs):
 
             return JAXAdjointProblem(self, self.g)
 
-    return JAXThetaPinch(**kwargs)
+    if pointwise_scalar_hook:
+        return JAXThetaPinch(scalars=scalars, **kwargs)
+
+    class WithoutPointwiseCoupling(JAXThetaPinch):
+        def __getattribute__(self, name):
+            if name == "dSources_dScalars":
+                raise AttributeError(name)
+            return super().__getattribute__(name)
+
+    return WithoutPointwiseCoupling(scalars=scalars, **kwargs)
