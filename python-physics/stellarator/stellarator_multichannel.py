@@ -388,6 +388,12 @@ def buildSpec(params: StellaratorParams) -> MaNTA.SystemSpec:
 
     bcs = {"lower": MaNTA.Neumann, "upper": MaNTA.Dirichlet}
 
+    frac = params.config.ScalarsMaxNewtonStep
+
+    def getMaxStep(S):
+        return None if frac is None or S == 0.0 else frac * S
+
+
     # SourceScalars: the source heights as algebraic global scalars, in
     # sources.scalar_kinds's order
     heat = "NBIPower" if params.config.HeatingChannel == "Ion" else "ECHPower"
@@ -396,11 +402,13 @@ def buildSpec(params: StellaratorParams) -> MaNTA.SystemSpec:
             "ParticleSourceHeight",
             "particle source height, pinning the particle content",
             "particle_rate",
+            max_newton_step=getMaxStep(params.config.ParticleSourceHeight),
         ),
         SourceScalar.HeatingPower: MaNTA.Scalar(
             heat,
             "heating height, pinning the heated channel's energy content",
             "heat_rate",
+            max_newton_step=getMaxStep(heat)
         ),
     }
     scalars = [declare[kind] for kind in scalar_kinds(params)]

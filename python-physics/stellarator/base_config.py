@@ -287,6 +287,7 @@ BASE = {
         "useBatching": True,
         "batch_size": 16,
         "nchunks": 3,
+        "ScalarsMaxNewtonStep": 0.5,
     },
     # MaNTA's solver for the initial (target-ramp) solve; the runner sets
     # OutputFilename, the grid, the tolerances and the restart chain

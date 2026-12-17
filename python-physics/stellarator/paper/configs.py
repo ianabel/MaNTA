@@ -41,7 +41,7 @@ def _random(i):
                 "tau": 1.0,
                 "degree": 4,
             },
-            "stellarator": {"alpha": 4.0, "ParticleSourceCenter": 0.1},
+            "stellarator": {"alpha": 4.0, "ParticleSourceWidth": 1.0},
             "target_ramp_steps": 1,
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
             "desc": {"free_modes": 4, "max_it": 10},

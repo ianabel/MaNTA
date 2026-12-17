@@ -86,6 +86,7 @@ class StellaratorConfig(eqx.Module):
     # of the system.
     SourceScalars: bool = eqx.field(static=True)
     HeatingChannel: str = eqx.field(static=True)
+    ScalarsMaxNewtonStep: float
 
     def __init__(
         self,
@@ -127,6 +128,7 @@ class StellaratorConfig(eqx.Module):
         ErInertia=1.0,
         SourceScalars=False,
         HeatingChannel="Ion",
+        ScalarsMaxNewtonStep=None,
     ):
         self.ParticleSourceCenter = ParticleSourceCenter
         self.ParticleSourceWidth = ParticleSourceWidth
@@ -207,6 +209,7 @@ class StellaratorConfig(eqx.Module):
             )
         self.SourceScalars = bool(SourceScalars)
         self.HeatingChannel = HeatingChannel
+        self.ScalarsMaxNewtonStep = ScalarsMaxNewtonStep
 
     @property
     def diffusiveEr(self):
