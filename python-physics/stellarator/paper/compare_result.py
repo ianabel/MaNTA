@@ -37,20 +37,31 @@ def load(eq, fname):
 _eqA = desc.io.load("eq_aux_high_col_all_equilibria.h5")
 _eqB = desc.io.load("eq_aux_all_equilibria.h5")
 
+
 fs = ["stellarator_opteq_aux_high_col_acc.nc", "stellarator_opteq_aux_acc.nc"]
 eqs = [_eqA[-1], _eqB[-1]]
-norm = [1.0, 0.1]
+norm = [20, 19]
+
+
 linspecs = ["--", ""]
 fig, ax = plt.subplots(1, 3, figsize=(5.0, 2.0), constrained_layout=True)
 names = ["A", "B"]
 colors = ["r", "b"]
+if norm is not None:
+    nax = [ax[0], ax[0].twinx()]
+else:
+    nax = [ax[0], ax[0]]
 
-for i in range(0, len(fs)):
+for i in range(0, 2):
     x, n, Ti, Te, Er = load(eqs[i], fs[i])
-    ax[0].plot(x, n * norm[i], colors[i], label=names[i], linewidth=1.5)
-    ax[0].set_xlabel(r"$\rho$")
+    nax[i].plot(x, n, colors[i], label=names[i], linewidth=1.5)
+    nax[i].set_xlabel(r"$\rho$")
 
-    ax[0].set_ylabel(r"n $(10^{20} m^{-3})$")
+    if norm is not None:
+        nax[i].set_ylabel(rf"n $(10^{{{norm[i]}}} m^{-3})$", color=colors[i])
+        nax[i].tick_params(axis="y", labelcolor=colors[i])
+    else:
+        nax[i].set_ylabel(r"n $(10^{20} m^{-3})$")
     ax[0].set_box_aspect(1)
 
     ax[1].plot(
@@ -67,7 +78,12 @@ for i in range(0, len(fs)):
     ax[2].set_xlabel(r"$\rho$")
     ax[2].set_ylabel("Er (kV/m)")
     ax[2].set_box_aspect(1)
-ax[0].legend()
+
+handles1, labels1 = nax[0].get_legend_handles_labels()
+handles2, labels2 = nax[1].get_legend_handles_labels()
+
+# 2. Pass combined lists to the topmost axis legend
+nax[1].legend(handles1 + handles2, labels1 + labels2)
 ax[1].legend()
 ax[2].legend()
 # ax[2].set_ylim(bottom=-100)

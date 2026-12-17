@@ -20,13 +20,15 @@ plt.rcParams["figure.autolayout"] = False
 # eq_names = ["eq_random0", "eq_random2", "eq_random3"]
 # output_name = "random"
 # eq_names = ["eq_aux_high_col", "eq_aux"]
-eq_names = ["eq_aux_itg_test", "eq_aux_itg"]
+eq_names = [f"eq_random{i}" for i in range(0, 5)]
+print(eq_names)
+# eq_names = ["eq_aux_itg_test", "eq_aux_itg"]
 # output_name = "nc_regimes"  # eq_names[0]
-output_name = "itg"  # eq_names[0]
+output_name = "random"  # eq_names[0]
 # a title over each row, one per eq_names entry; None for no titles
 # row_titles = None
-row_titles = ["ITG w/o neoclassical", "ITG w/ neoclassical"]
-
+# row_titles = ["ITG w/o neoclassical", "ITG w/ neoclassical"]
+row_titles = [f"NFP = {i}" for i in range(2, 7)]
 
 if row_titles is not None and len(row_titles) != len(eq_names):
     raise ValueError(f"{len(row_titles)} row_titles for {len(eq_names)} eq_names")
@@ -57,4 +59,3 @@ for eq_name, ax in zip(eq_names, ax_lists):
 
 fig.savefig("figs/" + output_name + "_fields.pdf", dpi=500)
 plt.show()
-

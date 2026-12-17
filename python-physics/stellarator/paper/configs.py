@@ -22,33 +22,40 @@ def _random(i):
     return [
         # initial just to get started, use an easy initial profile to get to
         {
-            "target_density": 1.0,
-            "target_temperature": 1.5,
+            "target_density": 2.0,
+            "target_temperature": 0.75,
+            "n0_norm": 1e19,
             "description": f"random boundary {i} at configuration A's operating point",
             "inherits": "eq_aux_high_col:0",
             "eq_in": "../random_equilibria2.h5",
             "eq_in_index": i,
             "manta_initial": {"initialTimestep": 0.1},
             "initial_profile": {
-                "temperature": 1.25,
-                # "edge_density": 0.4,
+                "temperature": 1.2,
+                "density": 1.0,
+                # "edge_density": 0.25,
                 "edge_temperature": 0.4,
             },
             "grid": {
                 "nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)),
+                "tau": 1.0,
+                "degree": 4,
             },
+            "stellarator": {"alpha": 4.0, "ParticleSourceCenter": 0.1},
             "target_ramp_steps": 1,
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
             "desc": {"free_modes": 4, "max_it": 10},
         },
         # get to real desired stored energy, perform most of the iterations
         {
             "target_density": 1.0,
-            "target_temperature": 4.0,
+            "target_temperature": 3.0,
             "heating_channel": "Ion",
             # "eq_in": f"eq_random{i}_all_equilibria.h5",
             # "eq_in_index": -1,
             "target_ramp_steps": 1,
-            "initial_profile": {"temperature": 1.25, "edge_temperature": 0.25},
+            "stage_from_initial_profile": True,
+            "initial_profile": {"temperature": 1.25, "edge_temperature": 0.4},
             # "stellarator": {"batch_size": 24, "nchunks": 2},
             # "manta_initial": {
             #     "NewtonJacobianReuse": 1,
@@ -78,10 +85,16 @@ CONFIGS = {
     "eq_aux_high_col": [
         {
             "description": "NBI-heated ions at n = 5, T = 3 from the default surface",
-            "target_density": 5.0,
+            "target_density": 10.0,
             "target_temperature": 3.0,
             "heating_channel": "Ion",
             "target_ramp_steps": 1,
+            "initial_profile": {
+                "temperature": 1.2,
+            },
+            "grid": {
+                "nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)),
+            },
         },
         {
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
@@ -101,10 +114,17 @@ CONFIGS = {
         {
             "description": "eq_aux_high_col at n0 = 1e19; yancc 17x17 -> 33x53 -> consistent",
             "inherits": "eq_aux_high_col:0",
+            "target_density": 5.0,
+            "target_temperature": 3.0,
             "n0_norm": 1e19,
             "yancc": {"ntheta": 17, "nzeta": 17},
-            "stellarator": {"batch_size": 24, "nchunks": 2},
+            # "stellarator": {"batch_size": 24, "nchunks": 2},
             "desc": {"max_it": 20},
+            "initial_profile": {
+                "temperature": 0.25,
+                # "edge_density": 0.1,
+                # "edge_temperature": 0.4,
+            },
             "target_ramp_steps": 3,
             "grid": {
                 "nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)),
@@ -114,7 +134,7 @@ CONFIGS = {
         # needs to run on multiple nodes, but we can use a higher batch size
         {
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
-            "desc": {"free_modes": 8, "max_it": 5},
+            "desc": {"free_modes": 8, "max_it": 10},
             "stellarator": {"batch_size": 24, "nchunks": 2},
             "pressure_consistency": {
                 "enabled": True,
@@ -152,7 +172,8 @@ CONFIGS = {
             "use_itg": True,
             "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
             "target_temperature": 10.0,
-            "grid": {"npoints": 9, "atol": 1e-4},
+            # "grid": {"npoints": 9, "atol": 1e-4},
+            "grid": {"nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)), "tau": 100.0},
             # straight to the target, no intermediate rungs
             "target_ramp_steps": 1,
             # the fixed density profile: 1e20 on the axis, a quarter at the edge
@@ -193,7 +214,7 @@ CONFIGS = {
         "target_temperature": 10.0,
         "grid": {"npoints": 6, "atol": 1e-4},
         # straight to the target, no intermediate rungs
-        "target_ramp_steps": 4,
+        "target_ramp_steps": 1,
         # the fixed density profile: 1e20 on the axis, half at the edge. A
         # quarter made a/Ln ~ a/LT outside rho 0.6 (20 at the edge, outside
         # the network's training box), which stabilised the ITG

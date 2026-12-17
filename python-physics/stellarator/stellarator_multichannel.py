@@ -376,6 +376,7 @@ vmap_axes_itg_geometry = (None, 0, STATE_AXES, 0, 0, 0, None, None)
 vmap_axes = (STATE_AXES, 0)
 vmap_axes_wfield = (STATE_AXES, 0, None, 0, 0, 0, None, None, None, None)
 vmap_axes_sources = (STATE_AXES, 0, None, 0, 0, 0, None)
+
 """
 class StellaratorTransport
 
@@ -1487,8 +1488,12 @@ class StellaratorTransport(MaNTA.TransportSystem):
                 continue
             if self.params.config.useBatching and m > self.max_batch:
                 raise RuntimeError(
-                    f"the plan announces a batch of {m} points, past the {self.max_batch} "
-                    f"this case holds at once ({self.nchunks} rounds of {self.batch_size})"
+                    f"the plan announces a batch of {m} points, past the {
+                        self.max_batch
+                    } "
+                    f"this case holds at once ({self.nchunks} rounds of {
+                        self.batch_size
+                    })"
                 )
             points_of[m] = points
 

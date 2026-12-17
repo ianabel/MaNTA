@@ -246,8 +246,8 @@ BASE = {
         "rho_upper": None,
         "npoints": 9,
         "degree": 4,
-        "tau": 0.5,
-        "rtol": 1e-2,
+        "tau": 10.0,
+        "rtol": 1e-4,
         "atol": 1e-5,
     },
     "yancc": {

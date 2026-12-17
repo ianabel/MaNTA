@@ -133,7 +133,8 @@ class ITGFlux(eqx.Module):
     """
 
     rho: Float[Array, " nrho"]  # tabulation points, increasing
-    signals: Float[Array, "nrho nalpha 7 npoints"]  # GX geometry on uniform arclength
+    # GX geometry on uniform arclength
+    signals: Float[Array, "nrho nalpha 7 npoints"]
     weights: list  # one CNN parameter pytree per ensemble member
     a_minor: Float[Array, ""]  # equilibrium minor radius [m]
     B_ref: Float[Array, ""]  # GX reference field 2|psi_b|/a^2 [T]
@@ -419,7 +420,11 @@ def mirror_plan(alpha, mirror):
         a_mod = float(np.mod(a, 2.0 * np.pi))
         flip = a_mod > np.pi + 1e-12
         src = 2.0 * np.pi - a_mod if flip else float(a)
-        hit = [j for j, c in enumerate(computed) if np.isclose(np.mod(c, 2 * np.pi), np.mod(src, 2 * np.pi), atol=1e-12)]
+        hit = [
+            j
+            for j, c in enumerate(computed)
+            if np.isclose(np.mod(c, 2 * np.pi), np.mod(src, 2 * np.pi), atol=1e-12)
+        ]
         if hit:
             j = hit[0]
         else:
