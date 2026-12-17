@@ -29,6 +29,13 @@ nz = 97. Change those and the numbers are no longer comparable with the paper's.
 With --dataset (the archive's 20250102-01_GX_stellarator_dataset.h5) the same
 functions are applied to the training set's geometry tensor, and each value is
 reported as a percentile of that distribution, with histograms.
+
+Several files may be given, each FILE[=LABEL]; --tex then writes a table of
+each run's initial (first member) and final (last member) equilibrium at the
+first --rho, every value with its training-set percentile:
+
+    python geometric_features.py eq_aux_itg_all_equilibria.h5=A \
+        eq_aux_itg_test_all_equilibria.h5=B --tex tables/geometric_features.tex
 """
 
 import argparse
@@ -141,7 +148,11 @@ def main(argv=None):
         description=__doc__.split("\n\n")[0],
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("equilibrium", help="DESC .h5 (an Equilibrium or EquilibriaFamily)")
+    p.add_argument(
+        "equilibrium",
+        nargs="+",
+        help="DESC .h5 (an Equilibrium or EquilibriaFamily), each FILE[=LABEL]",
+    )
     p.add_argument("--rho", type=float, nargs="+", default=[0.85])
     p.add_argument(
         "--eq-index",
@@ -161,6 +172,13 @@ def main(argv=None):
     )
     p.add_argument("--out", default="figs/geometric_features.pdf")
     p.add_argument("--show", action="store_true")
+    p.add_argument("--tex", help="write the initial/final table here (.tex)")
+    p.add_argument(
+        "--caption",
+        default="Geometric features of the initial and final equilibria, with their "
+        "percentile in the training set.",
+    )
+    p.add_argument("--label", default="tab:geometric-features")
     args = p.parse_args(argv)
 
     if args.nz != 97 or args.length != 75.4:
@@ -173,24 +191,32 @@ def main(argv=None):
     import desc.io
     import gx_geometry
 
-    loaded = desc.io.load(args.equilibrium)
-    try:
-        members = list(loaded)
-    except TypeError:
-        members = [loaded]
-    indices = args.eq_index if args.eq_index is not None else range(len(members))
-    indices = [i % len(members) for i in indices]
+    runs = []  # (label, members)
+    for spec in args.equilibrium:
+        path, _, label = spec.partition("=")
+        loaded = desc.io.load(path)
+        try:
+            members = list(loaded)
+        except TypeError:
+            members = [loaded]
+        label = label or os.path.basename(path).removesuffix(".h5")
+        runs.append((label, members))
+    many = len(runs) > 1
 
-    rows = []  # (label, eq index, rho, scalars, features)
+    rows = []  # (label, (run, eq index), rho, scalars, features)
     with tempfile.TemporaryDirectory() as work:
-        for i in indices:
-            for r in args.rho:
-                print(f"equilibrium {i}, rho = {r:g}: building the flux tube", flush=True)
-                T, scal = tube_tensor(
-                    gx_geometry, members[i], r, args.length, args.nz, args.alpha, work
-                )
-                F = {k: float(v[0]) for k, v in features(T).items()}
-                rows.append((f"eq{i} ρ={r:g}", i, r, scal, F))
+        for run, members in runs:
+            indices = args.eq_index if args.eq_index is not None else range(len(members))
+            indices = sorted({i % len(members) for i in indices})
+            for i in indices:
+                for r in args.rho:
+                    print(f"{run} eq{i}, rho = {r:g}: building the flux tube", flush=True)
+                    T, scal = tube_tensor(
+                        gx_geometry, members[i], r, args.length, args.nz, args.alpha, work
+                    )
+                    F = {k: float(v[0]) for k, v in features(T).items()}
+                    head = f"{run} eq{i}" if many else f"eq{i}"
+                    rows.append((f"{head} ρ={r:g}", (run, i), r, scal, F))
 
     names = list(rows[0][4])
     ds = None
@@ -223,6 +249,71 @@ def main(argv=None):
         print("\n(percentile of the value among the training set's 100705 tubes)")
 
     plot(rows, names, ds, Q_ds if ds is not None else None, args.out, args.show)
+    if args.tex:
+        if args.eq_index is not None:
+            print("note: --tex compares the first and last of the members selected")
+        with open(args.tex, "w") as fh:
+            fh.write(latex(rows, names, ds, args.rho[0], args.caption, args.label))
+        print(f"wrote {args.tex}")
+
+
+# the feature names, which are unicode for the terminal, as LaTeX
+_TEX = [
+    ("Fig.14: ", ""),
+    ("Θ", r"\Theta "), ("∇", r"\nabla "), ("×", r"\times "), ("κ", r"\kappa "),
+    ("·", r"\cdot "), ("‖", r"\|"), ("∂z", r"\partial_z "), ("₁", "_1"),
+    ("²", "^2"), ("³", "^3"), ("⁴", "^4"), ("⁵", "^5"), ("⁶", "^6"), ("⁸", "^8"),
+]
+
+
+def tex_name(name):
+    import re
+
+    fig14 = name.startswith("Fig.14")
+    for a, b in _TEX:
+        name = name.replace(a, b)
+    name = re.sub(r"\b(mean|median|var|ReLU|FFT)(?![A-Za-z])", r"\\mathrm{\1}", name)
+    return f"${name}$" + (" (Fig.~14)" if fig14 else "")
+
+
+def latex(rows, names, ds, rho, caption, label):
+    """Each run's first and last member at rho: a column pair per run."""
+    runs = {}
+    for r in rows:
+        if r[2] == rho:
+            runs.setdefault(r[1][0], []).append(r)
+    pairs = [(run, rs[0], rs[-1]) for run, rs in runs.items()]
+
+    def cell(r, n):
+        v = r[4][n] if n in r[4] else r[3][n]
+        txt = f"${v:.3g}$"
+        if ds is not None and n in ds:
+            txt += rf" ({100.0 * np.mean(ds[n] < v):.0f}\%)"
+        return txt
+
+    lines = [
+        r"\begin{table}",
+        r"  \begin{center}",
+        r"  \begin{tabular}{l" + "cc" * len(pairs) + "}",
+        "    & "
+        + " & ".join(rf"\multicolumn{{2}}{{c}}{{{run}}}" for run, _, _ in pairs)
+        + r" \\",
+        "    Feature & " + " & ".join("Initial & Final" for _ in pairs) + r" \\",
+        r"    \hline",
+    ]
+    for n, tex in [("iota", r"$\iota$"), ("shat", r"$\hat s$")] + [
+        (n, tex_name(n)) for n in names
+    ]:
+        cells = [c for _, a, b in pairs for c in (cell(a, n), cell(b, n))]
+        lines.append(f"    {tex} & " + " & ".join(cells) + r" \\")
+    lines += [
+        r"  \end{tabular}",
+        rf"  \caption{{{caption} At $\rho = {rho:g}$.}}",
+        rf"  \label{{{label}}}",
+        r"  \end{center}",
+        r"\end{table}",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def plot(rows, names, ds, Q_ds, out, show):
@@ -234,6 +325,7 @@ def plot(rows, names, ds, Q_ds, out, show):
     fig, axes = plt.subplots(nrow, ncol, figsize=(4 * ncol, 3.0 * nrow))
     axes = axes.ravel()
     eqs = sorted({r[1] for r in rows})
+    many = len({e[0] for e in eqs}) > 1
     rhos = sorted({r[2] for r in rows})
     cmap = plt.get_cmap("viridis")
     colours = {e: cmap(k / max(len(eqs) - 1, 1)) for k, e in enumerate(eqs)}
@@ -266,13 +358,17 @@ def plot(rows, names, ds, Q_ds, out, show):
             if ds is not None:
                 ax.plot(v, 2e2, markers[r[2]], color=colours[r[1]], ms=5)
             else:
-                ax.plot(r[1], v, markers[r[2]], color=colours[r[1]])
+                ax.plot(r[1][1], v, markers[r[2]], color=colours[r[1]])
         ax.set_title(name, fontsize=8)
         ax.tick_params(labelsize=7)
     for ax in axes[n:]:
         ax.axis("off")
     handles = [
-        plt.Line2D([], [], color=colours[e], marker="o", lw=0, label=f"eq {e}") for e in eqs
+        plt.Line2D(
+            [], [], color=colours[e], marker="o", lw=0,
+            label=f"{e[0]} eq{e[1]}" if many else f"eq {e[1]}",
+        )
+        for e in eqs
     ]
     if len(rhos) > 1:
         handles += [

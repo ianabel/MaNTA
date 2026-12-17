@@ -295,3 +295,33 @@ def test_a_spatial_scalar_coupling_reads_each_nodes_parameters(tmp_path):
         assert abs(adjoint[j] - fd) < 1e-9 * scale, (
             f"node {j}: adjoint {adjoint[j]}, finite difference {fd}, largest {scale}"
         )
+
+
+class BatchedCouplingOnly(VectorizedScalars):
+    """VectorizedScalars with the pointwise source-scalar hook taken away.
+
+    ComputePhysicsDerivatives hands the solver dS/dmu at every node -- jax.vmap
+    of grad(source) is per point in the unmapped scalars -- and the solver
+    builds the coupling from that. The pointwise dSources_dScalars is now only
+    the fallback for a batched case whose derivative dicts carry 1-D scalars,
+    so a run that reaches it here has fallen back when it should not have.
+    """
+
+    def dSources_dScalars(self, index, state, x, t):
+        raise AssertionError("the batched source derivative carries dS/dmu per point")
+
+
+@pytest.mark.parametrize("superconvergent", [False, True], ids=["basis", "star"])
+def test_the_source_scalar_coupling_comes_from_the_batched_derivative(
+    tmp_path, superconvergent
+):
+    points = physics_points(superconvergent)
+    G, gradients = run(
+        BatchedCouplingOnly(points, False), tmp_path / "batched", superconvergent
+    ).getAdjointGradients()
+
+    G_ref, G_p_ref = oracle(False, superconvergent, tmp_path)
+    assert float(np.asarray(G)[0]) == pytest.approx(G_ref, rel=1e-12)
+    np.testing.assert_allclose(
+        np.asarray(gradients["G_p"]), G_p_ref, rtol=0.0, atol=1e-10 * np.abs(G_p_ref).max()
+    )

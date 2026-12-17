@@ -509,6 +509,54 @@ global scalar's ``ScalarG``, which read the state as it is.
    differences it at the nodes, and neither applies the clamp. ``Positive`` has
    no clamp and works with either.
 
+Limiting the Newton step
+------------------------
+
+An unknown that enters the physics through an exponential --- a potential in a
+Boltzmann factor --- can have a Newton correction far too long wherever the
+exponential is flat. One such step can carry it to a value where the physics
+overflows. A bound does not help: the trouble is the size of the step, not the
+side it lands on. Such an unknown declares the largest change one Newton
+correction may make to it:
+
+.. code-block:: cpp
+
+   AuxSpec phi{"phi", "ambipolar potential", "T0/e"};
+   phi.maxNewtonStep = 1.0;
+
+.. code-block:: python
+
+   aux = [manta.Aux("phi", "ambipolar potential", "T0/e", max_newton_step=1.0)]
+
+A variable (``manta.Field``) and a global scalar (``manta.Scalar``) take the
+same argument. A correction component beyond the limit is clipped to it, at
+each node on its own; the rest of the correction is left alone. For a variable
+the limit covers :math:`u` at every node and its trace at every face, not
+:math:`q` or :math:`\sigma`. Circuit simulators limit a junction voltage in the
+same way, for the same reason.
+
+It applies to every Newton correction the solver takes: IDA's corrector and its
+initial-condition solve, KINSOL's steps and the ``NewtonStep`` loop's. A clipped
+step is not the Newton step, but the next one starts from where it landed. Near
+a solution no correction is that large, so the answer does not change; a limit
+much smaller than the unknown's natural variation only slows convergence. The
+steady statistics count the clipped components as ``limited_corrections``,
+and ``SteadyStateStepDiagnostics`` marks each step that clipped any. A limit must be
+positive; ``None`` (the default) limits nothing, and a run that sets none is bit
+for bit what it was.
+
+A derivative that is not finite
+-------------------------------
+
+A case can return a finite residual and a derivative that is NaN or infinite,
+typically where a value has underflowed and its derivative has overflowed. The
+solver checks every derivative the case returns for the Jacobian --- the
+physics, ``ScalarGPrime`` and a field model's --- once per Jacobian build, and
+names the first that is not finite and the point it is at. Each solve then
+treats the state as one outside the case's domain: IDA cuts its step, the
+``NewtonStep`` loop undoes the step that led there, and KINSOL's is a rejected
+step. The check costs one pass over arrays the case has just filled.
+
 Auxiliary variables and global scalars
 --------------------------------------
 
@@ -532,7 +580,26 @@ cannot tell a derivative that is structurally zero from one that was forgotten.
 Declare ``scalars`` in the spec and implement two hooks, plus
 ``InitialScalarValue``, ``InitialScalarDerivative`` (consulted only for
 differential scalars) and ``dSources_dScalars`` — which is indexed by
-**scalar**, not by variable:
+**scalar**, not by variable.
+
+``dSources_dScalars`` is what the default batched ``dSources`` calls, point by
+point, to fill the source derivative's per-point scalar block: a
+``GlobalStateDerivative``'s ``Scalars()`` is ``(nScalars, nPoints)``, column
+:math:`p` being :math:`\partial S_i(x_p)/\partial \mu`, where a
+``GlobalState``'s is the one vector of global unknowns. The solver builds the
+source–scalar coupling from that block. A case that overrides
+``ComputePhysicsDerivatives`` may fill it there itself (``zeroScalarDerivatives()``,
+then a column per point), and then need not implement ``dSources_dScalars`` at
+all; a batched case that leaves it empty is asked for ``dSources_dScalars`` point
+by point instead.
+
+The derivative records come in two kinds, after what they differentiate. A
+``GlobalDerivativeArray`` holds the derivatives of a pointwise function — a
+flux, a source, an auxiliary ``G`` — at every node, and is what
+``ComputePhysicsDerivatives`` fills. A ``FunctionalDerivativeArray`` holds the
+derivatives of a global functional — ``ScalarGPrime``'s :math:`G_s`, a field
+model's :math:`R_m` — whose ``Scalars()`` is the one vector
+:math:`\partial G_s/\partial\mu`, the row of :math:`N`:
 
 .. code-block:: cpp
 
@@ -540,7 +607,7 @@ differential scalars) and ``dSources_dScalars`` — which is indexed by
                  std::vector<Position> const &abscissae, Values const &weights,
                  Matrix const &phiBoundary, Time t) override;
 
-   void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot,
+   void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot,
                      GlobalState const &y, GlobalState const &ydot,
                      std::vector<Position> const &abscissae, Values const &weights,
                      Matrix const &phiBoundary, Time t) override;
@@ -646,12 +713,27 @@ costs Newton iterations in a forward run and is a silently wrong gradient in an
 adjoint, whose operator *is* the transpose. Declaring derivatives without
 ``readsGeometry`` is refused by the spec itself.
 
+**Global scalars see the geometry too.** ``dSources_dScalars`` is handed it at
+the physics nodes, as the source is; ``ScalarG``, ``ScalarGPrime``,
+``dScalarG_dt`` at the basis nodes, in the ``GlobalState``'s geometry rows; and
+an ``InitialScalarDerivative`` that overrides the overload taking ``t`` reads
+the same state through ``nodalStates(y, t)``. A constraint integrating over the
+device — a mirror's :math:`V'` — reads it there. ``ScalarGPrime``'s ``dG`` then
+has geometry rows of its own, and a case reports
+:math:`\partial G_s/\partial g` at each basis node in them: that is the scalar
+rows' coupling to the field, which a coupled Jacobian needs whatever
+``geometryDerivatives`` says, since ``ScalarG`` is the case's own function and
+is never differenced. A ``manta.jax`` case's ``scalar`` gets it from the same
+gradient as the rest. A case whose constraints read no geometry leaves the rows
+at zero. A source of geometry is never handed the scalars: the field is a
+function of the transport state alone.
+
 There is deliberately no hook for :math:`\partial q/\partial g` or for the trace
 rows. :math:`q = \partial_x u` is a definition rather than a physical relation,
 and a geometry-dependent boundary condition is out of scope.
 
 The three hooks are **pointwise only**. ``dSigma`` and ``dSources``, the batched
-wrappers below, loop over ``GlobalStateMatrix``'s ``Variable``/``Derivative``/
+wrappers below, loop over ``GlobalDerivativeArray``'s ``Variable``/``Derivative``/
 ``Flux``/``Aux`` slices and there is no ``Geometry`` slice; the coupling
 assembly calls the pointwise hooks directly instead.
 
@@ -806,7 +888,9 @@ The kinds, for :math:`N` cells at degree :math:`k`:
      - :math:`N(k+1)` whatever ``Superconvergent`` says
      - per residual, per Jacobian build; once per run per differential scalar
    * - ``ScalarCoupling``, ``FieldCoupling``
-     - pointwise ``dSources_dScalars``; the three ``*_dGeometry`` hooks, or, for a
+     - pointwise ``dSources_dScalars`` (from the default batched ``dSources``, or
+       directly when a batched case leaves its per-point scalar block empty);
+       the three ``*_dGeometry`` hooks, or, for a
        case declaring ``GeometryDerivatives::Differenced``, ``ComputePhysics``
        :math:`n_{geom} + 1` times
      - as ``Residual``
@@ -862,14 +946,19 @@ arrays, and a case overrides the hook like any other:
 Regridding
 ~~~~~~~~~~
 
-Once a case has been handed a plan, a *different* plan is a regrid: a new mesh, or
-a new degree, which adds nodes and moves the old ones. The adaptation drivers —
+Once a case has been handed a plan, a plan that evaluates it at *different points*
+is a regrid: a new mesh, or a new degree, which adds nodes and moves the old ones.
+A plan that changes only how often the same points are visited is not -- a steady
+solve after a time march on the same mesh, which skips the initial :math:`du/dt`
+solve -- and every case takes it through ``prepareEvaluation``, whatever its
+policy. The adaptation drivers —
 ``MeshAdaptation``, ``DegreeAdaptation`` and the ladders — make them, and so does
 reconfiguring a Python ``Runner`` onto another grid with the same case object.
 Whether a case can follow one is its own declaration, ``SystemSpec::regrid``:
 
 ``RegridPolicy::Fixed`` (the default)
-   The case is evaluated by its first plan only. A changed plan is refused with
+   The case is evaluated at its first plan's points only. A plan at other points
+   is refused with
    ``std::invalid_argument`` (``RuntimeError`` from ``Runner.configure``), before
    the solve that would need it — and a driver that may change the plan refuses
    before its first solve.
@@ -911,7 +1000,10 @@ Diagnostics
 
 ``initialiseDiagnostics`` and ``writeDiagnostics`` let a case add derived
 quantities to the netCDF file alongside the solution. Names, descriptions and
-units come from the spec and need no hooks.
+units come from the spec and need no hooks. The ``t`` ``writeDiagnostics`` is
+handed is the time the state was solved at, which is the slice's stamp except
+in a steady solve: its answer is stamped ``1`` and evaluated at ``t_initial``
+(:ref:`steady-state-solver`).
 
 Registration
 ------------

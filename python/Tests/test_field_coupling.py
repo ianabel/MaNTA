@@ -464,3 +464,48 @@ def test_an_objective_reading_the_geometry_has_the_right_gradient(_float64):
     Gm, _ = solve(D0 * (1 - h), False)
     fd = (Gp - Gm) / (2 * h * D0)
     assert grad[0] == pytest.approx(fd, rel=1e-5), f"adjoint {grad[0]:.10e}, differences {fd:.10e}"
+
+
+@pytest.mark.parametrize(
+    "source,couplings",
+    [
+        pytest.param(FIELD_MODEL, ("coupled", "reduced", "consistent"), id="field"),
+        pytest.param(NATIVE, ("reduced", "consistent"), id="native"),
+    ],
+)
+def test_global_scalars_read_the_geometry_at_every_tier(_float64, source, couplings):
+    """A manta.jax case with global scalars beside a field, at every tier.
+
+    Every scalar hook is handed the geometry at the basis nodes --
+    ``scalar`` (so ScalarG and ScalarGPrime, whose gradient then carries
+    dG_s/d(geometry)) and InitialScalarDerivative through the trampoline -- and
+    the tiers, which differ only in their Jacobians, reach the same scalars to
+    the integrator's tolerance.
+    """
+    pytest.importorskip("equinox")
+    from theta_pinch_case import jax_theta_pinch
+
+    nodes = BASE["GridSize"] * (BASE["PolynomialDegree"] + 1)
+    finals = {}
+    try:
+        for coupling in couplings:
+            stem = f"scalar_geometry_{coupling}"
+            case = jax_theta_pinch(scalars=True)
+            runner = MaNTA.Runner(case)
+            runner.configure(dict(tier(source, coupling), OutputFilename=stem))
+            runner.run()
+
+            assert case.scalar_geometry, "no scalar constraint was evaluated"
+            assert set(case.scalar_geometry) == {(nodes, 4)}, case.scalar_geometry
+            assert case.initial_derivative_geometry == [(nodes, 4)]
+            with Dataset(stem + ".nc") as nc:
+                finals[coupling] = np.array([nc.variables["M"][-1], nc.variables["H"][-1]])
+    finally:
+        for coupling in couplings:
+            remove_output(f"scalar_geometry_{coupling}")
+
+    reference = finals[couplings[0]]
+    assert np.all(np.abs(reference) > 1e-3), reference
+    for coupling, value in finals.items():
+        gap = np.max(np.abs(value - reference) / np.abs(reference))
+        assert gap < 1e-4, f"{coupling}: (M, H) = {value}, {couplings[0]} gives {reference}"

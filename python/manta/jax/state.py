@@ -108,15 +108,28 @@ class State(eqx.Module):
             Geometry_=jnp.array(manta_state.get("Geometry", jnp.zeros((0, 0)))),
         )
 
-    def to_manta(self):
+    def to_manta(self, per_point_scalars=False):
+        """The dict the C++ casters read.
+
+        `per_point_scalars` is for a batched *derivative*: its Scalars, when
+        they are (nPoints, nScalars), are d(row)/d(mu) at every point -- what
+        jax.vmap of a gradient gives for the unmapped scalars -- and go across
+        as they are, so the solver builds the source-scalar coupling from them
+        rather than asking dSources_dScalars point by point. Anything else, and
+        every state, sends the (nScalars,) vector.
+        """
         Scalars_out = []
         if self.Scalars is not None:
-            # A no-op on the (nScalars,) from_manta now produces, and still the
-            # thing to do for a State that has been through a vmap that batched
-            # the scalars anyway. atleast_2d handles the empty case too --
-            # special-casing size == 0 here would leak a 2-D (1, 0) array out to
-            # the pointwise State caster, which expects a 1-D Vector.
-            Scalars_out = jnp.atleast_2d(self.Scalars)[0, :]
+            if per_point_scalars and jnp.ndim(self.Scalars) == 2:
+                Scalars_out = self.Scalars
+            else:
+                # A no-op on the (nScalars,) from_manta now produces, and still
+                # the thing to do for a State that has been through a vmap that
+                # batched the scalars anyway. atleast_2d handles the empty case
+                # too -- special-casing size == 0 here would leak a 2-D (1, 0)
+                # array out to the pointwise State caster, which expects a 1-D
+                # Vector.
+                Scalars_out = jnp.atleast_2d(self.Scalars)[0, :]
         out = {
             "Variable": to_numpy(self.Variable),
             "Derivative": to_numpy(self.Derivative),
@@ -151,10 +164,14 @@ def Physics_Decorator(func):
 
         result = func(self, states_, positions_, *args)
 
+        # The States here are ComputePhysicsDerivatives' -- ComputePhysics
+        # returns arrays -- so their scalars are per point.
         for i in range(0, len(result)):
             for j in range(0, len(result[i])):
                 if isinstance(result[i][j], State):
-                    result[i][j] = eqx.combine(result[i][j], empty).to_manta()
+                    result[i][j] = eqx.combine(result[i][j], empty).to_manta(
+                        per_point_scalars=True
+                    )
         return result
 
     return wrapper

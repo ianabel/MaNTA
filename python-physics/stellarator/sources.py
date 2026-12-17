@@ -120,7 +120,8 @@ def _height(state, params, scalar: SourceScalar, value):
 def source_shape(scalar: SourceScalar, x, params: StellaratorParams):
     """(channel, the unit-height Gaussian) that scalar multiplies. Every source
     is linear in its height, so d(V' S_channel)/d(scalar) is V' times this --
-    which is what dSources_dScalars returns and the heating power integrates."""
+    which is the source-scalar coupling autodiff finds and the heating power
+    integrates."""
     c = params.config
     if scalar == SourceScalar.ParticleSourceHeight:
         return Channel.Density, _gaussian(

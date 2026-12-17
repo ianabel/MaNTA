@@ -116,7 +116,7 @@ public:
         values += static_cast<long>(x.size());
         return ThetaPinchDiffusion::ComputePhysics(s, x, t);
     }
-    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS> &&out,
+    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS> &&out,
                                    GlobalState const &s, std::vector<Position> const &x, Time t) override
     {
         derivatives += static_cast<long>(x.size());

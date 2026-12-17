@@ -56,6 +56,7 @@ set(MANTA_TEST_SOURCES
   EquilibriumRegistryTests.cpp
   FieldRegistryTests.cpp
   GeometryDerivativeTests.cpp
+  GlobalStateDerivativeTests.cpp
   GridTests.cpp
   IntegratorTest.cpp
   LocalTauTests.cpp
@@ -74,6 +75,7 @@ set(MANTA_TEST_SOURCES
   PostprocessingTests.cpp
   PyIntegratorTests.cpp
   ResidualTests.cpp
+  ScalarGeometryTests.cpp
   ScalarJacobianTests.cpp
   SmoothnessSensorTests.cpp
   SpectrumTests.cpp

@@ -177,7 +177,7 @@ public:
   };
 
   void ComputePhysicsDerivatives(
-      std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS>
+      std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS>
           &&out,
       GlobalState const &states,
       std::vector<Position> const &abscissae) override {
@@ -195,9 +195,9 @@ public:
         _override(states, abscissae)
             .cast<std::array<std::vector<Matrix>, NPHYSICS_FUNCTIONS>>();
 
-    GlobalStateMatrix &dflux = out[0];
-    GlobalStateMatrix &dsource = out[1];
-    GlobalStateMatrix &daux = out[2];
+    GlobalDerivativeArray &dflux = out[0];
+    GlobalDerivativeArray &dsource = out[1];
+    GlobalDerivativeArray &daux = out[2];
 
     for (Index var = 0; var < dflux.size(); ++var) {
       dflux[var].Variable() = temp[0][var];
@@ -208,7 +208,7 @@ public:
     }
   };
 
-  void dAux(Index i, GlobalState &out, GlobalState const &states,
+  void dAux(Index i, GlobalStateDerivative &out, GlobalState const &states,
             std::vector<Position> const &abscissae) override {
     std::string method_name = "dAux";
     py::gil_scoped_acquire gil;
@@ -256,7 +256,7 @@ public:
     // x).cast<Value>();
   };
 
-  void dSigma(Index i, GlobalState &out, GlobalState const &states,
+  void dSigma(Index i, GlobalStateDerivative &out, GlobalState const &states,
               std::vector<Position> const &abscissae) override {
     std::string method_name = "dSigma";
     py::gil_scoped_acquire gil;
@@ -276,7 +276,7 @@ public:
                      "dSigma in PyAdjointProblem");
   };
 
-  void dSources(Index i, GlobalState &out, GlobalState const &states,
+  void dSources(Index i, GlobalStateDerivative &out, GlobalState const &states,
                 std::vector<Position> const &abscissae) override {
     std::string method_name = "dSources";
     py::gil_scoped_acquire gil;

@@ -621,3 +621,15 @@ def test_sources(psi, x, MP, B, C, VPrime, atol):
     # JxB = MP.JxBForce(mirror_state[0], x[0], 0.0, MP.params)
     #
     # assert jnp.abs(JxB - JxBtest) == pytest.approx(0.0, abs=atol)
+
+
+def test_the_ambipolar_potential_takes_limited_newton_steps(config):
+    """Its constraint is nearly flat in it where both end losses are
+    exponentially small, so an unlimited correction can carry it to where the
+    physics' derivatives overflow (buildSpec)."""
+    from mirror_plasma.mirror_plasma import AMBIPOLAR_PHI_MAX_STEP, buildSpec
+
+    (phi,) = buildSpec(config).aux
+    assert phi.name == "AmbipolarPhi"
+    assert phi.max_newton_step == AMBIPOLAR_PHI_MAX_STEP
+    assert all(v.max_newton_step is None for v in buildSpec(config).variables)

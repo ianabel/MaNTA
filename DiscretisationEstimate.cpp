@@ -158,9 +158,9 @@ SystemSolver::estimateDiscretisationError(AdjointProblem &objective, DGSoln cons
         // The enriched operator, from the derivatives at the enriched nodes --
         // the second DiscretisationEstimate site.
         PhysicsDerivatives rec;
-        rec.dSigma = GlobalStateMatrix(nVars);
-        rec.dSource = GlobalStateMatrix(nVars);
-        rec.dAux = GlobalStateMatrix(nAux);
+        rec.dSigma = GlobalDerivativeArray(nVars);
+        rec.dSource = GlobalDerivativeArray(nVars);
+        rec.dAux = GlobalDerivativeArray(nAux);
         for (Index v = 0; v < nVars; ++v)
         {
             rec.dSigma.add(nCells, ke, nVars, 0, nAux);

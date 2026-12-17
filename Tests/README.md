@@ -492,7 +492,9 @@ carries no information whatever about the equations.
   order.
 * **`nAux > 0` with a field.** Measured separately: `FieldJacobianTests.cpp`'s
   `GeometricAuxDiffusion` has both, but that is a Jacobian check, not an order
-  study. `nScalars > 0` with a field is refused by `setFieldModel` outright.
+  study. So is `nScalars > 0` with a field: `ScalarGeometryTests.cpp` checks
+  its Jacobian, the geometry each hook sees and a run's scalar against the
+  closed-form geometry, but measures no order.
 * **A geometry that is not a smooth function of `x` within a cell.**
   `ManufacturedFieldVector`'s hat interpolant is only piecewise linear, so `g'`
   jumps at 0, 0.25, 0.5, 0.75, 1 and the manufactured source jumps with it. Every
@@ -884,7 +886,7 @@ residual row.
 
 Several Jacobian builders exist in pairs -- one taking a pointer-to-member and
 evaluating the physics per node, one reading precomputed batched values out of a
-`GlobalStateMatrix`. The batched forms are what the solver calls; the per-node
+`GlobalDerivativeArray`. The batched forms are what the solver calls; the per-node
 forms are the older code, and `dAux_Mat`'s and `dSourcedPhi_Mat`'s now have no
 callers at all. Keep them anyway: they are independent reference implementations
 of the same block, and comparing the two is what the tests below do. Do not
