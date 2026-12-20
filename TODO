@@ -12,17 +12,24 @@ Raised 2026-12-12, from the log-variable Shestakov runs (ACCUMULATION-PLAN.md §
   document the field as the start-of-solve norm under NewtonStep.
 
 
-Finish the general boundary ends: the adjoint, and the autodiff and manta.jax layers.
+Finish the general boundary ends: the autodiff and manta.jax layers.
 Raised 2026-12-11, when TraceRow and FluxRow were built (BOUNDARY-CONDITIONS-PLAN.md).
+Narrowed 2026-12-20: the adjoint is done and merged (PR #113).
 
-  assembleAdjointOperator refuses a general end. Lifting that means
-  transposing each row's derivative block from the Jacobian copies of the
-  boundary cell's trace blocks (factoriseAdjointTrace reads the residual's
-  H_cellwise, which holds none of it), and giving F_p lambda rows, which also
-  lets a Mixed or Neumann end carry a boundary parameter. The plan's step 3
-  has the tests. Separately, AutodiffTransportSystem and manta.jax have no
-  BoundaryRows of their own yet, so a case in either writes the row's
-  derivatives by hand.
+  AutodiffTransportSystem and manta.jax have no BoundaryRows of their own, so
+  a case written in either writes a general row's derivatives by hand -- both
+  dBoundaryRows and, if a row's datum is a parameter, dBoundaryRows_dp. The
+  plan's step 4 is what is left of it.
+
+  Two things the adjoint work left behind, neither blocking. boundaryRowDp
+  calls dBoundaryRows_dp once per (var, pIndex) pair and allocates an
+  nVars x np block each time, so a hook row's derivative is recomputed
+  O(nVars*np) times per gradient; correct, wasteful, cacheable per side. And
+  section 8's Q1 is resolved in favour of projecting tau onto the complement
+  of the subspace the trace rows fix, which is NOT what is built -- the code
+  pairs it with e_r. A diagonal row has l = e_r, so only a coupled flux row
+  changes and the Mixed-equivalence tests are unaffected; the projector itself
+  still needs defining. That change belongs in the plan's D1, not step 3.
 
 
 Move the built documentation out of this repository.

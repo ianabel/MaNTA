@@ -23,17 +23,19 @@ paused); §3, D7 says how.
 
 | step | what | solver change | state |
 |---|---|---|---|
-| 0 | things found while reading: the Mixed restart recovery, stale comments, dead declarations | small | built, `feat/boundary-rows` (`HGlobalMat` kept: a test reads it) |
-| 1 | the general boundary end, from data: linear rows coupled across variables | yes | built, `feat/boundary-rows` |
-| 2 | nonlinear rows from a hook, with their Jacobian | yes | built, `feat/boundary-rows` |
-| 3 | the adjoint: the transposed rows, and boundary-parameter gradients at every kind of end | yes | design; the adjoint refuses a general end until then |
-| 4 | the autodiff layer, Python, `manta.jax`, stubs and docs | yes | Python, stubs and docs built; autodiff layer and `manta.jax` not started |
+| 0 | things found while reading: the Mixed restart recovery, stale comments, dead declarations | small | merged (`HGlobalMat` kept: a test reads it) |
+| 1 | the general boundary end, from data: linear rows coupled across variables | yes | merged |
+| 2 | nonlinear rows from a hook, with their Jacobian | yes | merged |
+| 3 | the adjoint: the transposed rows, and boundary-parameter gradients at every kind of end | yes | **built and merged** (PR #113): Part A the operator, Part B the gradients |
+| 4 | the autodiff layer, Python, `manta.jax`, stubs and docs | yes | Python, stubs and docs built, the adjoint interface documented with them; autodiff layer and `manta.jax` not started |
 | 5 | rows that read global scalars (optional) | yes | design |
 | 6 | rows that read geometry: replaces `GEOMETRY-IO-PLAN.md` step 7 | yes | design, paused with that plan |
 
-Steps 1 and 2 are the request. Step 3 is required before step 2 is usable with
-adjoints ("both or neither"). Steps 5 and 6 are extensions, and they are
-written down so that steps 1 and 2 leave room for them.
+Steps 1 and 2 were the request, step 3 the "both or neither" rule's price for
+step 2, and all of 0-3 are on `main`. What is left of step 4 is the autodiff
+layer and `manta.jax`: a case written in either still writes a general row's
+derivatives by hand. Steps 5 and 6 are extensions, written down so that steps 1
+and 2 leave room for them.
 
 ---
 
@@ -518,13 +520,18 @@ Tests:
   reached two ways. A hook row nonlinear on purpose, `lambda_0^2 - c`, since a
   linear one passes even with the derivative taken at the wrong state.
   `test_mixed_boundary.py`'s `..._is_refused` became `..._is_accepted`.
-* The negative control says the opposite of what this plan expected. A trace
-  row *replaces* its row, so with the transposed rows zeroed the trace matrix
-  has an empty row and `factoriseAdjointTrace` reports it singular: dropping
-  the old throw without adding the rows would have failed loudly, not returned
-  a plausible wrong gradient beside an exact `G`. The test asserts the throw.
-  A flux row, which adds rather than replaces, would degrade quietly -- that is
-  the silent case, and it is not separately covered.
+* The negative control, built, and it took two attempts to measure the right
+  thing. Zeroing the transposed rows empties a trace row outright and
+  `factoriseAdjointTrace` reports a singular matrix -- a loud failure, but an
+  artifact of zeroing being a harsher edit than the omission it stands for.
+  The operator the adjoint actually had before Part A is the *static* trace
+  blocks (`Csigma`, `Cq`, `G`, `H_cellwise`), which carry the rows' `tau`
+  terms but not their derivatives. Restoring those does not throw: it solves,
+  and returns a `z` whose residual is ~1e15, beside a forward Jacobian and
+  residual that are bit for bit unchanged. So the caller gets a meaningless
+  gradient, an exact `G`, and nothing raised -- which is what this plan
+  expected, and what the test now asserts. The fixture carries a trace row and
+  a flux row, so the add-rather-than-replace case is covered with it.
 
 ### Step 4. The layers above
 
