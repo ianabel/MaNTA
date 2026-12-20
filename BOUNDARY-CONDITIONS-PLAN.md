@@ -494,17 +494,37 @@ Tests:
   `H_cellwise` as before otherwise. Verified by two tests at ~2e-10 against a
   1e-7 threshold, and by `cmp`: 34 byte-identical regression outputs against the
   parent commit, with a control proving the comparison can fail.
-* **Part B. To write.** Boundary-parameter gradients: `F_p` gains `lambda` rows. A data row's
-  parameter is its `c_r` (`-n` in a flux row, `-1` in a trace row). A hook
-  row's parameters come from `dBoundaryRows_dp`. This also lifts the
-  `logic_error` that a Neumann or Mixed end throws today
-  (`accumulateAdjointGradients`, 5955-5983), since Mixed's `c` is a parameter
-  in the same `lambda` row.
-* Tests, following `FieldAdjointTests.cpp`: the gradient against a finite
-  difference of `G`, through a general end, for a data row and a hook row; a
-  Mixed-end boundary sensitivity, now accepted; and zeroing the transposed
-  boundary block, which must leave `G` exact and the gradient wrong by the
-  boundary's share.
+* **Part B. Built.** Boundary-parameter gradients, and both of
+  `accumulateAdjointGradients`' refusals are gone -- so a Neumann or Mixed
+  datum is differentiable too, which this tree could not do at all before,
+  general ends aside. Not by giving `F_p` `lambda` rows, as this plan said: it
+  contracts with `adjoint_squ[i]`, one cell's `[sigma | q | u | aux]` block, so
+  a datum reaching the residual through a trace row has nowhere to sit in it.
+  The term pairs with `z_lambda` instead, beside the scalar and field shares
+  that already work that way. `SystemSolver::boundaryRowDp` holds the sign for
+  every kind, each derived from where its datum enters: `+1` below and `-1`
+  above for Neumann and Mixed, through `L_global`; `-1` for a trace row, which
+  is assigned; `-n` for a flux row, which is added scaled. A data row's
+  parameter is its `c_r`, so the solver supplies `d(row)/dp = -1` and the kind
+  supplies the rest; a hook row's comes from
+  `AdjointProblem::dBoundaryRows_dp(side, face, t, out)`, whose arguments match
+  the `BoundaryRows` hooks so a nonlinear row can read the face state. Two
+  narrower refusals remain: a spatial parameter cannot also be a boundary
+  datum, and a hook row without the override says so.
+* Tests, built: five gradient cases against a central difference of `G`, two of
+  them also against a second route, because a finite difference agrees happily
+  with a consistently wrong sign -- `TraceRow([1])` against the closed-form
+  Dirichlet `dG/dg_L`, and `FluxRow(b=[1])` against `Mixed(b=1)`, one condition
+  reached two ways. A hook row nonlinear on purpose, `lambda_0^2 - c`, since a
+  linear one passes even with the derivative taken at the wrong state.
+  `test_mixed_boundary.py`'s `..._is_refused` became `..._is_accepted`.
+* The negative control says the opposite of what this plan expected. A trace
+  row *replaces* its row, so with the transposed rows zeroed the trace matrix
+  has an empty row and `factoriseAdjointTrace` reports it singular: dropping
+  the old throw without adding the rows would have failed loudly, not returned
+  a plausible wrong gradient beside an exact `G`. The test asserts the throw.
+  A flux row, which adds rather than replaces, would degrade quietly -- that is
+  the silent case, and it is not separately covered.
 
 ### Step 4. The layers above
 
