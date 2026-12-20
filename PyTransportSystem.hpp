@@ -264,6 +264,69 @@ public:
     PYBIND11_OVERRIDE(Value, TransportSystem, dUpperBoundary_dt, i, t);
   };
 
+  // A general end's hook rows. In Python they return rather than fill: the rows
+  // as one array of nVars, and the derivatives as a dict whose "lambda", "q",
+  // "sigma" and "aux" entries are the four blocks of BoundaryRowJacobian, an
+  // absent entry being zero. Without an override the base throws, naming the
+  // hook, as it does for a C++ case.
+  void BoundaryRows(BoundarySide side, State const &face, Time t, VectorRef out) override {
+    rowsFromPython("BoundaryRows", side, face, t, out);
+  }
+  void dBoundaryRows_dt(BoundarySide side, State const &face, Time t, VectorRef out) override {
+    rowsFromPython("dBoundaryRows_dt", side, face, t, out);
+  }
+  void dBoundaryRows(BoundarySide side, State const &face, Time t, BoundaryRowJacobian &out) override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "dBoundaryRows");
+    if (!f) {
+      TransportSystem::dBoundaryRows(side, face, t, out);
+      return;
+    }
+    try {
+      py::dict blocks = f(side, view(face), t).cast<py::dict>();
+      auto take = [&](char const *key, Matrix &block) {
+        if (!blocks.contains(key))
+          return;
+        Matrix m = blocks[key].cast<Matrix>();
+        if (m.rows() != block.rows() || m.cols() != block.cols())
+          throw std::runtime_error(std::string("block \"") + key + "\" is " + std::to_string(m.rows()) + " x " +
+                                   std::to_string(m.cols()) + ", not " + std::to_string(block.rows()) + " x " +
+                                   std::to_string(block.cols()));
+        block = m;
+      };
+      take("lambda", out.lambda);
+      take("q", out.q);
+      take("sigma", out.sigma);
+      take("aux", out.aux);
+    } catch (const std::exception &e) {
+      throw std::runtime_error(std::string("Error occurred when trying to calculate dBoundaryRows: ") + e.what());
+    }
+  }
+
+private:
+  void rowsFromPython(char const *hook, BoundarySide side, State const &face, Time t, VectorRef out) {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, hook);
+    if (!f) {
+      if (std::string_view(hook) == "BoundaryRows")
+        TransportSystem::BoundaryRows(side, face, t, out);
+      else
+        TransportSystem::dBoundaryRows_dt(side, face, t, out);
+      return;
+    }
+    try {
+      Vector v = f(side, view(face), t).cast<Vector>();
+      if (v.size() != out.size())
+        throw std::runtime_error("returned " + std::to_string(v.size()) + " rows, not one per variable (" +
+                                 std::to_string(out.size()) + ")");
+      out = v;
+    } catch (const std::exception &e) {
+      throw std::runtime_error(std::string("Error occurred when trying to calculate ") + hook + ": " + e.what());
+    }
+  }
+
+public:
+
   // The explicit time derivatives of the pointwise hooks. Absent means
   // identically zero, which is the base's answer too.
   Value timeDerivative(std::string_view name, Index i, const State &s, Position x, Time t) {

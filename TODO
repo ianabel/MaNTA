@@ -1,3 +1,30 @@
+Report the residual of the accepted state under SteadyStateTest = "NewtonStep".
+Raised 2026-12-12, from the log-variable Shestakov runs (ACCUMULATION-PLAN.md §3.4).
+
+  steadyStats()["residual_norm"] (SteadyStats::residualNorm) is documented as
+  the steady residual the solve ended on. Under NewtonStep it is ||F|| at the
+  start of the last Newton solve (nlsStartNorm, set by nlsSys on its first
+  call), because the loop never evaluates F at the state it accepts. A
+  Converged run therefore reports a residual from several iterations back --
+  1.3e26 on a run whose accepted state sits at round-off -- and the number
+  reads as a false acceptance. Either evaluate F once at acceptance (a flux
+  sweep, which the box-call budget of an expensive case will notice) or
+  document the field as the start-of-solve norm under NewtonStep.
+
+
+Finish the general boundary ends: the adjoint, and the autodiff and manta.jax layers.
+Raised 2026-12-11, when TraceRow and FluxRow were built (BOUNDARY-CONDITIONS-PLAN.md).
+
+  assembleAdjointOperator refuses a general end. Lifting that means
+  transposing each row's derivative block from the Jacobian copies of the
+  boundary cell's trace blocks (factoriseAdjointTrace reads the residual's
+  H_cellwise, which holds none of it), and giving F_p lambda rows, which also
+  lets a Mixed or Neumann end carry a boundary parameter. The plan's step 3
+  has the tests. Separately, AutodiffTransportSystem and manta.jax have no
+  BoundaryRows of their own yet, so a case in either writes the row's
+  derivatives by hand.
+
+
 Move the built documentation out of this repository.
 Raised 2026-09-30, when the build stopped writing into the source tree.
 

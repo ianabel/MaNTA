@@ -243,6 +243,14 @@ void SystemSolver::initialize()
 	// Initialise Y and dYdt
 	setInitialConditions(Y, dYdt);
 
+	// A general end whose rows leave a trace undetermined is refused before
+	// any solve sees the singular trace system it makes.
+	if (problem->hasGeneralBoundary())
+	{
+		DGSoln Y0(nVars, grid, k, N_VGetArrayPointer(Y), nScalars, nAux, nField);
+		checkBoundaryRows(Y0, t0);
+	}
+
 	// A state that breaches a bound is never evaluated and never accepted, so
 	// a run cannot start from one: every solve would refuse its first residual
 	// and report something about step sizes. The initial condition is the
@@ -990,7 +998,7 @@ void SystemSolver::consistentAlgebraicDerivatives(N_Vector Yc, N_Vector dYdtc, T
 		if (gap > 1e-3 * scale && gap > noise)
 		{
 			logmsg<LOG_LEVEL::WARNING>(
-				"The case's explicit time derivatives (dLowerBoundary_dt, dSigmaFn_dt, dAuxG_dt, ...) "
+				"The case's explicit time derivatives (dLowerBoundary_dt, dBoundaryRows_dt, dSigmaFn_dt, dAuxG_dt, ...) "
 				"disagree with its residual by {:g} against {:g}: its data move with t and a hook says "
 				"they do not. The consistent y' at t = {:g} uses a difference of the residual instead; "
 				"declaring the hooks makes it exact.",

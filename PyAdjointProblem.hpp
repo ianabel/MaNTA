@@ -316,6 +316,23 @@ public:
                       pIndex);
   };
 
+  // Returns the nVars x np block rather than filling a reference: a Python
+  // override hands back an array, as dSigma's does. Without an override the
+  // base throws, and its message says a linear row needs none.
+  void dBoundaryRows_dp(BoundarySide side, State const &face, Time t,
+                        Matrix &out) override {
+    py::gil_scoped_acquire gil;
+    py::function _override = py::get_override(this, "dBoundaryRows_dp");
+    if (!_override)
+      return AdjointProblem::dBoundaryRows_dp(side, face, t, out);
+    // StateView's one-argument form: an adjoint problem has no SystemSpec, so
+    // the view indexes by position and reports "no named entries" for a string
+    // key, as PyState.hpp describes. A bare `State const &` is not convertible.
+    checkShapeAndSet(out,
+                     _override(side, StateView(const_cast<State &>(face)), t).cast<Matrix>(),
+                     "dBoundaryRows_dp in PyAdjointProblem");
+  };
+
 public:
   using AdjointProblem::ng;
   using AdjointProblem::np;
