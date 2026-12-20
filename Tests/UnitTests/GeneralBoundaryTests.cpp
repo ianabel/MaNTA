@@ -666,21 +666,27 @@ double adjointTransposeResidual(AdjointInitialised &h, int trial, bool dropBound
 
     if (dropBoundaryRows)
     {
-        // Zero the rows a general end owns, in both places Part A writes them,
-        // then refactorise so the solve uses the damaged operator.
+        // Restore the *static* trace blocks for the boundary cell: Csigma, Cq,
+        // G and H_cellwise, with no general-row derivative added. That is the
+        // operator the adjoint had before Part A, and it is not zero -- the
+        // static blocks still carry the rows' tau terms, which is exactly why
+        // this failure is quiet. Zeroing the rows instead would empty a trace
+        // row and make the factorisation report a singular matrix, a louder
+        // failure than the real one.
         for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
         {
             if (!sys.problem->hasGeneralBoundary(side))
                 continue;
             const auto f = sys.boundaryFace(side);
-            for (Index r = 0; r < static_cast<Index>(sys.nVars); ++r)
-            {
-                if (!sys.problem->boundaryCondition(side, r).isGeneral())
-                    continue;
-                const Index row = 2 * r + f.side;
-                sys.adjoint_CGBlocks[f.cell].col(row).setZero(); // transposed: rows became columns
-                sys.adjoint_H_cellwise[f.cell].row(row).setZero();
-            }
+            const Index c = f.cell;
+            const Index nv = static_cast<Index>(sys.nVars);
+            const Index kp = static_cast<Index>(sys.k) + 1;
+            Matrix CG = Matrix::Zero(2 * nv, localDOF);
+            CG.block(0, 0, 2 * nv, nv * kp) = sys.Csigma_cellwise[c];
+            CG.block(0, nv * kp, 2 * nv, nv * kp) = sys.Cq_cellwise[c];
+            CG.block(0, 2 * nv * kp, 2 * nv, nv * kp) = sys.G_cellwise[c];
+            sys.adjoint_CGBlocks[c] = CG.transpose();
+            sys.adjoint_H_cellwise[c] = sys.H_cellwise[c];
         }
         CapturedOutput quiet;
         sys.factoriseAdjointTrace();
@@ -737,22 +743,21 @@ BOOST_AUTO_TEST_CASE(the_adjoint_operator_carries_a_hook_rows_derivative)
     }
 }
 
-BOOST_AUTO_TEST_CASE(the_transposed_boundary_rows_are_load_bearing)
+BOOST_AUTO_TEST_CASE(an_adjoint_without_the_boundary_rows_is_quietly_wrong)
 {
-    // The negative control: are the rows Part A adds actually carrying the
-    // operator, or would it have limped along without them?
+    // The negative control, and the failure the "both or neither" rule exists
+    // to stop. The damaged operator is the one the adjoint had before Part A:
+    // the static trace blocks, which carry the rows' tau terms but not their
+    // derivatives. Only the adjoint's copies are touched, and only after
+    // assembly, so the forward Jacobian and the residual -- and hence G and
+    // the solution -- are bit for bit what they were.
     //
-    // The answer is stronger than "the gradient would be wrong". A trace row
-    // *replaces* its row rather than adding to it, so with the transposed row
-    // zeroed the trace matrix has an empty row and the factorisation reports a
-    // singular matrix. Removing the old logic_error without adding the rows
-    // would therefore have failed loudly here rather than returned a plausible
-    // wrong gradient -- worth knowing, because it is the opposite of the usual
-    // adjoint failure mode, and it is why this test asserts a throw.
-    //
-    // Only the adjoint's own copies are damaged, after assembly, so the forward
-    // Jacobian and the residual are untouched by construction: whatever G the
-    // run reports is exactly the intact one.
+    // "Quietly" means nothing is raised, not that the error is small. The
+    // solve returns, so a caller gets a gradient beside an exact G and no
+    // indication of trouble; the gradient is simply meaningless. Zeroing the
+    // rows outright instead leaves a trace row empty and the factorisation
+    // reports a singular matrix -- the same defect, loud, and reached only
+    // because zeroing is a harsher edit than the real omission.
     CoupledDiffusion problem(
         {BoundaryCondition::traceRow({1.0, -1.0}), BoundaryCondition::fluxRow({0.5, 0.0}, {1.0, 0.25}, {0.0, 0.0})},
         {BoundaryKind::Dirichlet, BoundaryKind::Dirichlet});
@@ -761,11 +766,19 @@ BOOST_AUTO_TEST_CASE(the_transposed_boundary_rows_are_load_bearing)
 
     AdjointInitialised intact(problem);
     const double good = adjointTransposeResidual(intact, 0, false);
-    BOOST_TEST_MESSAGE("rows carried: ||J^T z - g||/||g|| = " << good);
-    BOOST_TEST(good < 1e-7);
 
     AdjointInitialised damaged(problem);
-    BOOST_CHECK_THROW(adjointTransposeResidual(damaged, 0, true), std::runtime_error);
+    const double bad = adjointTransposeResidual(damaged, 0, true);
+
+    BOOST_TEST_MESSAGE("||J^T z - g||/||g||: rows carried " << good << ", rows dropped " << bad);
+    BOOST_TEST(good < 1e-7);
+    // Not a rounding difference and not a bounded one either: the residual
+    // here is ~1e15, so without the rows the trace matrix is singular to
+    // working precision and z is garbage rather than subtly wrong. The
+    // threshold is loose on purpose -- the assertion worth making is "nothing
+    // like the right answer", and pinning a number that large would be
+    // pinning the conditioning of this particular fixture.
+    BOOST_TEST(bad > 1e-3);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

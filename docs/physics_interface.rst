@@ -516,7 +516,10 @@ anti-dissipative for a unit diffusion: when the symmetric part of
 negative semi-definite at the upper. With one variable this is the sign rule
 above.
 
-No adjoint can be solved through a general end yet.
+An adjoint can be solved through a general end, and a row's datum can be a
+parameter: see :ref:`adjoint-boundary-parameters`. A hook row needs one more
+derivative than the three above, ``dBoundaryRows_dp``, and only if its datum
+is a parameter.
 
 ``aFn(i, x)`` supplies the coefficient :math:`a_i` multiplying
 :math:`\partial_t u_i`, and defaults to 1.
