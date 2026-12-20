@@ -2476,6 +2476,38 @@ void SystemSolver::addBoundaryRowJacobian(DGSoln const &Y, Time t, BoundarySide 
     }
 }
 
+// See the declaration. The sign each kind contributes, derived from where its
+// datum reaches the residual:
+//
+//   Neumann, Mixed: updateBoundaryConditions puts -c in L_global at the lower
+//     end and +c at the upper, and residual subtracts L_global, so dF/dc is
+//     +1 below and -1 above.
+//   TraceRow:  addBoundaryRows assigns the row, so dF/dc_r is d(row)/dc_r = -1.
+//   FluxRow:   it adds n * row, so dF/dc_r is -n.
+//
+// A linear row's parameter is its datum, so d(row)/dp is -1 and the kind
+// supplies the rest. A hook row's comes from the case.
+double SystemSolver::boundaryRowDp(BoundarySide side, Index var, Index pIndex, Time t) const
+{
+    const bool lower = side == BoundarySide::Lower;
+    auto const &bc = problem->boundaryCondition(side, var);
+    if (!bc.isGeneral())
+        return lower ? 1.0 : -1.0;
+
+    double dRow_dp = -1.0; // a linear row's datum is the parameter
+    if (!bc.isLinearRow())
+    {
+        Matrix out = Matrix::Zero(nVars, adjointProblem->getNp());
+        adjointProblem->dBoundaryRows_dp(side, boundaryFaceState(yJac, side, t), t, out);
+        if (out.rows() != nVars || out.cols() != adjointProblem->getNp())
+            throw std::logic_error("dBoundaryRows_dp returned a " + std::to_string(out.rows()) + "x" +
+                                   std::to_string(out.cols()) + " block; nVars x np is " +
+                                   std::to_string(nVars) + "x" + std::to_string(adjointProblem->getNp()) + ".");
+        dRow_dp = out(var, pIndex);
+    }
+    return bc.kind == BoundaryKind::TraceRow ? dRow_dp : (lower ? -1.0 : 1.0) * dRow_dp;
+}
+
 void SystemSolver::checkBoundaryRows(DGSoln const &Y, Time t) const
 {
     for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
@@ -6279,35 +6311,52 @@ void SystemSolver::accumulateAdjointGradients(Index gIndex, AdjointParameterDeri
                 // column summed over nodes.
                 if (I.x_l == grid.lowerBoundary() && adjointProblem->computeLowerBoundarySensitivity(var, pIndex))
                 {
+                    // A datum that does not reach the residual through RF_cellwise has
+                    // nothing to put in F_p, which spans the cell block alone. It
+                    // reaches the trace row instead, so its term pairs with z_lambda
+                    // and is accumulated below rather than here. updateBoundaryConditions
+                    // puts -c in L_global at this end (SystemSolver.cpp, "Neumann and
+                    // Mixed: the datum") and residual subtracts L_global, so dF/dc is +1.
                     if (!problem->isLowerBoundaryDirichlet(var))
-                        throw std::logic_error(
-                            "Adjoint parameter " + std::to_string(pIndex) + " is declared a lower "
-                            "boundary sensitivity for variable '" + problem->getVariableName(var) +
-                            "', whose lower boundary is not Dirichlet. Only a Dirichlet datum has a "
-                            "derivative here: a Neumann or Mixed one enters through L_global in the "
-                            "trace row, which F_p does not represent.");
-                    for (Eigen::Index j = 0; j < k + 1; j++)
                     {
-                        // The two terms updateBoundaryConditions puts in RF_cellwise,
-                        // which residual subtracts: < g_D , v . n > with n = -1 in the
-                        // q rows, and < tau g_D, w > in the u rows. This used to be
-                        // +phi_j alone -- the q term with the sign of the upper end and
-                        // no tau term -- which python/Tests/test_boundary_sensitivity.py
-                        // measured as dG/dg_L = -1.800151 against 1.8.
-                        F_p(nVars * (k + 1) + j + var * (k + 1), 0) -= y.getBasis().Evaluate(I, j, I.x_l);
-                        F_p(2 * nVars * (k + 1) + j + var * (k + 1), 0) -= y.getBasis().Evaluate(I, j, I.x_l) * tauRes(var, 2 * i);
+                        if (spatial)
+                            throw std::logic_error(
+                                "Adjoint parameter " + std::to_string(pIndex) + " is both spatial and a "
+                                "lower boundary sensitivity for variable '" + problem->getVariableName(var) +
+                                "'. A boundary datum is one number, not a field.");
+                        G_p(gIndex, pIndex) -=
+                            adjoint_lambdas(var * (nCells + 1)) * boundaryRowDp(BoundarySide::Lower, var, pIndex, jt);
+                    }
+                    else
+                    {
+                        for (Eigen::Index j = 0; j < k + 1; j++)
+                        {
+                            // The two terms updateBoundaryConditions puts in RF_cellwise,
+                            // which residual subtracts: < g_D , v . n > with n = -1 in the
+                            // q rows, and < tau g_D, w > in the u rows. This used to be
+                            // +phi_j alone -- the q term with the sign of the upper end and
+                            // no tau term -- which python/Tests/test_boundary_sensitivity.py
+                            // measured as dG/dg_L = -1.800151 against 1.8.
+                            F_p(nVars * (k + 1) + j + var * (k + 1), 0) -= y.getBasis().Evaluate(I, j, I.x_l);
+                            F_p(2 * nVars * (k + 1) + j + var * (k + 1), 0) -= y.getBasis().Evaluate(I, j, I.x_l) * tauRes(var, 2 * i);
+                        }
                     }
                 }
 
                 if (I.x_u == grid.upperBoundary() && adjointProblem->computeUpperBoundarySensitivity(var, pIndex))
                 {
+                    // As at the lower end, but L_global carries +c here, so dF/dc is -1.
                     if (!problem->isUpperBoundaryDirichlet(var))
-                        throw std::logic_error(
-                            "Adjoint parameter " + std::to_string(pIndex) + " is declared an upper "
-                            "boundary sensitivity for variable '" + problem->getVariableName(var) +
-                            "', whose upper boundary is not Dirichlet. Only a Dirichlet datum has a "
-                            "derivative here: a Neumann or Mixed one enters through L_global in the "
-                            "trace row, which F_p does not represent.");
+                    {
+                        if (spatial)
+                            throw std::logic_error(
+                                "Adjoint parameter " + std::to_string(pIndex) + " is both spatial and an "
+                                "upper boundary sensitivity for variable '" + problem->getVariableName(var) +
+                                "'. A boundary datum is one number, not a field.");
+                        G_p(gIndex, pIndex) -=
+                            adjoint_lambdas(var * (nCells + 1) + nCells) * boundaryRowDp(BoundarySide::Upper, var, pIndex, jt);
+                        continue; // nothing follows in this loop body; kept explicit
+                    }
                     for (Eigen::Index j = 0; j < k + 1; j++)
                     {
                         // < g_D , v . n > ~= g_D( x_1 ) * phi_j( x_1 ) * ( n_x = +1 )

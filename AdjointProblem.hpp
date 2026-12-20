@@ -3,6 +3,7 @@
 
 #include "DGSoln.hpp"
 #include "Postprocessing.hpp"
+#include "SystemSpec.hpp" // BoundarySide, for dBoundaryRows_dp
 #include "Types.hpp"
 #include <Eigen/Core>
 #include <stdexcept>
@@ -277,6 +278,28 @@ public:
   };
   virtual bool computeLowerBoundarySensitivity(Index i, Index pIndex) {
     return false;
+  };
+
+  // The derivative of a general end's rows with respect to the parameters:
+  // nVars x np, row r being d(row r)/dp. Only reached at a TraceRow or FluxRow
+  // end, and only for a variable whose computeLower/UpperBoundarySensitivity
+  // says so -- a Dirichlet datum goes through F_p and a Neumann or Mixed one
+  // through L_global, neither of which needs this.
+  //
+  // A *linear data* row needs no override: its parameter is the datum c_r, and
+  // SystemSolver fills that in itself (-1 in a trace row, -n in a flux row).
+  // This exists for a hook row, whose c_r is whatever the case computed.
+  // The arguments match TransportSystem's BoundaryRows hooks -- same side, same
+  // face State -- so a case that computes its rows from the face can compute
+  // their parameter derivative the same way. `out` is sized and zeroed by the
+  // caller.
+  virtual void dBoundaryRows_dp(BoundarySide side, State const &face, Time t,
+                                Matrix &out) {
+    throw std::logic_error(
+        "A hook boundary row is declared a boundary sensitivity, but this "
+        "AdjointProblem does not override dBoundaryRows_dp, so the derivative "
+        "of its rows with respect to the parameters is unknown. A linear data "
+        "row needs no override; a hook row does.");
   };
 
   int getNg() const { return ng; }

@@ -136,7 +136,21 @@ A new end is **general** if any variable declares one of two new kinds there:
   For `Phi_r = a lambda_r + b q_r + d sigma_r - c_r` this is today's Mixed row.
 
 Row `r` belongs to variable `r`. The `tau` in a flux row is that variable's
-`tau`, so a flux row reduces to the current Mixed row exactly. A general end may
+`tau`, so a flux row reduces to the current Mixed row exactly.
+
+> **This is the `e_r` pairing, and it is what is built. §8 Q1 is now resolved
+> in favour of projection instead, so this paragraph describes code that is to
+> change.** The change is here in D1, not in step 3: the residual's flux row,
+> `addBoundaryRowJacobian`, and the `tau` columns of `H` all carry the paired
+> term today. Two things make it cheaper than it looks. A *diagonal* row has
+> `l = e_r`, so projection reduces to pairing and
+> `a_diagonal_flux_row_is_mixed` and the Mixed-versus-FluxRow equivalence are
+> unaffected; only a *coupled* flux row changes. And the adjoint follows for
+> free, because Part A made `addBoundaryRowJacobian` the one place the row
+> derivatives are written. What still needs settling before it is written is
+> the projector itself: Q1's energy argument projects onto the complement of
+> the subspace the trace rows fix, which is built from the trace rows, not
+> read off a single flux row's `b` or `d`. A general end may
 mix both kinds. It may also keep Dirichlet or Mixed variables beside its rows.
 A row that reads a Dirichlet variable's trace sees the datum, and its
 derivative in that column multiplies a zero correction (the column's row is the
@@ -156,9 +170,10 @@ Mixed end. Only the trace rows change.
   (`SystemSpec.hpp:340-364`). Giving it a new meaning silently is worse than
   declaring the kind.
 * *A general pairing of `tau` with rows*, `l_r^T tau (u_h - lambda)` for an
-  arbitrary vector `l_r`. It is more general than any example needs, and the
-  right choice of `l_r` is an open question (§8, Q1). With `l_r = e_r` the
-  pairing can be widened later without an API change.
+  arbitrary vector `l_r`. It is more general than any example needs. §8 Q1 is
+  now resolved in favour of projecting `tau` with the flux row's own left
+  vector rather than pairing it with `e_r`, so `l_r` is that vector and not
+  free; the `e_r` pairing is not being taken.
 
 ### D2. Two forms of a row: data or hook
 
@@ -465,11 +480,21 @@ Tests:
 
 ### Step 3. The adjoint
 
-* `assembleAdjointOperator` transposes the boundary cell's `CG` row and the face
-  block of `H` from the Jacobian copies. `factoriseAdjointTrace` reads
-  `H_cellwise`, the residual's copy. At a general end it must read the
-  derivative instead.
-* Boundary-parameter gradients: `F_p` gains `lambda` rows. A data row's
+* **Part A. Built.** `assembleAdjointOperator` carries the rows and the
+  `logic_error` that refused a general end is gone. Not as this plan first said,
+  which was to transpose the Jacobian's copies: `applyBoundaryRowJacobian` runs
+  only from `updateMatricesForJacSolve`, and *neither adjoint entry point calls
+  it* -- both build from a fresh `adjointDerivativesAt(y, dydt, jt)`. The copies
+  can therefore hold the derivatives of whatever state the last Newton step saw,
+  which for a hook row whose derivative depends on the state is a silently wrong
+  gradient beside a correct `G`. The rows are recomputed at `yJac, jt` instead,
+  through `addBoundaryRowJacobian`, which `applyBoundaryRowJacobian` and the
+  adjoint both call with the blocks they want written. `factoriseAdjointTrace`
+  reads `adjoint_H_cellwise`, filled only where an end is general, and
+  `H_cellwise` as before otherwise. Verified by two tests at ~2e-10 against a
+  1e-7 threshold, and by `cmp`: 34 byte-identical regression outputs against the
+  parent commit, with a control proving the comparison can fail.
+* **Part B. To write.** Boundary-parameter gradients: `F_p` gains `lambda` rows. A data row's
   parameter is its `c_r` (`-n` in a flux row, `-1` in a trace row). A hook
   row's parameters come from `dBoundaryRows_dp`. This also lifts the
   `logic_error` that a Neumann or Mixed end throws today
@@ -553,15 +578,13 @@ no regression configuration exercises.
 
 ## 8. Open questions for Ian
 
-1. **How `tau` attaches to a flux row.** D1 pairs row `r` with `tau_r`. That is
-   exact for every diagonal case. For a coupled end, the energy argument
-   suggests projecting the stabilisation with the same left vector as the
-   flux: if the trace rows fix a subspace `P lambda = g`, the flux rows act on
-   its complement, and the `tau` term should be projected onto that complement
-   too. The `e_r` pairing is simpler. It may lose accuracy, or stability, when
-   a flux row's paired variable is nearly fixed by a trace row. Step 1's order
-   test with a strongly coupled trace row would show it. Is the `e_r` pairing
-   acceptable as a first version?
+1. **How `tau` attaches to a flux row.** *Resolved: projection.* The
+   stabilisation is projected with the same left vector as the flux, so that
+   where the trace rows fix a subspace `P lambda = g`, the flux rows and the
+   `tau` term both act on its complement. This is the energy argument's answer,
+   and it avoids the accuracy and stability loss the `e_r` pairing risks when a
+   flux row's paired variable is nearly fixed by a trace row. The `e_r` pairing
+   was the simpler first version and is not being taken.
 2. **The flux a hook sees.** Resolved as built (D3): the face `State` carries
    both, and the derivative block is by the stored flux, matching
    `dSources_dsigma`.

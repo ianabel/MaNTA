@@ -8,10 +8,13 @@ Python-specific, and what this file covers:
   * `manta.Neumann` still works wherever a condition is now wanted, which is the
     implicit conversion every example and both python-physics systems rely on;
   * a Mixed end with only a `u` term is refused, with a message naming Dirichlet;
-  * an adjoint *boundary parameter* on a non-Dirichlet end is refused rather than
-    silently given a Dirichlet-shaped derivative. F_p has no lambda rows, and a
-    Mixed or Neumann datum enters through L_global in the trace row, so there is
-    nothing correct to put there yet.
+  * an adjoint *boundary parameter* on a Mixed end is accepted and differentiated
+    through the trace row. It used to be refused: F_p spans the cell block, so a
+    datum reaching the residual through L_global had nowhere to land, and the
+    Dirichlet-shaped term that was there would have been a plausible wrong
+    gradient beside a correct G. The term now pairs with z_lambda instead. The
+    value is checked against finite differences in test_boundary_sensitivity.py;
+    what is checked here is that a Mixed end no longer refuses.
 """
 
 import numpy as np
@@ -212,14 +215,14 @@ class AdjointOnMixed(LinearRelax):
         return TrivialAdjoint()
 
 
-def test_a_boundary_sensitivity_on_a_mixed_end_is_refused(tmp_path):
-    """Refused loudly rather than answered wrongly.
+def test_a_boundary_sensitivity_on_a_mixed_end_is_accepted(tmp_path):
+    """Accepted and differentiated, where this once refused.
 
-    F_p is 3*nVars*(k+1) + nAux*(k+1) tall -- no lambda rows -- while a Mixed or
-    Neumann datum reaches the residual through L_global in the trace row. The
-    Dirichlet-shaped term that is there would return a plausible wrong gradient
-    with a perfectly good G, which is the failure mode CLAUDE.md records for the
-    dSigma/dPhi block.
+    The datum enters through L_global in the trace row, which F_p -- the cell
+    block alone -- cannot hold. The derivative pairs with z_lambda instead, so
+    the run completes and the gradient is finite. Its *value* is pinned against
+    central differences in test_boundary_sensitivity.py; the point here is that
+    a Mixed end is no longer a refusal.
     """
     system = AdjointOnMixed()
     runner = manta.Runner(system)
@@ -238,5 +241,8 @@ def test_a_boundary_sensitivity_on_a_mixed_end_is_refused(tmp_path):
         "WriteOutput": False,
     })
 
-    with pytest.raises(RuntimeError, match="not Dirichlet"):
-        runner.run(0.5)
+    runner.run(0.5)
+    _, gradients = runner.getAdjointGradients()
+    boundary = np.asarray(gradients["G_p_boundary"]).reshape(-1)
+    assert boundary.shape == (1,)
+    assert np.all(np.isfinite(boundary))

@@ -3011,6 +3011,11 @@ class SystemSolver
         // a correct G, the failure the "both or neither" rule exists to stop.
         void addBoundaryRowJacobian(DGSoln const &Y, Time t, BoundarySide side,
                                     Matrix &CG, Matrix &H) const;
+        // d(trace row)/dp for one variable's boundary datum, the factor that
+        // pairs with z_lambda in accumulateAdjointGradients. A Neumann or Mixed
+        // datum enters through L_global, a general end's through its own row;
+        // a Dirichlet one does not come here at all, it goes through F_p.
+        double boundaryRowDp(BoundarySide side, Index var, Index pIndex, Time t) const;
         // Refuses an end whose rows leave a combination of traces undetermined,
         // and warns of a linear one that is anti-dissipative. At the state the
         // run starts from, since a hook row's derivative depends on it.

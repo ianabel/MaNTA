@@ -640,7 +640,12 @@ struct AdjointInitialised
 /// ||J^T z - g|| / ||g||: the adjoint solve must invert the transpose of the
 /// finite-differenced residual, for a right-hand side not shaped like any
 /// particular objective's.
-double adjointTransposeResidual(AdjointInitialised &h, int trial)
+// `dropBoundaryRows` is the negative control: the adjoint operator is assembled
+// and then its general-end rows are zeroed, which is exactly the state the
+// adjoint was in before Part A -- a correct forward solve beside an operator
+// missing a block. G is untouched (it is a forward quantity), so nothing about
+// the answer looks wrong; only J^T z = g fails.
+double adjointTransposeResidual(AdjointInitialised &h, int trial, bool dropBoundaryRows = false)
 {
     SystemSolver &sys = h.sys;
     const Index nCells = static_cast<Index>(sys.nCells);
@@ -657,6 +662,28 @@ double adjointTransposeResidual(AdjointInitialised &h, int trial)
             cell(j) = std::sin(0.4 + (trial + 1) * 0.9 * static_cast<double>(i * localDOF + j));
         sys.G_y[i] = cell;
         g.segment(i * localDOF, localDOF) = cell;
+    }
+
+    if (dropBoundaryRows)
+    {
+        // Zero the rows a general end owns, in both places Part A writes them,
+        // then refactorise so the solve uses the damaged operator.
+        for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+        {
+            if (!sys.problem->hasGeneralBoundary(side))
+                continue;
+            const auto f = sys.boundaryFace(side);
+            for (Index r = 0; r < static_cast<Index>(sys.nVars); ++r)
+            {
+                if (!sys.problem->boundaryCondition(side, r).isGeneral())
+                    continue;
+                const Index row = 2 * r + f.side;
+                sys.adjoint_CGBlocks[f.cell].col(row).setZero(); // transposed: rows became columns
+                sys.adjoint_H_cellwise[f.cell].row(row).setZero();
+            }
+        }
+        CapturedOutput quiet;
+        sys.factoriseAdjointTrace();
     }
 
     {
@@ -708,6 +735,37 @@ BOOST_AUTO_TEST_CASE(the_adjoint_operator_carries_a_hook_rows_derivative)
         BOOST_TEST_MESSAGE("hook row, trial " << trial << ": ||J^T z - g||/||g|| = " << r);
         BOOST_TEST(r < 1e-7);
     }
+}
+
+BOOST_AUTO_TEST_CASE(the_transposed_boundary_rows_are_load_bearing)
+{
+    // The negative control: are the rows Part A adds actually carrying the
+    // operator, or would it have limped along without them?
+    //
+    // The answer is stronger than "the gradient would be wrong". A trace row
+    // *replaces* its row rather than adding to it, so with the transposed row
+    // zeroed the trace matrix has an empty row and the factorisation reports a
+    // singular matrix. Removing the old logic_error without adding the rows
+    // would therefore have failed loudly here rather than returned a plausible
+    // wrong gradient -- worth knowing, because it is the opposite of the usual
+    // adjoint failure mode, and it is why this test asserts a throw.
+    //
+    // Only the adjoint's own copies are damaged, after assembly, so the forward
+    // Jacobian and the residual are untouched by construction: whatever G the
+    // run reports is exactly the intact one.
+    CoupledDiffusion problem(
+        {BoundaryCondition::traceRow({1.0, -1.0}), BoundaryCondition::fluxRow({0.5, 0.0}, {1.0, 0.25}, {0.0, 0.0})},
+        {BoundaryKind::Dirichlet, BoundaryKind::Dirichlet});
+    problem.cLower = {0.0, 0.3};
+    problem.cUpper = {1.0, 2.0};
+
+    AdjointInitialised intact(problem);
+    const double good = adjointTransposeResidual(intact, 0, false);
+    BOOST_TEST_MESSAGE("rows carried: ||J^T z - g||/||g|| = " << good);
+    BOOST_TEST(good < 1e-7);
+
+    AdjointInitialised damaged(problem);
+    BOOST_CHECK_THROW(adjointTransposeResidual(damaged, 0, true), std::runtime_error);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

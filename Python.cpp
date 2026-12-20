@@ -776,6 +776,14 @@ PYBIND11_MODULE(_manta, m) {
            &AdjointProblem::computeUpperBoundarySensitivity)
       .def("computeLowerBoundarySensitivity",
            &AdjointProblem::computeLowerBoundarySensitivity)
+      .def("dBoundaryRows_dp",
+           [](AdjointProblem &self, BoundarySide side, State const &face, Time t) {
+               Matrix out;
+               self.dBoundaryRows_dp(side, face, t, out);
+               return out;
+           },
+           "d(row)/dp for a general end's hook rows: nVars x np. A linear row "
+           "needs no override; its parameter is the datum.")
       .def("getName", &AdjointProblem::getName)
       .def_readwrite("np", &PyAdjointProblem::np)
       .def_readwrite("np_boundary", &PyAdjointProblem::np_boundary)
