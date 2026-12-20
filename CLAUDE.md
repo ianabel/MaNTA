@@ -133,15 +133,16 @@ the `diff` that does it.
 Traps in the surrounding tooling rather than in the code. Every one of these has
 cost real time here, and none of them announces itself.
 
-* **`gh` on this box is too old for `gh pr checks --json`**, and it fails by
-  printing usage to *stderr* and nothing to stdout. A poll loop built around it
-  therefore never sees a terminal state and waits forever, in silence — the shape
-  of bug where the absence of a notification is indistinguishable from "still
-  running". `gh pr view <N> --json statusCheckRollup` works and is the one to
-  use. `gh pr create` and `gh pr edit` fail differently again, on a
-  Projects-classic GraphQL deprecation; open and edit PRs through
-  `gh api repos/ianabel/MaNTA/pulls` instead. **Run any `gh` subcommand once and
-  look at what it actually returns before building a wait loop on it.**
+* **Run any `gh` subcommand once and look at what it actually returns before
+  building a wait loop on it.** The `gh` version is part of the configuration:
+  `gh pr checks <N> --json name,state` works on the installed 2.108.0, but a
+  `gh` too old for `--json` fails by printing usage to *stderr* and nothing to
+  stdout, so a poll loop never sees a terminal state and waits forever, in
+  silence — the shape of bug where the absence of a notification is
+  indistinguishable from "still running". `gh pr view <N> --json
+  statusCheckRollup` works on both. `gh pr create` and `gh pr edit` fail
+  differently again, on a Projects-classic GraphQL deprecation; open and edit
+  PRs through `gh api repos/ianabel/MaNTA/pulls` instead.
 
 * **`git diff main <branch>` does not answer "does this branch hold work I would
   lose".** For a branch that is fully merged but sitting at an older point, that
@@ -362,12 +363,16 @@ and one that can pass for years until an unrelated change moves the allocations.
 
 Deliberate and documented; `Tests/README.md` and `TODO` have the full versions.
 
-* **No regression reference carries adjoint output**, so the regression
-  driver's adjoint comparison prints `SKIPPING`. `WriteAdjoints = true` writes
-  `G`, `G_p` and `z` into the netCDF output, but `AdjointTestProblem.ref.nc` was
-  generated without it. The gradients themselves are verified through
-  `PyRunner::getAdjointGradients` in `python/Tests/test_adjoint.py` and
-  `test_adjoint_aux.py`, and `z` through `test_adjoint_on_demand.py`.
+* **No regression reference carries adjoint output**, so the regression driver
+  makes no adjoint comparison and says nothing about it: both of
+  `TestSolutions.py`'s adjoint branches key off `ng`, which neither
+  `AdjointTestProblem.ref.nc` nor a default run carries. Its `SKIPPING` warning
+  is for the opposite case — a reference that *has* adjoint output against a
+  run that produced none. `WriteAdjoints = true` writes `G`, `G_p` and `z` into
+  the netCDF output, but the reference was generated without it. The gradients
+  themselves are verified through `PyRunner::getAdjointGradients` in
+  `python/Tests/test_adjoint.py` and `test_adjoint_aux.py`, and `z` through
+  `test_adjoint_on_demand.py`.
 * **A tier-2 field model cannot be written in Python.** `FieldModel` has no
   pybind11 class, so a Python run couples a field's own unknowns only through a
   C++ model named in the dict; `manta.EquilibriumModel` (`PyEquilibriumModel.hpp`)
