@@ -23,6 +23,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include "CapturedOutput.hpp"
+#include "AdjointProblem.hpp"
 #include "FiniteDifferenceJacobian.hpp"
 #include "SystemSolver.hpp"
 #include "Types.hpp"
@@ -561,6 +562,152 @@ BOOST_AUTO_TEST_CASE(a_hook_row_with_no_override_says_so)
         BOOST_TEST(std::string(e.what()).find("BoundaryRows") != std::string::npos);
     }
     removeOutput("general_no_hook");
+}
+
+
+// ----------------------------------------------------- the adjoint ------
+//
+// Step 3 of BOUNDARY-CONDITIONS-PLAN.md. The adjoint operator is the forward
+// Jacobian's transpose, block for block, so a general end's rows belong in both
+// or in neither: missing from the adjoint they give a silently wrong gradient
+// beside a correct G. These check the transpose itself, which localises a
+// failure to the operator rather than to anything downstream of it.
+
+namespace
+{
+
+/// G = Int u_0 dx, with one parameter nothing depends on: enough to drive the
+/// adjoint machinery, since these tests check the operator, not a gradient.
+class GeneralBoundaryAdjoint : public AdjointProblem
+{
+public:
+    GeneralBoundaryAdjoint()
+    {
+        ng = 1;
+        np = 1;
+        np_boundary = 0;
+    }
+
+    Value dGFndp(Index, Index, DGSoln &) const override { return 0.0; }
+    Value gFn(Index, const State &s, Position) const override { return s.u(0); }
+    void dgFn_du(Index, VectorRef v, const State &, Position) override { v[0] = 1.0; }
+    void dgFn_dq(Index, VectorRef v, const State &, Position) override { v.setZero(); }
+    void dgFn_dsigma(Index, VectorRef v, const State &, Position) override { v.setZero(); }
+    void dgFn_dphi(Index, VectorRef v, const State &, Position) override { v.setZero(); }
+    void dSigmaFn_dp(Index, Index, Value &out, const State &, Position) override { out = 0.0; }
+    void dSources_dp(Index, Index, Value &out, const State &, Position) override { out = 0.0; }
+};
+
+/// A solver initialised and carrying an assembled adjoint operator, at alpha =
+/// 0: the adjoint is the *steady* Jacobian's transpose.
+struct AdjointInitialised
+{
+    Grid grid;
+    SystemSolver sys;
+    GeneralBoundaryAdjoint adjoint;
+    N_Vector Y = nullptr, dYdt = nullptr;
+
+    AdjointInitialised(TransportSystem &problem, Index order = 2, Index cells = 4)
+        : grid(0.0, 1.0, cells), sys(grid, order, &problem)
+    {
+        sys.setTau(0.75);
+        sys.setInitialTime(0.0);
+        sys.setAdjointProblem(&adjoint);
+        sys.resetCoeffs();
+        sys.initialiseMatrices();
+
+        Y = N_VNew_Serial(sys.getSolution().getDoF(), sys.ctx);
+        dYdt = N_VClone(Y);
+        N_VConst(0.0, Y);
+        N_VConst(0.0, dYdt);
+        sys.setInitialConditions(Y, dYdt);
+
+        sys.setJacTime(0.0);
+        sys.setAlpha(0.0);
+        sys.setJacEvalY(Y, dYdt);
+        sys.updateBoundaryConditions(0.0);
+        CapturedOutput quiet;
+        sys.initializeMatricesForAdjointSolve();
+    }
+    ~AdjointInitialised()
+    {
+        for (N_Vector v : {Y, dYdt})
+            if (v)
+                N_VDestroy(v);
+    }
+};
+
+/// ||J^T z - g|| / ||g||: the adjoint solve must invert the transpose of the
+/// finite-differenced residual, for a right-hand side not shaped like any
+/// particular objective's.
+double adjointTransposeResidual(AdjointInitialised &h, int trial)
+{
+    SystemSolver &sys = h.sys;
+    const Index nCells = static_cast<Index>(sys.nCells);
+    const Index localDOF = static_cast<Index>(sys.localDOF);
+
+    const Matrix J = fdjac::jacobian(sys, h.Y, h.dYdt, 0.0, 0.0);
+    const std::vector<Index> dead = fdjac::undefinedRows(J);
+
+    Vector g = Vector::Zero(J.rows());
+    for (Index i = 0; i < nCells; ++i)
+    {
+        Vector cell(localDOF);
+        for (Index j = 0; j < localDOF; ++j)
+            cell(j) = std::sin(0.4 + (trial + 1) * 0.9 * static_cast<double>(i * localDOF + j));
+        sys.G_y[i] = cell;
+        g.segment(i * localDOF, localDOF) = cell;
+    }
+
+    {
+        CapturedOutput quiet;
+        sys.solveAdjointState();
+    }
+
+    const Index nLambda = sys.adjoint_lambdas.size();
+    Vector z(nCells * localDOF + nLambda);
+    for (Index i = 0; i < nCells; ++i)
+        z.segment(i * localDOF, localDOF) = sys.adjoint_squ[i];
+    z.segment(nCells * localDOF, nLambda) = sys.adjoint_lambdas;
+
+    return fdjac::relativeResidual(Matrix(J.transpose()), z, g, dead);
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(the_adjoint_operator_carries_a_linear_general_ends_rows)
+{
+    // A coupled flux row and a coupled trace row at the lower end. The static
+    // trace blocks hold only their tau terms, so an adjoint built from those
+    // alone is wrong by exactly the rows' derivatives.
+    CoupledDiffusion problem(
+        {BoundaryCondition::traceRow({1.0, -1.0}), BoundaryCondition::fluxRow({0.5, 0.0}, {1.0, 0.25}, {0.0, 0.0})},
+        {BoundaryKind::Dirichlet, BoundaryKind::Dirichlet});
+    problem.cLower = {0.0, 0.3};
+    problem.cUpper = {1.0, 2.0};
+
+    for (int trial = 0; trial < 2; ++trial)
+    {
+        AdjointInitialised h(problem);
+        const double r = adjointTransposeResidual(h, trial);
+        BOOST_TEST_MESSAGE("linear general end, trial " << trial << ": ||J^T z - g||/||g|| = " << r);
+        BOOST_TEST(r < 1e-7);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(the_adjoint_operator_carries_a_hook_rows_derivative)
+{
+    // The nonlinear row u_0 u_1 = p, whose derivative depends on the state: the
+    // one case a static block cannot hold at all.
+    PressureRow problem;
+
+    for (int trial = 0; trial < 2; ++trial)
+    {
+        AdjointInitialised h(problem);
+        const double r = adjointTransposeResidual(h, trial);
+        BOOST_TEST_MESSAGE("hook row, trial " << trial << ": ||J^T z - g||/||g|| = " << r);
+        BOOST_TEST(r < 1e-7);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

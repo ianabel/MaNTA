@@ -1802,6 +1802,12 @@ class SystemSolver
         // Adjoint vectors
         std::vector<Matrix> adjoint_CEBlocks;
         std::vector<Matrix> adjoint_CGBlocks;
+        // H with a general end's rows added, for factoriseAdjointTrace. The
+        // static H_cellwise holds only those rows' tau terms, so transposing it
+        // would drop the rows' lambda derivatives. Left empty when no end is
+        // general, and the trace factorisation then reads H_cellwise as before,
+        // so nothing changes for a case without one.
+        std::vector<Matrix> adjoint_H_cellwise;
         std::vector<Vector> G_y;
         Vector adjoint_lambdas;
         std::vector<Vector> adjoint_squ;
@@ -2995,6 +3001,16 @@ class SystemSolver
         BoundaryRowJacobian boundaryRowJacobian(State const &face, BoundarySide side, Time t) const;
         void addBoundaryRows(DGSoln const &Y, Time t, DGSoln &res, bool timeDerivative = false) const;
         void applyBoundaryRowJacobian(DGSoln const &Y, Time t);
+        // One end's rows written into one boundary cell's trace blocks, which
+        // are indexed as CG_cellwise and H_jac_cellwise are. Split out of
+        // applyBoundaryRowJacobian so the adjoint can apply the same rows to
+        // copies of its own: assembleAdjointOperator builds from a fresh
+        // evaluation and never runs updateMatricesForJacSolve, so the forward
+        // Jacobian's copies can hold another state's derivatives -- which for a
+        // row whose derivative depends on the state is a wrong gradient beside
+        // a correct G, the failure the "both or neither" rule exists to stop.
+        void addBoundaryRowJacobian(DGSoln const &Y, Time t, BoundarySide side,
+                                    Matrix &CG, Matrix &H) const;
         // Refuses an end whose rows leave a combination of traces undetermined,
         // and warns of a linear one that is anti-dissipative. At the state the
         // run starts from, since a hook row's derivative depends on it.

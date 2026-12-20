@@ -2423,49 +2423,56 @@ void SystemSolver::addBoundaryRows(DGSoln const &Y, Time t, DGSoln &res, bool ti
 // Dirichlet variable's trace are left out: that trace is not an unknown.
 void SystemSolver::applyBoundaryRowJacobian(DGSoln const &Y, Time t)
 {
-    const Index blk = nVars * (k + 1);
-    const Index sigCol = 0, qCol = blk, auxCol = 3 * blk;
     for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
     {
         if (!problem->hasGeneralBoundary(side))
             continue;
         const BoundaryFace f = boundaryFace(side);
-        Interval const &I(grid[f.cell]);
-        Eigen::Matrix<double, 1, Eigen::Dynamic> phi(k + 1);
-        for (Index j = 0; j < k + 1; j++)
-            phi(j) = y.getBasis().Evaluate(I, j, f.x);
+        addBoundaryRowJacobian(Y, t, side, CG_cellwise[f.cell], H_jac_cellwise[f.cell]);
+    }
+}
 
-        const State face = boundaryFaceState(Y, side, t);
-        const BoundaryRowJacobian J = boundaryRowJacobian(face, side, t);
+// See the declaration. The rows of one general end, into trace blocks the
+// caller owns.
+void SystemSolver::addBoundaryRowJacobian(DGSoln const &Y, Time t, BoundarySide side,
+                                          Matrix &CG, Matrix &H) const
+{
+    const Index blk = nVars * (k + 1);
+    const Index sigCol = 0, qCol = blk, auxCol = 3 * blk;
+    const BoundaryFace f = boundaryFace(side);
+    Interval const &I(grid[f.cell]);
+    Eigen::Matrix<double, 1, Eigen::Dynamic> phi(k + 1);
+    for (Index j = 0; j < k + 1; j++)
+        phi(j) = y.getBasis().Evaluate(I, j, f.x);
 
-        Matrix &CG = CG_cellwise[f.cell];
-        Matrix &H = H_jac_cellwise[f.cell];
-        for (Index r = 0; r < nVars; r++)
+    const State face = boundaryFaceState(Y, side, t);
+    const BoundaryRowJacobian J = boundaryRowJacobian(face, side, t);
+
+    for (Index r = 0; r < nVars; r++)
+    {
+        auto const &bc = problem->boundaryCondition(side, r);
+        if (!bc.isGeneral())
+            continue;
+        const Index row = 2 * r + f.side;
+        const bool trace = bc.kind == BoundaryKind::TraceRow;
+        const double scale = trace ? 1.0 : f.normal;
+        if (trace)
         {
-            auto const &bc = problem->boundaryCondition(side, r);
-            if (!bc.isGeneral())
-                continue;
-            const Index row = 2 * r + f.side;
-            const bool trace = bc.kind == BoundaryKind::TraceRow;
-            const double scale = trace ? 1.0 : f.normal;
-            if (trace)
-            {
-                CG.row(row).setZero();
-                H.row(row).setZero();
-            }
-            for (Index j = 0; j < nVars; j++)
-            {
-                if (!problem->isBoundaryDirichlet(side, j))
-                    H(row, 2 * j + f.side) += scale * J.lambda(r, j);
-                if (trace)
-                    continue;
-                CG.block(row, qCol + j * (k + 1), 1, k + 1) += scale * J.q(r, j) * phi;
-                CG.block(row, sigCol + j * (k + 1), 1, k + 1) += scale * J.sigma(r, j) * phi;
-            }
-            if (!trace)
-                for (Index a = 0; a < nAux; a++)
-                    CG.block(row, auxCol + a * (k + 1), 1, k + 1) += scale * J.aux(r, a) * phi;
+            CG.row(row).setZero();
+            H.row(row).setZero();
         }
+        for (Index j = 0; j < nVars; j++)
+        {
+            if (!problem->isBoundaryDirichlet(side, j))
+                H(row, 2 * j + f.side) += scale * J.lambda(r, j);
+            if (trace)
+                continue;
+            CG.block(row, qCol + j * (k + 1), 1, k + 1) += scale * J.q(r, j) * phi;
+            CG.block(row, sigCol + j * (k + 1), 1, k + 1) += scale * J.sigma(r, j) * phi;
+        }
+        if (!trace)
+            for (Index a = 0; a < nAux; a++)
+                CG.block(row, auxCol + a * (k + 1), 1, k + 1) += scale * J.aux(r, a) * phi;
     }
 }
 
@@ -4793,12 +4800,6 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
                                "field. Couple it (\"reduced\") or the field model (\"coupled\").");
     if (nScalars > 0 && (fieldModel || equilibriumModel))
         throw std::logic_error(scalarGeometryAdjointRefusal());
-    // The transposed operator below is built from the static trace blocks,
-    // which hold none of a general end's rows; transposing it would give a
-    // gradient wrong by the boundary's share beside a correct G.
-    if (problem->hasGeneralBoundary())
-        throw std::logic_error("No adjoint can be solved with a TraceRow or FluxRow boundary yet: the adjoint "
-                               "operator does not carry a general end's rows.");
     if (reducedCoupling() && !src.reduced.valid)
         throw std::logic_error("The derivatives the adjoint operator is assembled from carry no tier-1 "
                                "blocks: whatever recorded them has to build them beside the transport "
@@ -4815,6 +4816,18 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
     A2_transpose_cellwise.clear();
     Ag_transpose_cellwise.clear();
     adjointMXSolvers.resize(nCells);
+
+    // A general end's rows live in neither the static trace blocks nor,
+    // reliably, in the forward Jacobian's copies: this function is reached from
+    // a fresh adjointDerivativesAt, with no updateMatricesForJacSolve in
+    // between, so CG_cellwise and H_jac_cellwise may hold the derivatives of
+    // whatever state the last Newton step saw. The rows are therefore applied
+    // here, at yJac and jt, the state the rest of this operator is built at.
+    // H_cellwise is copied rather than written through: it is the residual's,
+    // and the forward path reads it.
+    adjoint_H_cellwise.clear();
+    if (problem->hasGeneralBoundary())
+        adjoint_H_cellwise = H_cellwise;
 
     GlobalDerivativeArray &dSigma_vals = src.dSigma;
     GlobalDerivativeArray &dSource_vals = src.dSource;
@@ -5017,6 +5030,15 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
         CG_vec.block(0, 0, 2 * nVars, nVars * (k + 1)) = Csigma_cellwise[i];
         CG_vec.block(0, nVars * (k + 1), 2 * nVars, nVars * (k + 1)) = Cq_cellwise[i];
         CG_vec.block(0, 2 * nVars * (k + 1), 2 * nVars, nVars * (k + 1)) = G;
+
+        // The transposed twin of applyBoundaryRowJacobian: a general end whose
+        // boundary cell is this one adds its rows' derivatives to CG and to the
+        // adjoint's own H before either is transposed. With one cell both ends
+        // land here, which is why this is a loop and not an if.
+        for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+            if (problem->hasGeneralBoundary(side) &&
+                boundaryFace(side).cell == static_cast<Index>(i))
+                addBoundaryRowJacobian(yJac, jt, side, CG_vec, adjoint_H_cellwise[i]);
 
         adjoint_CGBlocks.emplace_back(CG_vec.transpose());
 
@@ -5224,7 +5246,10 @@ void SystemSolver::factoriseAdjointTrace()
     {
         adjoint_SQU_0[i] = adjointMXSolvers[i].solve(adjoint_CGBlocks[i]);
 
-        const Matrix K_cell = H_cellwise[i].transpose() - adjoint_CEBlocks[i] * adjoint_SQU_0[i];
+        // assembleAdjointOperator fills adjoint_H_cellwise only where some end
+        // is general; without one this is H_cellwise, as it has always been.
+        Matrix const &H = adjoint_H_cellwise.empty() ? H_cellwise[i] : adjoint_H_cellwise[i];
+        const Matrix K_cell = H.transpose() - adjoint_CEBlocks[i] * adjoint_SQU_0[i];
 
         scatterTraceBlock(adjoint_K_banded, i, K_cell);
     }
