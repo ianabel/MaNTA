@@ -3378,12 +3378,24 @@ class SystemSolver
         bool restartWasProjected = false;
         double initial_residual_norm = std::numeric_limits<double>::quiet_NaN();
         bool calcICRan = false;
-        // What IDA had counted when initialize() handed it the consistent
-        // algebraic derivatives: IDAReInit clears IDA's counters, so without
-        // these the run's totals -- and anything asking whether IDACalcIC did
-        // any work -- would leave out the IDACalcIC that ran before it.
+        // What IDA had counted before each IDAReInit: IDAReInit clears IDA's
+        // counters, so without these the run's totals -- and anything asking
+        // whether IDACalcIC did any work -- would leave out the IDACalcIC that
+        // ran before the first one, and every segment before the last.
+        //
+        // There used to be exactly one reinit in a run, at t0, and these were
+        // assigned rather than added, which is the same thing from zero. An
+        // equilibrium that adapts reinitialises at every output time it moves
+        // the mesh at, so they are accumulated now, through
+        // accumulateCountersForReinit(), and the step count is carried too --
+        // it never was, so a second reinit would have reported only the steps
+        // since the last one as the run's total.
+        long idaStepsBeforeReinit = 0;
         long idaResidualEvalsBeforeReinit = 0;
         long idaJacobianSetupsBeforeReinit = 0;
+        // Add what IDA has counted so far to the three above. Call immediately
+        // before IDAReInit, never after: IDAReInit is what zeroes them.
+        void accumulateCountersForReinit();
         double steady_state_tol = 1e-3;
 
 #ifdef PHYSICS_DEBUG

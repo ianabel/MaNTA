@@ -401,4 +401,97 @@ BOOST_AUTO_TEST_CASE(the_adapt_count_is_reset_for_a_reused_solver)
 }
 
 
+// ------------------------------------------------- the time-march safe point --
+
+namespace
+{
+/// The run's own report, which is what a user reads and therefore what a
+/// counter lost across a reinit silently corrupts.
+long reported(std::string const &log, std::string const &label)
+{
+    const size_t at = log.find(label);
+    BOOST_REQUIRE_MESSAGE(at != std::string::npos, "the run never reported '" << label << "'");
+    const size_t colon = log.find(':', at);
+    BOOST_REQUIRE(colon != std::string::npos);
+    return std::stol(log.substr(colon + 1));
+}
+
+/// A march to tFinal, with the log it printed.
+std::string marchQuietly(SystemSolver &sys, double tFinal)
+{
+    CapturedOutput capture;
+    sys.runSolver(tFinal);
+    return capture.text();
+}
+} // namespace
+
+// The safe points are MEQ's: an accepted step at an output time. Not inside a
+// residual, not inside a Jacobian build, and never between a residual and the
+// Jacobian that linearises it -- which is what makes one generation's residual
+// and Jacobian a matched pair.
+BOOST_AUTO_TEST_CASE(a_march_adapts_only_at_output_times)
+{
+    auto r = makeAdaptRun();
+    r.model->behaviour = GenerationEquilibrium::Behaviour::Move;
+    r.sys->setOutputCadence(0.1);
+
+    marchQuietly(*r.sys, 0.3);
+
+    // One per output step, and each at an output time rather than at whatever
+    // internal step IDA happened to take.
+    BOOST_REQUIRE_EQUAL(r.model->adaptTimes.size(), 3u);
+    BOOST_TEST(r.model->adaptTimes[0] == 0.1, boost::test_tools::tolerance(1e-12));
+    BOOST_TEST(r.model->adaptTimes[1] == 0.2, boost::test_tools::tolerance(1e-12));
+    BOOST_TEST(r.model->adaptTimes[2] == 0.3, boost::test_tools::tolerance(1e-12));
+    BOOST_CHECK_EQUAL(r.sys->getEquilibriumAdapts(), 3);
+}
+
+// IDAReInit zeroes IDA's own counters, so a run that reinitialises mid-march
+// reports only its last segment unless what went before is carried. The
+// existing t0 site *assigns*, which is right exactly once from zero and wrong
+// the moment there is a second reinit; nothing accumulated the step count at
+// all. This compares the totals against the same run that never adapts: the
+// adapting run does at least as much work, so it must not report less.
+BOOST_AUTO_TEST_CASE(an_adapt_reinitialises_ida_and_keeps_the_counters)
+{
+    auto quiet = makeAdaptRun(4, 2, false);
+    quiet.sys->setOutputCadence(0.1);
+    const std::string quietLog = marchQuietly(*quiet.sys, 0.3);
+
+    auto moving = makeAdaptRun();
+    moving.model->behaviour = GenerationEquilibrium::Behaviour::Move;
+    moving.sys->setOutputCadence(0.1);
+    const std::string movingLog = marchQuietly(*moving.sys, 0.3);
+
+    BOOST_REQUIRE_EQUAL(moving.sys->getEquilibriumAdapts(), 3);
+
+    for (char const *label : {"Total Number of Timesteps", "Total Number of Residual Evaluations",
+                              "Total Number of Jacobian Computations"})
+    {
+        const long without = reported(quietLog, label);
+        const long with = reported(movingLog, label);
+        BOOST_TEST_MESSAGE(label << ": " << without << " without adapts, " << with << " with");
+        BOOST_TEST(with >= without);
+    }
+}
+
+// IDAReInit sets nst = 0, and IDA always calls its linear setup on the step
+// after that (ida.c). So the Jacobian a step takes after an adapt is built on
+// the generation that step is being taken in, which is the whole point of
+// reinitialising rather than letting the march continue.
+BOOST_AUTO_TEST_CASE(an_adapt_is_followed_by_a_jacobian_setup)
+{
+    auto quiet = makeAdaptRun(4, 2, false);
+    quiet.sys->setOutputCadence(0.1);
+    const long without = reported(marchQuietly(*quiet.sys, 0.3), "Total Number of Jacobian Computations");
+
+    auto moving = makeAdaptRun();
+    moving.model->behaviour = GenerationEquilibrium::Behaviour::Move;
+    moving.sys->setOutputCadence(0.1);
+    const long with = reported(marchQuietly(*moving.sys, 0.3), "Total Number of Jacobian Computations");
+
+    // Three adapts, three reinits, at least one forced setup each.
+    BOOST_TEST(with >= without + 3);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
