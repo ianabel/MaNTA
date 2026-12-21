@@ -358,9 +358,13 @@ class EquilibriumModel(_core.EquilibriumModel):
     state beside MaNTA's restart file. ``Adapt`` is offered only under
     ``AdaptEquilibrium``, and only at a safe point; raise from it if this
     model's own configuration is not adaptive. ``WriteRestart`` is called
-    only when the class sets ``writes_restart = True`` -- handing the
-    model the equilibrium at the restart state costs a solve, which a
-    model with nothing to carry must not pay.
+    only when the spec says ``writesRestart`` -- handing the model the
+    equilibrium at the restart state costs a solve, which a model with
+    nothing to carry must not pay. Setting ``writes_restart = True`` on the
+    class is enough when you let this class build the spec; a model that
+    passes its own must put ``writesRestart=True`` in it, and a class
+    attribute contradicting an explicit spec is refused rather than
+    dropped.
     """
 
     geometry = ()
@@ -384,5 +388,19 @@ class EquilibriumModel(_core.EquilibriumModel):
                 name=cls.name,
                 response=cls.response,
                 writesRestart=cls.writes_restart,
+            )
+        elif type(self).writes_restart and not spec.writesRestart:
+            # Reported by MEQ. An explicit spec is authoritative, as it is for
+            # geometry, label, name and response -- but those are visible when
+            # dropped (a wrong file name, a missing slot), and this one is not:
+            # its only symptom is WriteRestart never being called, on a model
+            # that plainly meant it to be. Refuse the contradiction rather than
+            # guess which half was meant.
+            raise TypeError(
+                f"{type(self).__name__} sets writes_restart = True, but the "
+                f"EquilibriumSpec it passes to super().__init__() has "
+                f"writesRestart = False, and the spec is what MaNTA reads. "
+                f"WriteRestart would never be called. Pass "
+                f"writesRestart=True in the spec, or drop the class attribute."
             )
         super().__init__(spec)

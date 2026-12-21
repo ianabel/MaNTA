@@ -903,7 +903,39 @@ PYBIND11_MODULE(_manta, m) {
       .def_property_readonly("nGeometry", &EquilibriumModel::nGeometry)
       .def("responseStep", &EquilibriumModel::responseStep)
       .def("setTolerances", &EquilibriumModel::setTolerances, py::arg("relative"), py::arg("absolute"))
-      .def("resetForRun", &EquilibriumModel::resetForRun);
+      .def("resetForRun", &EquilibriumModel::resetForRun)
+      // Discoverability stubs for the two optional AS-4 hooks (MEQ asked: nothing
+      // on the class said they existed, so an adapter could not ask and a Python
+      // author had only the docstring). They match the C++ defaults exactly --
+      // Adapt says nothing moved, WriteRestart writes nothing -- and are never
+      // what the solver reaches: py::get_override returns nothing when the
+      // attribute resolves to a cpp_function, so a model that defines no Adapt
+      // still falls through to EquilibriumModel::Adapt, and one that defines it
+      // in Python still overrides. They take py::object rather than the real
+      // types because Equilibrium reaches Python only as the opaque object the
+      // model itself returned; binding the C++ signature would need a caster for
+      // a type that deliberately has none.
+      //
+      // Note these are on the base, so `"Adapt" in vars(SomeModel)` is still
+      // False -- as it is for Solve, which has worked since tier 0. dir() walks
+      // the MRO; vars() does not.
+      .def(
+          "Adapt",
+          [](EquilibriumModel &, py::object, py::object, py::object, py::object, double)
+          { return py::none(); },
+          py::arg("equilibrium"), py::arg("states"), py::arg("points"), py::arg("weights"),
+          py::arg("t"),
+          "Offered a safe point to move the model's own mesh at, under "
+          "AdaptEquilibrium. Return the equilibrium on the new mesh, or the one you "
+          "were handed (or None) to say nothing moved. Raise if this model's own "
+          "configuration is not adaptive. The base says nothing moved.")
+      .def(
+          "WriteRestart", [](EquilibriumModel &, py::object, std::string const &) {},
+          py::arg("equilibrium"), py::arg("path"),
+          "Write the model's own state beside MaNTA's restart file, at the given "
+          "path. Called only when the spec sets writesRestart, since handing the "
+          "model the equilibrium at the restart state can cost a solve. The base "
+          "writes nothing.");
 
   m.def("registerEquilibriumModel", &EquilibriumModels::RegisterEquilibriumModel, py::arg("name"),
         py::arg("factory"),

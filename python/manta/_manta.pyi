@@ -219,6 +219,14 @@ class BoundarySide:
     def value(self) -> int:
         ...
 class EquilibriumModel:
+    def Adapt(self, equilibrium: typing.Any, states: typing.Any, points: typing.Any, weights: typing.Any, t: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        Offered a safe point to move the model's own mesh at, under AdaptEquilibrium. Return the equilibrium on the new mesh, or the one you were handed (or None) to say nothing moved. Raise if this model's own configuration is not adaptive. The base says nothing moved.
+        """
+    def WriteRestart(self, equilibrium: typing.Any, path: str) -> None:
+        """
+        Write the model's own state beside MaNTA's restart file, at the given path. Called only when the spec sets writesRestart, since handing the model the equilibrium at the restart state can cost a solve. The base writes nothing.
+        """
     def __init__(self, spec: EquilibriumSpec) -> None:
         ...
     def resetForRun(self) -> None:

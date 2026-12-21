@@ -164,3 +164,102 @@ def test_a_python_model_without_writes_restart_is_not_asked():
     run(stem, model, True)
     assert not os.path.exists(stem + ".restart.thetapinch.nc")
     remove_output(stem)
+
+
+# ------------------------------------------------------- discoverability --
+
+
+def test_the_optional_hooks_are_discoverable():
+    """``dir()`` finds Adapt and WriteRestart, as it finds resetForRun.
+
+    Reported by MEQ: nothing on the class said these hooks existed, so a
+    Python author had only the docstring to go by and an adapter could not
+    ask. They are bound as no-op stubs matching the C++ defaults -- Adapt
+    returns None (nothing moved), WriteRestart writes nothing.
+
+    Note for a caller writing such a probe: these are on the *base* class,
+    so ``"Adapt" in vars(manta.EquilibriumModel)`` is still False, exactly
+    as it is for ``Solve``. ``dir()`` walks the MRO; ``vars()`` does not.
+    """
+    assert "Adapt" in dir(MaNTA.EquilibriumModel)
+    assert "WriteRestart" in dir(MaNTA.EquilibriumModel)
+    # ...and the same is true of the hooks that were always there, which is
+    # why a vars() probe is the wrong shape for this API.
+    assert "resetForRun" in dir(MaNTA.EquilibriumModel)
+
+
+def test_the_base_hooks_are_no_ops():
+    """Calling them on the base says 'nothing moved' and writes nothing."""
+    model = PythonPressureBalance(boundaries())
+    assert model.Adapt(None, None, None, None, 0.0) is None
+    model.WriteRestart(None, "/nonexistent/path/that/is/never/opened.nc")
+
+
+def test_binding_the_stubs_did_not_break_the_fall_through():
+    """The stub must not be mistaken for an override.
+
+    ``py::get_override`` returns nothing when the attribute resolves to a
+    cpp_function, so a model that defines no Adapt still reaches the C++
+    default rather than the stub. If that ever broke, the solver would call
+    a Python no-op at every safe point instead of falling through.
+    """
+    model = Keeps(boundaries())
+    stem = "adapt_fallthrough"
+    remove_output(stem)
+    run(stem, model, True)
+    assert model.adapts > 0          # Keeps defines Adapt: still overridden
+    remove_output(stem)
+
+    plain = PythonPressureBalance(boundaries())
+    stem = "adapt_fallthrough_plain"
+    remove_output(stem)
+    run(stem, plain, True)           # defines none: must not raise
+    remove_output(stem)
+
+
+def test_a_spec_that_drops_a_class_level_writes_restart_is_refused():
+    """Reported by MEQ, and a defect in what MaNTA shipped.
+
+    ``cls.writes_restart`` was read only when ``spec`` is None, so a model
+    that set the attribute *and* passed its own spec -- which is what
+    meq.manta.model() does -- dropped it in silence, and the only symptom
+    was WriteRestart never being called. The documentation told authors to
+    set the attribute, which made it worse.
+
+    An explicit spec stays authoritative, as it is for geometry, label,
+    name and response. What is refused is the contradiction: the class
+    saying it writes a restart and the spec it passes saying it does not.
+    """
+    spec = MaNTA.EquilibriumSpec(
+        geometry=list(PythonPressureBalance.geometry),
+        label=PythonPressureBalance.label,
+        name=PythonPressureBalance.name,
+    )
+    assert spec.writesRestart is False
+
+    class Contradicts(PythonPressureBalance):
+        writes_restart = True
+
+        def __init__(self):
+            MaNTA.EquilibriumModel.__init__(self, spec)
+
+    with pytest.raises(TypeError, match="writes_restart"):
+        Contradicts()
+
+
+def test_a_spec_that_agrees_is_accepted():
+    """MEQ's own fix: the attribute kept and writesRestart=True in the spec."""
+    spec = MaNTA.EquilibriumSpec(
+        geometry=list(PythonPressureBalance.geometry),
+        label=PythonPressureBalance.label,
+        name=PythonPressureBalance.name,
+        writesRestart=True,
+    )
+
+    class Agrees(PythonPressureBalance):
+        writes_restart = True
+
+        def __init__(self):
+            MaNTA.EquilibriumModel.__init__(self, spec)
+
+    assert Agrees().spec.writesRestart is True
