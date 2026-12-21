@@ -82,6 +82,7 @@ struct SolverConfig
     bool                     EstimateDiscretisationError;
     unsigned int             MaxContinuationSteps;
     unsigned int             NewtonMaxIterations;
+    bool                     AdaptEquilibrium;
     unsigned int             NewtonJacobianReuse;
     double                   NewtonStepTolerance;
     std::string              NewtonScaling;

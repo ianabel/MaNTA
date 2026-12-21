@@ -76,6 +76,8 @@ void SystemSolver::initialize()
 	equilibriumSolves = 0;
 	outputEquilibriumCache = {};
 	outputEquilibriumSolves = 0;
+	// RF_cellwise: a run changes this, so a reused solver must not inherit it.
+	equilibriumAdapts = 0;
 	// Tier 1's blocks hold an equilibrium of the last run's; nothing may read
 	// them before this run's first Jacobian build.
 	reducedBlocks = {};
@@ -105,6 +107,19 @@ void SystemSolver::initialize()
 				"absolute, a thousandth of the run's tolerances; its error will reach every residual.",
 				equilibriumModel->getSpec().name, 1e-3 * rtol, absolute);
 	}
+
+	// AdaptEquilibrium needs something to adapt. Knowable before anything is
+	// allocated, so refused here rather than at the first output time -- which
+	// on the runs this is for is hours in. A field model is not an alternative:
+	// tier 2 carries its unknowns in the DAE vector and has no Adapt.
+	if (adaptEquilibriumAtSafePoints && !equilibriumModel)
+		throw std::invalid_argument(
+			fieldModel
+				? "AdaptEquilibrium is set, but this run's source of geometry is a field model, "
+				  "which has no Adapt: its unknowns are in the solution vector. Only an "
+				  "EquilibriumModel adapts."
+				: "AdaptEquilibrium is set, but no equilibrium model is attached: there is "
+				  "nothing to adapt. Set EquilibriumModel, or drop AdaptEquilibrium.");
 
 	// No adjoint through a source of geometry with global scalars. The forward
 	// Jacobian carries the scalar rows' coupling through the geometry, but the

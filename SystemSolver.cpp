@@ -384,6 +384,63 @@ Equilibrium const &SystemSolver::outputEquilibriumAt(DGSoln const &Y, Time t)
     return *outputEquilibriumCache.eq;
 }
 
+// MEQ's AS-4 (MANTA-ADAPTIVE-SESSION-REQUESTS-FROM-MEQ.md). See the
+// declaration for where this may be called from.
+//
+// The fix-up is three things, not one, and the first of them is the subtle one.
+//
+// equilibriumCache is *replaced* with (Y, t, the adapted equilibrium), not
+// dropped. The key is the state's bytes and the time; it carries no mesh
+// generation. An adapt moves the mesh at a state that did not move, so after a
+// mere drop the next lookup at the same Y would miss, solve again -- from a
+// null warm start, since the drop took that too -- and charge the run an
+// equilibrium solve for a state it already has the answer to. Replacing it
+// costs nothing and is what the model's return value is for.
+//
+// outputEquilibriumCache is dropped: at an output-time adapt it is the cache
+// most likely to hold the old generation at this very Y, because the adapt was
+// taken from it.
+//
+// reducedBlocks is dropped: it holds a shared_ptr to the equilibrium its blocks
+// were built on, and tier 1's response at an equilibrium of a superseded
+// generation is meaningless (MEQ refuses one by name, which is a backstop this
+// should never reach).
+//
+// Everything is built into locals first, so that a throw out of Adapt -- which
+// is how MEQ reports a session that is not adaptive -- leaves every cache
+// exactly as it was.
+bool SystemSolver::adaptEquilibrium(DGSoln const &Y, Time t)
+{
+    if (!equilibriumModel || !adaptEquilibriumAtSafePoints)
+        return false;
+
+    // The equilibrium at this state, from whichever cache holds it; at a safe
+    // point one of them does, and outputEquilibriumAt is the lookup that tries
+    // both before solving.
+    Equilibrium const &here = outputEquilibriumAt(Y, t);
+
+    std::unique_ptr<Equilibrium> next =
+        equilibriumModel->Adapt(here, geometryInputAt(Y), Y.getPoints(),
+                                integrator.integrationWeights(Y.getBasis(), grid), t);
+    if (!next)
+        return false;
+
+    const size_t n = static_cast<size_t>(nCells) * static_cast<size_t>((3 * nVars + nAux) * (k + 1));
+    EquilibriumCache adapted;
+    adapted.input.assign(Y.data(), Y.data() + n);
+    adapted.t = t;
+    adapted.eq = std::move(next);
+
+    equilibriumCache = std::move(adapted);
+    outputEquilibriumCache = {};
+    reducedBlocks = {};
+    ++equilibriumAdapts;
+
+    logmsg<LOG_LEVEL::INFO>("The equilibrium model '{}' adapted its mesh at t = {:g} (adapt {}).",
+                            equilibriumModel->getSpec().name, t, equilibriumAdapts);
+    return true;
+}
+
 void SystemSolver::geometryAt(VectorRef out, DGSoln const &Y, Position x, Time t)
 {
     if (fieldModel)

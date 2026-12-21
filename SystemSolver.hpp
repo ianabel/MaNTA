@@ -1493,6 +1493,18 @@ class SystemSolver
         // state the solve itself had not reached: output, diagnostics.
         long getOutputEquilibriumSolves() const { return outputEquilibriumSolves; };
 
+        // MEQ's AS-4. Whether the solver offers the equilibrium model a safe
+        // point to move its own mesh at (EquilibriumModel::Adapt). Off by
+        // default, and deliberately not inferred from the model: a model whose
+        // own configuration is not adaptive is entitled to throw when asked, so
+        // a solver that asked unbidden would break every non-adaptive coupled
+        // run. initialize() refuses it with no equilibrium model attached.
+        void setAdaptEquilibrium(bool on) { adaptEquilibriumAtSafePoints = on; };
+        bool getAdaptEquilibrium() const { return adaptEquilibriumAtSafePoints; };
+        // Adapts this run that moved the mesh. A call that returned null -- the
+        // model kept its mesh -- is not one of these.
+        long getEquilibriumAdapts() const { return equilibriumAdapts; };
+
         // Why no adjoint is solved for a system with global scalars and a
         // source of geometry. geometrySourceFor refuses a configured run with
         // it, initialize() a solver configured through the API, and
@@ -3100,6 +3112,24 @@ class SystemSolver
         Equilibrium const &outputEquilibriumAt(DGSoln const &Y, Time t);
         EquilibriumCache outputEquilibriumCache;
         long outputEquilibriumSolves = 0;
+
+        // MEQ's AS-4: offer the model a safe point to move its own mesh at.
+        //
+        // **Only from a safe point** -- an accepted step at an output time
+        // (Solver.cpp's march loop), or the start of a resumed steady slice
+        // (SteadyState.cpp). Never from a residual, a Jacobian build,
+        // IDACalcIC or KINSOL, so an adapt can never fall between a residual
+        // and the Jacobian that linearises it.
+        //
+        // Returns true when the mesh moved, and then the caller must also
+        // discard what *it* built on the old equilibrium: in a time march
+        // IDA's factorisation, through consistentAlgebraicDerivatives and
+        // IDAReInit; in a steady solve the kept Newton factorisation. What
+        // this function itself discards is everything the solver holds -- see
+        // its definition for why the cache is replaced rather than dropped.
+        bool adaptEquilibrium(DGSoln const &Y, Time t);
+        bool adaptEquilibriumAtSafePoints = false;
+        long equilibriumAdapts = 0;
 
         // The refusals setFieldModel and setEquilibriumModel share: a case that
         // reads no geometry, an output group colliding with a name the file
