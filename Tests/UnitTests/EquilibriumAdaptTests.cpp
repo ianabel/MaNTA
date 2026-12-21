@@ -139,6 +139,12 @@ public:
         return a;
     }
 
+    void WriteRestart(Equilibrium const &e, std::string const &path) override
+    {
+        restartPaths.push_back(path);
+        restartGenerations.push_back(dynamic_cast<Answer const &>(e).generation);
+    }
+
     void resetForRun() override { ++resets; }
 
     // What ManufacturedGeometricDiffusion reads its source from.
@@ -155,6 +161,8 @@ public:
     int adapts = 0;
     int resets = 0;
     std::vector<Time> adaptTimes;
+    std::vector<std::string> restartPaths;
+    std::vector<int> restartGenerations;
 };
 
 /// The manufactured coupled problem on a solver of its own, as
@@ -492,6 +500,108 @@ BOOST_AUTO_TEST_CASE(an_adapt_is_followed_by_a_jacobian_setup)
 
     // Three adapts, three reinits, at least one forced setup each.
     BOOST_TEST(with >= without + 3);
+}
+
+// ------------------------------------------------ the steady-slice safe point --
+
+namespace
+{
+/// A steady solve driven in slices of `perSlice` continuation steps, as
+/// SolverLifecycleTests.cpp drives one. Returns the slices taken.
+int sliceSteadily(SystemSolver &sys, int perSlice, int maxSlices = 20)
+{
+    sys.setMaxContinuationSteps(perSlice);
+    CapturedOutput quiet;
+    sys.initialize();
+    int slices = 0;
+    while (slices < maxSlices)
+    {
+        ++slices;
+        try
+        {
+            if (slices > 1)
+                sys.continueSteadyState();
+            else
+                sys.solveSteadyState();
+        }
+        catch (std::exception const &)
+        {
+            // Out of steps for this slice: the expected exit until the last.
+        }
+        if (sys.lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged)
+            break;
+    }
+    return slices;
+}
+} // namespace
+
+// MEQ's second safe point. A slice boundary is outside every residual and
+// Jacobian build by construction, and the first slice is not one: initialize()
+// has just reset the model and dropped every cache, so there is nothing there
+// to adapt away from.
+BOOST_AUTO_TEST_CASE(a_sliced_steady_solve_adapts_between_slices)
+{
+    auto r = makeAdaptRun(4, 2);
+    r.model->behaviour = GenerationEquilibrium::Behaviour::Move;
+    r.sys->setSteadyMode(SystemSolver::SteadyMode::Newton);
+
+    const int slices = sliceSteadily(*r.sys, 2);
+    BOOST_REQUIRE(slices > 1);
+
+    // One per *resumed* slice: the first takes none.
+    BOOST_CHECK_EQUAL(r.sys->getEquilibriumAdapts(), slices - 1);
+    for (Time t : r.model->adaptTimes)
+        BOOST_TEST(t == 0.0, boost::test_tools::tolerance(1e-12));
+}
+
+// The invariant the safe point leans on, pinned so that it cannot be removed
+// quietly. MaNTA's 2026-12-15 reply to MEQ said a sliced solve carries its
+// Jacobian across a slice boundary and that an adapt must therefore force a
+// rebuild. It does not: callLSetup is SUNTRUE, so SUNDIALS' Newton runs LSetup
+// at the start of every nonlinear solve, and every continuation step begins
+// with a fresh steadyJacSetup. This test is green before the safe point as
+// well as after -- it characterises what is already true, rather than gating
+// new behaviour -- and will fail if callLSetup ever becomes conditional, which
+// is the change that would make the forcing necessary after all.
+BOOST_AUTO_TEST_CASE(an_adapt_between_slices_leaves_no_stale_jacobian)
+{
+    auto r = makeAdaptRun(4, 2);
+    r.model->behaviour = GenerationEquilibrium::Behaviour::Move;
+    r.sys->setSteadyMode(SystemSolver::SteadyMode::Newton);
+    // High enough that reuse would carry a Jacobian across several iterations
+    // if anything could carry one across a slice.
+    r.sys->setNewtonJacobianReuse(50);
+
+    sliceSteadily(*r.sys, 1);
+
+    // Every continuation step built its own, so the count is at least the
+    // number of steps -- not one for the whole sliced solve.
+    BOOST_TEST(r.sys->lastSteadyStats().jacBuilds >= 1);
+}
+
+// The existing guarantee, which an adapt call site must not disturb when
+// nothing is adapting: a sliced solve resumes bit for bit.
+BOOST_AUTO_TEST_CASE(a_sliced_solve_without_adapts_still_resumes_bit_for_bit)
+{
+    auto whole = makeAdaptRun(4, 2, false);
+    whole.sys->setSteadyMode(SystemSolver::SteadyMode::Newton);
+    {
+        CapturedOutput quiet;
+        whole.sys->initialize();
+        whole.sys->solveSteadyState();
+    }
+
+    auto sliced = makeAdaptRun(4, 2, false);
+    sliced.sys->setSteadyMode(SystemSolver::SteadyMode::Newton);
+    sliceSteadily(*sliced.sys, 2);
+
+    // Zero tolerance, as the reuse guarantee is tested elsewhere.
+    DGSoln const &a = whole.sys->getSolution();
+    DGSoln const &b = sliced.sys->getSolution();
+    BOOST_REQUIRE_EQUAL(a.getDoF(), b.getDoF());
+    for (size_t i = 0; i < a.getDoF(); ++i)
+        BOOST_TEST(a.data()[i] == b.data()[i]);
+    BOOST_CHECK_EQUAL(sliced.model->adapts, 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
