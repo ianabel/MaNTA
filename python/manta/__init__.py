@@ -350,12 +350,24 @@ class EquilibriumModel(_core.EquilibriumModel):
     manta.EquilibriumResponse.Model``; ``responseStep()``, the relative step of
     the differenced response; ``setTolerances(relative, absolute)``;
     ``resetForRun()``. ``docs/field_coupling.rst`` has the contract.
+
+    A model with a mesh of its own may also define ``Adapt(equilibrium,
+    states, points, weights, t)``, returning the equilibrium on its new
+    mesh or ``equilibrium`` itself when nothing moved, and
+    ``WriteRestart(equilibrium, path)``, which writes the model's own
+    state beside MaNTA's restart file. ``Adapt`` is offered only under
+    ``AdaptEquilibrium``, and only at a safe point; raise from it if this
+    model's own configuration is not adaptive. ``WriteRestart`` is called
+    only when the class sets ``writes_restart = True`` -- handing the
+    model the equilibrium at the restart state costs a solve, which a
+    model with nothing to carry must not pay.
     """
 
     geometry = ()
     label = ""
     name = "Field"
     response = EquilibriumResponse.Differenced
+    writes_restart = False
 
     def __init__(self, spec=None):
         if spec is None:
@@ -371,5 +383,6 @@ class EquilibriumModel(_core.EquilibriumModel):
                 label=cls.label,
                 name=cls.name,
                 response=cls.response,
+                writesRestart=cls.writes_restart,
             )
         super().__init__(spec)

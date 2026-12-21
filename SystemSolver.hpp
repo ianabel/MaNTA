@@ -1493,6 +1493,18 @@ class SystemSolver
         // state the solve itself had not reached: output, diagnostics.
         long getOutputEquilibriumSolves() const { return outputEquilibriumSolves; };
 
+        // MEQ's AS-4. Whether the solver offers the equilibrium model a safe
+        // point to move its own mesh at (EquilibriumModel::Adapt). Off by
+        // default, and deliberately not inferred from the model: a model whose
+        // own configuration is not adaptive is entitled to throw when asked, so
+        // a solver that asked unbidden would break every non-adaptive coupled
+        // run. initialize() refuses it with no equilibrium model attached.
+        void setAdaptEquilibrium(bool on) { adaptEquilibriumAtSafePoints = on; };
+        bool getAdaptEquilibrium() const { return adaptEquilibriumAtSafePoints; };
+        // Adapts this run that moved the mesh. A call that returned null -- the
+        // model kept its mesh -- is not one of these.
+        long getEquilibriumAdapts() const { return equilibriumAdapts; };
+
         // Why no adjoint is solved for a system with global scalars and a
         // source of geometry. geometrySourceFor refuses a configured run with
         // it, initialize() a solver configured through the API, and
@@ -3101,6 +3113,24 @@ class SystemSolver
         EquilibriumCache outputEquilibriumCache;
         long outputEquilibriumSolves = 0;
 
+        // MEQ's AS-4: offer the model a safe point to move its own mesh at.
+        //
+        // **Only from a safe point** -- an accepted step at an output time
+        // (Solver.cpp's march loop), or the start of a resumed steady slice
+        // (SteadyState.cpp). Never from a residual, a Jacobian build,
+        // IDACalcIC or KINSOL, so an adapt can never fall between a residual
+        // and the Jacobian that linearises it.
+        //
+        // Returns true when the mesh moved, and then the caller must also
+        // discard what *it* built on the old equilibrium: in a time march
+        // IDA's factorisation, through consistentAlgebraicDerivatives and
+        // IDAReInit; in a steady solve the kept Newton factorisation. What
+        // this function itself discards is everything the solver holds -- see
+        // its definition for why the cache is replaced rather than dropped.
+        bool adaptEquilibrium(DGSoln const &Y, Time t);
+        bool adaptEquilibriumAtSafePoints = false;
+        long equilibriumAdapts = 0;
+
         // The refusals setFieldModel and setEquilibriumModel share: a case that
         // reads no geometry, an output group colliding with a name the file
         // already holds (a scalar's among them), and a second source of
@@ -3318,6 +3348,10 @@ class SystemSolver
         // slice is stamped STEADY_STATE_TIME and whose physics is at t0.
         void WriteTimeslice(double tLabel, Time tEval);
         void WriteRestartFile(std::string const &fname, N_Vector const &Y, N_Vector const &dYdt, size_t nOut);
+        // The equilibrium model's own restart data, beside the file above:
+        // <base>.restart.<model name lowercased>.nc. Nothing without a model,
+        // and nothing from a model that has never solved. See its definition.
+        void writeModelRestart(std::string const &baseName);
         void WriteAdjoints();
 
         // The field model's own netCDF group: one time series per FieldDOF, one
@@ -3348,12 +3382,24 @@ class SystemSolver
         bool restartWasProjected = false;
         double initial_residual_norm = std::numeric_limits<double>::quiet_NaN();
         bool calcICRan = false;
-        // What IDA had counted when initialize() handed it the consistent
-        // algebraic derivatives: IDAReInit clears IDA's counters, so without
-        // these the run's totals -- and anything asking whether IDACalcIC did
-        // any work -- would leave out the IDACalcIC that ran before it.
+        // What IDA had counted before each IDAReInit: IDAReInit clears IDA's
+        // counters, so without these the run's totals -- and anything asking
+        // whether IDACalcIC did any work -- would leave out the IDACalcIC that
+        // ran before the first one, and every segment before the last.
+        //
+        // There used to be exactly one reinit in a run, at t0, and these were
+        // assigned rather than added, which is the same thing from zero. An
+        // equilibrium that adapts reinitialises at every output time it moves
+        // the mesh at, so they are accumulated now, through
+        // accumulateCountersForReinit(), and the step count is carried too --
+        // it never was, so a second reinit would have reported only the steps
+        // since the last one as the run's total.
+        long idaStepsBeforeReinit = 0;
         long idaResidualEvalsBeforeReinit = 0;
         long idaJacobianSetupsBeforeReinit = 0;
+        // Add what IDA has counted so far to the three above. Call immediately
+        // before IDAReInit, never after: IDAReInit is what zeroes them.
+        void accumulateCountersForReinit();
         double steady_state_tol = 1e-3;
 
 #ifdef PHYSICS_DEBUG
