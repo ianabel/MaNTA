@@ -6,6 +6,7 @@
 #include <sundials/sundials_types.h>  /* definition of type sunrealtype          */
 #include <toml.hpp>
 #include <algorithm>
+#include <cctype>
 #include <exception>
 #include <format>
 #include <fstream>
@@ -961,6 +962,36 @@ void SystemSolver::accumulateCountersForReinit()
 	idaJacobianSetupsBeforeReinit += setups;
 }
 
+// MEQ's AS-4 item 4. <base>.restart.<model name>.nc beside MaNTA's
+// <base>.restart.nc, with the name lowercased: this is a file name, not a
+// netCDF group name, and MEQ's driver points [MEQEquilibrium] RestartFile at
+// <base>.restart.meq.nc. Lowercasing is ASCII, so it does not depend on the
+// locale.
+//
+// The equilibrium handed over is the one at the state the restart file holds,
+// which is what makes the restart take no Newton step: outputEquilibriumAt
+// serves whichever cache is at (y, tret) and solves only if neither is -- at an
+// output time the last Solve may have been at a residual point instead.
+//
+// A model that has never solved is not asked. A run that reaches here has
+// always solved at least once, so the guard is for the paths that have not and
+// for anyone who moves this call; writeModelRestart is a function of its own so
+// that the guard can be reached from a test at all.
+void SystemSolver::writeModelRestart(std::string const &baseName)
+{
+	if (!equilibriumModel || !equilibriumModel->getSpec().writesRestart)
+		return;
+	if (!equilibriumCache.eq && !outputEquilibriumCache.eq)
+		return;
+
+	std::string name = equilibriumModel->getSpec().name;
+	std::transform(name.begin(), name.end(), name.begin(),
+	               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+	equilibriumModel->WriteRestart(outputEquilibriumAt(y, tret),
+	                              baseName + ".restart." + name + ".nc");
+}
+
 void SystemSolver::consistentAlgebraicDerivatives(N_Vector Yc, N_Vector dYdtc, Time tc)
 {
 	N_Vector ud = N_VClone(Yc), zero = N_VClone(Yc), F0 = N_VClone(Yc), Fa = N_VClone(Yc),
@@ -1495,7 +1526,12 @@ void SystemSolver::finishRun()
 	closeOutputFiles();
 
 	if (writeOutput)
+	{
 		WriteRestartFile(baseName + ".restart.nc", Y, dYdt, nOut);
+		// MEQ's AS-4 item 4: the model's own state beside MaNTA's, so that a
+		// restart resumes both and the model's first Solve takes no Newton step.
+		writeModelRestart(baseName);
+	}
 
 	// Leave yJac holding the *final* solution. It is the only copy that outlives
 	// destroySundials() -- `y` is a non-owning view over Y -- and it is what

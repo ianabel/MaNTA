@@ -90,7 +90,8 @@ public:
         : EquilibriumModel({.geometry = {{"g", "metric factor multiplying the diffusivity", "1"},
                                          {"gen", "the mesh generation this equilibrium is on", "1"}},
                             .label = "x",
-                            .name = "Generation"})
+                            .name = "Generation",
+                            .writesRestart = true})
     {
     }
 
@@ -602,6 +603,96 @@ BOOST_AUTO_TEST_CASE(a_sliced_solve_without_adapts_still_resumes_bit_for_bit)
     for (size_t i = 0; i < a.getDoF(); ++i)
         BOOST_TEST(a.data()[i] == b.data()[i]);
     BOOST_CHECK_EQUAL(sliced.model->adapts, 0);
+}
+
+// ------------------------------------------------- the model's own restart --
+
+namespace
+{
+void removeRun(std::string const &stem)
+{
+    for (char const *ext : {".nc", ".restart.nc", ".dat", ".restart.generation.nc",
+                            ".restart.Generation.nc"})
+        std::filesystem::remove(stem + ext);
+}
+} // namespace
+
+// MEQ writes its mesh and its iterate beside MaNTA's restart file, so that a
+// restart resumes the model's state too and its first Solve takes no Newton
+// step. The equilibrium handed over must be the one at the state the restart
+// file holds -- at an output time that is the output cache's, and the last
+// Solve may have been at a residual point instead.
+BOOST_AUTO_TEST_CASE(a_restart_write_calls_the_model_once_at_the_restart_state)
+{
+    removeRun("adapt_restart");
+    auto r = makeAdaptRun(4, 2, false);
+    r.sys->setInputFile("adapt_restart");
+    r.sys->setWriteOutput(true);
+    r.sys->setOutputCadence(0.1);
+
+    marchQuietly(*r.sys, 0.2);
+
+    BOOST_REQUIRE_EQUAL(r.model->restartPaths.size(), 1u);
+    // Lowercased: it is a file name, not a netCDF group name, and MEQ's driver
+    // reads <base>.restart.meq.nc. Red against the spec's name as given.
+    BOOST_TEST(r.model->restartPaths[0] == "adapt_restart.restart.generation.nc");
+    BOOST_CHECK_EQUAL(r.model->restartGenerations[0], 0);
+
+    removeRun("adapt_restart");
+}
+
+// No restart file, nothing to write beside.
+BOOST_AUTO_TEST_CASE(a_run_that_writes_no_output_calls_no_write_restart)
+{
+    auto r = makeAdaptRun(4, 2, false);
+    r.sys->setWriteOutput(false);
+    r.sys->setOutputCadence(0.1);
+
+    marchQuietly(*r.sys, 0.2);
+
+    BOOST_TEST(r.model->restartPaths.empty());
+}
+
+// A model is never handed a null equilibrium. Reached directly, because a run
+// that got as far as writing a restart file has always solved at least once;
+// the guard is for the paths that have not, and for anyone who moves the call.
+BOOST_AUTO_TEST_CASE(a_model_that_never_solved_is_not_asked_for_a_restart)
+{
+    auto r = makeAdaptRun(4, 2, false);
+    SystemSolver &sys = *r.sys;
+    sys.initialiseMatrices();
+
+    BOOST_REQUIRE(sys.equilibriumCache.eq == nullptr);
+    BOOST_REQUIRE(sys.outputEquilibriumCache.eq == nullptr);
+
+    BOOST_CHECK_NO_THROW(sys.writeModelRestart("never_solved"));
+    BOOST_TEST(r.model->restartPaths.empty());
+}
+
+// The regression this guard exists for. Writing a model's restart means handing
+// it the equilibrium at the restart state, and when neither cache is at that
+// state -- every run with WriteGeometry off, whose output path asked the model
+// for nothing -- getting one costs an equilibrium solve. A model with no
+// restart to write must not pay it: EquilibriumTests.cpp's
+// write_geometry_off_asks_nothing_for_output went red on exactly this.
+BOOST_AUTO_TEST_CASE(a_model_that_declares_no_restart_is_never_asked_and_costs_no_solve)
+{
+    removeRun("adapt_no_restart");
+    auto r = makeAdaptRun(4, 2, false);
+    r.sys->setInputFile("adapt_no_restart");
+    r.sys->setWriteOutput(true);
+    r.sys->setWriteGeometry(false);
+    r.sys->setOutputCadence(0.1);
+    // The spec is the model's own, so this is the model saying it has nothing
+    // to carry -- which is every model in the tree but MEQ's.
+    const_cast<EquilibriumSpec &>(r.model->getSpec()).writesRestart = false;
+
+    marchQuietly(*r.sys, 0.2);
+
+    BOOST_TEST(r.model->restartPaths.empty());
+    BOOST_CHECK_EQUAL(r.sys->getOutputEquilibriumSolves(), 0);
+
+    removeRun("adapt_no_restart");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

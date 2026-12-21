@@ -85,6 +85,20 @@ struct EquilibriumSpec
     std::string name = "Field";
     EquilibriumResponse response = EquilibriumResponse::Differenced;
 
+    /// Whether the model overrides WriteRestart and has state of its own to
+    /// carry across a restart (MEQ's mesh and iterate; AS-4 item 4).
+    ///
+    /// Declared as data rather than inferred from the override, for
+    /// `response`'s reason: a default that writes nothing looks from outside
+    /// exactly like one that does. It is load-bearing and not merely tidy.
+    /// Writing the model's restart means handing it the equilibrium at the
+    /// state the restart file holds, and if neither cache is at that state --
+    /// which is every run with WriteGeometry off, whose output path asked the
+    /// model for nothing -- that costs an equilibrium solve. A model with no
+    /// restart to write must not pay it, and
+    /// write_geometry_off_asks_nothing_for_output is the test that says so.
+    bool writesRestart = false;
+
     Index nGeometry() const { return static_cast<Index>(geometry.size()); }
 
     void validate() const

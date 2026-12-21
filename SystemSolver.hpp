@@ -3348,6 +3348,10 @@ class SystemSolver
         // slice is stamped STEADY_STATE_TIME and whose physics is at t0.
         void WriteTimeslice(double tLabel, Time tEval);
         void WriteRestartFile(std::string const &fname, N_Vector const &Y, N_Vector const &dYdt, size_t nOut);
+        // The equilibrium model's own restart data, beside the file above:
+        // <base>.restart.<model name lowercased>.nc. Nothing without a model,
+        // and nothing from a model that has never solved. See its definition.
+        void writeModelRestart(std::string const &baseName);
         void WriteAdjoints();
 
         // The field model's own netCDF group: one time series per FieldDOF, one
