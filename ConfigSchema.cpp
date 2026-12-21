@@ -137,7 +137,7 @@ const std::vector<Entry> &table()
          "(KINSOL's own default is 200; 20 is deliberate, because an inner solve only has to "
          "make progress). Under NewtonStep it caps the undamped solves only: a damped step is "
          "one iteration. Minimum 1."},
-        {"AdaptEquilibrium", {}, Type::Bool, Category::Solver, false, false, false,
+        {"AdaptEquilibrium", {}, Type::Bool, Category::FieldSelection, false, false, false,
          "Offer the equilibrium model a safe point to move its own mesh at, through its Adapt "
          "method: an accepted step at an output time, and the start of a resumed steady slice. "
          "Never inside a residual, a Jacobian build, IDACalcIC or KINSOL. Off by default and "

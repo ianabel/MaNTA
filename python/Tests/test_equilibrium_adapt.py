@@ -11,6 +11,8 @@ alone.
 adaptive is entitled to raise, so the solver never calls ``Adapt`` unbidden.
 """
 
+import os
+
 import numpy as np
 import pytest
 
@@ -107,3 +109,58 @@ def test_a_raising_adapt_reaches_the_caller():
     model = Raises(boundaries())
     with pytest.raises(Exception, match=r"\[adaptivity\]"):
         run("adapt_raises", model, True)
+
+
+# ---------------------------------------------- the model's own restart file --
+
+
+class Writes(PythonPressureBalance):
+    """A model with state of its own to carry across a restart, as MEQ has.
+
+    ``writes_restart`` is what makes the solver ask: a default WriteRestart
+    that writes nothing looks from outside exactly like one that does, and
+    getting the equilibrium at the restart state costs a solve.
+    """
+
+    writes_restart = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.restarts = []
+
+    def WriteRestart(self, equilibrium, path):
+        self.restarts.append(path)
+        with open(path, "w") as f:
+            f.write("mesh\n")
+
+
+def test_a_python_model_writes_its_own_restart():
+    """The hook MEQ's AS-4 item 4 needs, from the language MEQ writes in.
+
+    Without ``writes_restart`` reaching the C++ spec this never fires, and a
+    restart resumes MEQ from its opening mesh with no sign that anything was
+    missed.
+    """
+    model = Writes(boundaries())
+    stem = "adapt_py_restart"
+    remove_output(stem)
+    try:
+        run(stem, model, True)
+        assert model.restarts == [stem + ".restart.thetapinch.nc"], model.restarts
+        assert os.path.exists(stem + ".restart.thetapinch.nc")
+    finally:
+        for f in (stem + ".restart.thetapinch.nc",):
+            if os.path.exists(f):
+                os.remove(f)
+        remove_output(stem)
+
+
+def test_a_python_model_without_writes_restart_is_not_asked():
+    """The guard: a model with nothing to carry pays no equilibrium solve."""
+    model = PythonPressureBalance(boundaries())
+    assert model.spec.writesRestart is False
+    stem = "adapt_py_no_restart"
+    remove_output(stem)
+    run(stem, model, True)
+    assert not os.path.exists(stem + ".restart.thetapinch.nc")
+    remove_output(stem)

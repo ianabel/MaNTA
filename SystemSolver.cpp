@@ -434,6 +434,22 @@ bool SystemSolver::adaptEquilibrium(DGSoln const &Y, Time t)
     equilibriumCache = std::move(adapted);
     outputEquilibriumCache = {};
     reducedBlocks = {};
+    // Every other holder of the equilibrium just superseded, and for the same
+    // reason: each is keyed on the state's bytes with no mesh generation in the
+    // key, so at an unchanged state each would serve what it built on the mesh
+    // that has gone. Today both call paths happen to rewrite the forward record
+    // before anything reads it -- updateMatricesForJacSolve writes
+    // jacobianDerivatives unconditionally, and the steady path's LSetup runs
+    // first -- so no wrong answer is reachable through them. That is an accident
+    // of two call sites, not an invariant, and the adjoint half has no such
+    // accident protecting it: adjointDerivativesAt *does* reuse its record.
+    // CLAUDE.md: a stale block in the forward Jacobian only slows Newton, the
+    // same block in the adjoint is a silently wrong gradient beside a correct G.
+    jacobianDerivatives.reduced = {};
+    adjointDerivatives.reduced = {};
+    adjointReducedBlocks = {};
+    adjointSolutions.clear();
+    adjointSolutionState.clear();
     ++equilibriumAdapts;
 
     logmsg<LOG_LEVEL::INFO>("The equilibrium model '{}' adapted its mesh at t = {:g} (adapt {}).",

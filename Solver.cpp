@@ -915,37 +915,6 @@ double SystemSolver::weightedResidualNorm(double t, N_Vector Y_in, N_Vector dYdt
 	return norm;
 }
 
-// The algebraic components of y' at a consistent state. IDA_YA_YDP_INIT
-// computes algebraic values and differential derivatives and leaves the
-// algebraic derivatives where it found them, so a state IDACalcIC has just made
-// consistent still has z' = 0 -- which tells IDA's predictor those components
-// are not moving, and makes the first step's error estimate h |z'| rather than
-// h^2.
-//
-// What fixes z' is that every row of the residual stays zero along the
-// trajectory: d/dt F(t, y, y') = F_y y' + F_y' y'' + F_t = 0. The differential
-// derivatives u' are given, and nothing reads an algebraic y', so F_y' y'' is
-// F_y' u'' and the unknowns are u'' and z'. Where no algebraic row reads y' --
-// every case but a scalar constraint on du/dt -- the algebraic rows alone give
-// G_z z' = -G_t - G_u u', and u'' is a by-product. Where one does, as
-// ScalarTestLD3's controller reads dM/dt, its row reads u'' too, and u'' is
-// pinned by the differentiated differential rows; leaving them out, or setting
-// u'' to zero, gives a y' that contradicts its own constraint.
-//
-// The coupled Jacobian solve J(alpha) = F_y + alpha F_y' solves exactly this
-// system, up to O(1/alpha), with x_d = u' + u'' / alpha:
-//
-//   J(alpha) x = alpha F_y' u' - F_t + F_y P_d (x_d - u'),
-//
-// P_d keeping the differential components. The last term is what the O(1/alpha)
-// is, and it is known once x is, so it is iterated: each pass takes one residual
-// difference for it and one solve, and contracts the error by about s / alpha, s
-// the fastest rate in the differential rows. F_y' u' is F(t, Y, u') - F(t, Y, 0),
-// exact for a residual affine in y'. F_t is the case's own explicit time
-// derivative on the algebraic rows (explicitTimeDerivative), checked against the
-// residual, and a forward difference of the residual on the differential ones,
-// where it enters only through u''. Only the algebraic components are taken; the
-// differential ones stay as IDACalcIC computed them.
 // IDAReInit zeroes IDA's own counters, so what they held has to be carried or
 // the run's totals report only the segment since the last one. Added rather
 // than assigned: assignment is right exactly once from zero, which is what this
@@ -992,6 +961,38 @@ void SystemSolver::writeModelRestart(std::string const &baseName)
 	                              baseName + ".restart." + name + ".nc");
 }
 
+
+// The algebraic components of y' at a consistent state. IDA_YA_YDP_INIT
+// computes algebraic values and differential derivatives and leaves the
+// algebraic derivatives where it found them, so a state IDACalcIC has just made
+// consistent still has z' = 0 -- which tells IDA's predictor those components
+// are not moving, and makes the first step's error estimate h |z'| rather than
+// h^2.
+//
+// What fixes z' is that every row of the residual stays zero along the
+// trajectory: d/dt F(t, y, y') = F_y y' + F_y' y'' + F_t = 0. The differential
+// derivatives u' are given, and nothing reads an algebraic y', so F_y' y'' is
+// F_y' u'' and the unknowns are u'' and z'. Where no algebraic row reads y' --
+// every case but a scalar constraint on du/dt -- the algebraic rows alone give
+// G_z z' = -G_t - G_u u', and u'' is a by-product. Where one does, as
+// ScalarTestLD3's controller reads dM/dt, its row reads u'' too, and u'' is
+// pinned by the differentiated differential rows; leaving them out, or setting
+// u'' to zero, gives a y' that contradicts its own constraint.
+//
+// The coupled Jacobian solve J(alpha) = F_y + alpha F_y' solves exactly this
+// system, up to O(1/alpha), with x_d = u' + u'' / alpha:
+//
+//   J(alpha) x = alpha F_y' u' - F_t + F_y P_d (x_d - u'),
+//
+// P_d keeping the differential components. The last term is what the O(1/alpha)
+// is, and it is known once x is, so it is iterated: each pass takes one residual
+// difference for it and one solve, and contracts the error by about s / alpha, s
+// the fastest rate in the differential rows. F_y' u' is F(t, Y, u') - F(t, Y, 0),
+// exact for a residual affine in y'. F_t is the case's own explicit time
+// derivative on the algebraic rows (explicitTimeDerivative), checked against the
+// residual, and a forward difference of the residual on the differential ones,
+// where it enters only through u''. Only the algebraic components are taken; the
+// differential ones stay as IDACalcIC computed them.
 void SystemSolver::consistentAlgebraicDerivatives(N_Vector Yc, N_Vector dYdtc, Time tc)
 {
 	N_Vector ud = N_VClone(Yc), zero = N_VClone(Yc), F0 = N_VClone(Yc), Fa = N_VClone(Yc),
@@ -1325,7 +1326,11 @@ void SystemSolver::integrate(double tFinal)
 
 		long int nstep_tmp;
 		IDAGetNumSteps(IDA_mem, &nstep_tmp);
-		std::println("Writing output at {:g} ( {} timesteps )", tret, nstep_tmp);
+		// Plus what went before any IDAReInit, which zeroes IDA's own count: an
+		// adapting march would otherwise appear to restart from zero at every
+		// output time, and this is the number a long run is watched by.
+		std::println("Writing output at {:g} ( {} timesteps )", tret,
+		             nstep_tmp + idaStepsBeforeReinit);
 		if (writeDatFile)
 			print(out0, tret, nOut, Y, true);
 		if (debugDat)
@@ -1543,7 +1548,25 @@ void SystemSolver::finishRun()
 		WriteRestartFile(baseName + ".restart.nc", Y, dYdt, nOut);
 		// MEQ's AS-4 item 4: the model's own state beside MaNTA's, so that a
 		// restart resumes both and the model's first Solve takes no Newton step.
-		writeModelRestart(baseName);
+		//
+		// Guarded for the reason the adjoint below is, and it is the same
+		// hazard: this runs after closeOutputFiles() and before captureState(),
+		// and it runs arbitrary model code -- outputEquilibriumAt may solve, and
+		// WriteRestart writes a file. An unguarded throw here would lose the
+		// final solution of a run that integrated perfectly, over a restart file
+		// that is the optional half of the run.
+		try
+		{
+			writeModelRestart(baseName);
+		}
+		catch (std::exception const &e)
+		{
+			logmsg<LOG_LEVEL::WARNING>(
+			    "The equilibrium model '{}' could not write its restart data: {}. The run's own "
+			    "output and restart file are unaffected.",
+			    equilibriumModel ? equilibriumModel->getSpec().name : std::string{"(none)"},
+			    e.what());
+		}
 	}
 
 	// Leave yJac holding the *final* solution. It is the only copy that outlives

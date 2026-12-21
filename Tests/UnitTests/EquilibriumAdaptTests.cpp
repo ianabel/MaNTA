@@ -142,6 +142,8 @@ public:
 
     void WriteRestart(Equilibrium const &e, std::string const &path) override
     {
+        if (restartThrows)
+            throw std::runtime_error("the mesh file could not be written");
         restartPaths.push_back(path);
         restartGenerations.push_back(dynamic_cast<Answer const &>(e).generation);
     }
@@ -162,6 +164,7 @@ public:
     int adapts = 0;
     int resets = 0;
     std::vector<Time> adaptTimes;
+    bool restartThrows = false;
     std::vector<std::string> restartPaths;
     std::vector<int> restartGenerations;
 };
@@ -625,7 +628,8 @@ void removeRun(std::string const &stem)
 BOOST_AUTO_TEST_CASE(a_restart_write_calls_the_model_once_at_the_restart_state)
 {
     removeRun("adapt_restart");
-    auto r = makeAdaptRun(4, 2, false);
+    auto r = makeAdaptRun(4, 2, true);
+    r.model->behaviour = GenerationEquilibrium::Behaviour::Move;
     r.sys->setInputFile("adapt_restart");
     r.sys->setWriteOutput(true);
     r.sys->setOutputCadence(0.1);
@@ -636,7 +640,12 @@ BOOST_AUTO_TEST_CASE(a_restart_write_calls_the_model_once_at_the_restart_state)
     // Lowercased: it is a file name, not a netCDF group name, and MEQ's driver
     // reads <base>.restart.meq.nc. Red against the spec's name as given.
     BOOST_TEST(r.model->restartPaths[0] == "adapt_restart.restart.generation.nc");
-    BOOST_CHECK_EQUAL(r.model->restartGenerations[0], 0);
+    // The *current* generation, not the one the run opened on. With two adapts
+    // behind it, 0 is no longer the only value this could take, so the
+    // assertion can fail -- which is what makes it a test of the state the
+    // restart is written at rather than of a constant.
+    BOOST_REQUIRE_EQUAL(r.sys->getEquilibriumAdapts(), 2);
+    BOOST_CHECK_EQUAL(r.model->restartGenerations[0], 2);
 
     removeRun("adapt_restart");
 }
@@ -693,6 +702,122 @@ BOOST_AUTO_TEST_CASE(a_model_that_declares_no_restart_is_never_asked_and_costs_n
     BOOST_CHECK_EQUAL(r.sys->getOutputEquilibriumSolves(), 0);
 
     removeRun("adapt_no_restart");
+}
+
+// ------------------------------------- what the whole-branch review found --
+
+// I4. reducedBlocks is not the only member holding a shared_ptr to the
+// equilibrium an adapt supersedes: the two PhysicsDerivatives records and the
+// adjoint's blocks and solutions do too, and every one of them is keyed on the
+// state's bytes with no mesh generation in the key. Today both call paths
+// happen to rewrite the forward record before anything reads it, so no wrong
+// answer is reachable -- but that is an accident of two call sites, not an
+// invariant, and CLAUDE.md is explicit that a stale block in the adjoint is a
+// silently wrong gradient beside a correct G.
+BOOST_AUTO_TEST_CASE(an_adapt_drops_every_holder_of_the_old_equilibrium)
+{
+    auto r = makeAdaptRun();
+    SystemSolver &sys = *r.sys;
+    sys.initialiseMatrices();
+    r.model->behaviour = GenerationEquilibrium::Behaviour::Move;
+    Scratch s(sys, *r.grid, 2);
+
+    std::shared_ptr<Equilibrium const> old = sys.equilibriumCache.eq;
+    sys.equilibriumAt(*s.Y, 0.1);
+    old = sys.equilibriumCache.eq;
+    BOOST_REQUIRE(old != nullptr);
+
+    sys.jacobianDerivatives.reduced.eq = old;
+    sys.adjointDerivatives.reduced.eq = old;
+    sys.adjointReducedBlocks.eq = old;
+
+    BOOST_TEST(sys.adaptEquilibrium(*s.Y, 0.1));
+
+    BOOST_TEST(sys.jacobianDerivatives.reduced.eq == nullptr);
+    BOOST_TEST(sys.adjointDerivatives.reduced.eq == nullptr);
+    BOOST_TEST(sys.adjointReducedBlocks.eq == nullptr);
+}
+
+// I2. writeModelRestart runs arbitrary model code -- outputEquilibriumAt may
+// solve, and WriteRestart writes a file -- after closeOutputFiles() and before
+// captureState(). An unguarded throw there loses the final solution of a run
+// that integrated perfectly, which is the failure Solver.cpp's adjoint guard
+// was written for. The model restart is the optional half of the run; the
+// solution is not.
+BOOST_AUTO_TEST_CASE(a_throwing_write_restart_does_not_lose_the_solution)
+{
+    removeRun("adapt_restart_throws");
+    auto r = makeAdaptRun(4, 2, false);
+    r.model->restartThrows = true;
+    r.sys->setInputFile("adapt_restart_throws");
+    r.sys->setWriteOutput(true);
+    r.sys->setOutputCadence(0.1);
+
+    BOOST_CHECK_NO_THROW(marchQuietly(*r.sys, 0.2));
+
+    // The state the run reached is still readable: yJac is what outlives it.
+    DGSoln const &u = r.sys->getSolution();
+    BOOST_REQUIRE(u.getDoF() > 0);
+    bool nonZero = false;
+    for (size_t i = 0; i < u.getDoF(); ++i)
+        nonZero = nonZero || u.data()[i] != 0.0;
+    BOOST_TEST(nonZero);
+
+    removeRun("adapt_restart_throws");
+}
+
+// I5. The per-output line reports IDA's own step count, which IDAReInit zeroes.
+// The run summary carries what went before; this line did not, so an adapting
+// march appeared to restart from zero at every output time -- and it is the
+// number a user watches a long run by.
+BOOST_AUTO_TEST_CASE(the_per_output_step_count_carries_across_an_adapt)
+{
+    auto r = makeAdaptRun();
+    r.model->behaviour = GenerationEquilibrium::Behaviour::Move;
+    r.sys->setOutputCadence(0.1);
+
+    const std::string log = marchQuietly(*r.sys, 0.3);
+
+    // Every "Writing output at t ( N timesteps )" must be non-decreasing in N:
+    // the count is cumulative over the run, not over the segment.
+    std::vector<long> counts;
+    for (size_t at = log.find("Writing output at"); at != std::string::npos;
+         at = log.find("Writing output at", at + 1))
+    {
+        const size_t open = log.find('(', at);
+        BOOST_REQUIRE(open != std::string::npos);
+        counts.push_back(std::stol(log.substr(open + 1)));
+    }
+    BOOST_REQUIRE_GE(counts.size(), 3u);
+    for (size_t i = 1; i < counts.size(); ++i)
+        BOOST_TEST(counts[i] >= counts[i - 1]);
+}
+
+// M10. The plan asked for both branches of the refusal; only one was tested.
+BOOST_AUTO_TEST_CASE(adapt_equilibrium_beside_a_field_model_is_refused)
+{
+    Grid grid(0.0, 1.0, 4);
+    GenerationEquilibrium model;
+    ManufacturedGeometricDiffusion<GenerationEquilibrium> problem(model);
+    SystemSolver sys(grid, 2, &problem);
+    sys.setTau(1.0);
+    sys.setFieldModel(std::make_shared<ManufacturedField>());
+    sys.setAdaptEquilibrium(true);
+    sys.resetCoeffs();
+    sys.setInputFile("adapt-field-refusal");
+    sys.setInitialTime(0.0);
+    sys.setTolerances({1e-10}, 1e-8);
+    sys.setWriteOutput(false);
+    sys.setWriteDatFile(false);
+
+    CapturedOutput quiet;
+    BOOST_CHECK_EXCEPTION(sys.initialize(), std::invalid_argument,
+                          [](std::invalid_argument const &e)
+                          {
+                              const std::string what = e.what();
+                              return what.find("AdaptEquilibrium") != std::string::npos &&
+                                     what.find("field model") != std::string::npos;
+                          });
 }
 
 BOOST_AUTO_TEST_SUITE_END()

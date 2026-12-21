@@ -339,8 +339,17 @@ older than this work. `IDAReInit` zeroes IDA's counters; the `t0` site
 *assigned* what they held into two carry-overs and carried no step count at
 all. Assignment is right exactly once from zero, which is all it ever was when
 `t0` held the only reinit in a run. `accumulateCountersForReinit()` adds,
-carries the steps too, and is now the only way this is done. A projected
-restart therefore reports different -- correct -- totals.
+carries the steps too, and is now the only way this is done.
+
+That change is a no-op on every path that exists without `AdaptEquilibrium`,
+which is worth knowing before anyone goes hunting for a regression: the `t0`
+reinit runs inside `initialize()`, before any `IDASolve`, and `IDACalcIC` does
+not touch `ida_nst`, so the step count it now carries is zero; the other two
+carry-overs are zeroed just above, and `x += v` from zero is `x = v`. The
+byte-identity run over the regression configs says the same thing
+independently. What the change buys is the *second* reinit, which an adapting
+march takes at every output time it moves at, and which assignment would have
+silently thrown the earlier segments away at.
 
 **`EquilibriumSpec::writesRestart` is not tidiness.** `writeModelRestart` hands
 the model the equilibrium at the restart state through `outputEquilibriumAt`,
