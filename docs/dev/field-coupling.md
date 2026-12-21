@@ -306,6 +306,50 @@ scalars and all. **The adjoint is refused**: the coupled adjoint solves do not
 border the scalars and `solveBorderedAdjoint` does not couple the field, so a
 gradient would drop the share crossing between them with `G` exact.
 
+**A model that moves its own mesh** (MEQ's AS-4). `EquilibriumModel::Adapt`
+and `EquilibriumModel::WriteRestart` are optional, and a model overriding
+neither runs byte for byte as it did. `Adapt` is called only under
+`AdaptEquilibrium` and only from `SystemSolver::adaptEquilibrium`, which has
+exactly two call sites: an accepted step at an output time (`Solver.cpp`'s
+march loop, after `WriteTimeslice` and before the steady test) and the start of
+a resumed steady slice (`solveSteadyState(resume)`, above the dispatch, so
+NewtonStep, Objective and KINSOL all get it). Never from a residual, a Jacobian
+build, `IDACalcIC` or KINSOL.
+
+Three things are load-bearing in the fix-up. **`equilibriumCache` is replaced,
+not dropped**: its key is the state's bytes and the time and carries no mesh
+generation, so a drop would miss at the same `Y`, solve again, and do it from a
+null warm start. **`outputEquilibriumCache` and `reducedBlocks` are dropped**:
+the first is the one most likely to hold the old generation at this very state,
+since an output-time adapt is taken from it, and the second holds a
+`shared_ptr` to the equilibrium its blocks were built on. **Everything is built
+into locals first**, so a throwing `Adapt` -- how MEQ reports a session that is
+not adaptive -- leaves every cache as it was.
+
+**No Jacobian is forced out of the way between steady slices**, contrary to
+MaNTA's own 2026-12-15 reply to MEQ. `SUNNonlinSolSolve` is handed
+`callLSetup = SUNTRUE`, and SUNDIALS' Newton runs `LSetup` at the start of
+every nonlinear solve, so every continuation step -- the first of a resumed
+slice included -- begins with `steadyJacSetup`. `NewtonJacobianReuse` governs
+reuse *within* a step, and an adapt never lands inside one.
+`an_adapt_between_slices_leaves_no_stale_jacobian` pins that invariant.
+
+**A time march reinitialises IDA after an adapt**, which exposed a counter bug
+older than this work. `IDAReInit` zeroes IDA's counters; the `t0` site
+*assigned* what they held into two carry-overs and carried no step count at
+all. Assignment is right exactly once from zero, which is all it ever was when
+`t0` held the only reinit in a run. `accumulateCountersForReinit()` adds,
+carries the steps too, and is now the only way this is done. A projected
+restart therefore reports different -- correct -- totals.
+
+**`EquilibriumSpec::writesRestart` is not tidiness.** `writeModelRestart` hands
+the model the equilibrium at the restart state through `outputEquilibriumAt`,
+which *solves* when neither cache is at it -- which is every run with
+`WriteGeometry` off, whose output path asks the model for nothing. Without the
+flag every tier-0 run paid an extra equilibrium solve to build a restart the
+default `WriteRestart` discarded;
+`write_geometry_off_asks_nothing_for_output` is what caught it.
+
 **The restart test's oracle is the raw netCDF array, not `getSolution()`.**
 `yJac` is filled through `DGSoln::copy`, which is the function that carries the
 field block — so a comparison rooted in `getSolution()` on both sides agrees at

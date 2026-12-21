@@ -1482,6 +1482,19 @@ void SystemSolver::finishRun()
 	// than beside any path given in OutputFilename.
 	const std::string baseName = inputFilePath.filename().string();
 
+	// Here rather than in integrate()'s march summary, which a steady run never
+	// reaches: a sliced steady solve adapts between its slices and would
+	// otherwise report nothing at all. Only when something moved -- an adapt
+	// that kept the mesh is not news, and a run that never adapted should read
+	// exactly as it did before AdaptEquilibrium existed.
+	//
+	// The adapts themselves are logged where they happen (adaptEquilibrium);
+	// putting them in the netCDF output waits on the output rework
+	// (GEOMETRY-IO-PLAN.md), as MaNTA's 2026-12-15 reply told MEQ. Until then
+	// the model's own record -- meq.manta's coupling.adapts -- is the detail.
+	if (equilibriumAdapts > 0)
+		std::println("Equilibrium mesh adapts                :{}", equilibriumAdapts);
+
 	// The adjoint solve is allowed to fail, and its failure must not take the
 	// forward run's output with it.
 	//
