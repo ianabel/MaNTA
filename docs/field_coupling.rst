@@ -982,6 +982,51 @@ model's transposed response; ``consistent`` does not. A model that supplies only
 the adjoint needs, are then the base class's forward difference of ``Solve`` and
 the matrix assembled from it.
 
+A model that moves its own mesh
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An equilibrium code with a mesh of its own may need to refine it as the
+transport state moves away from the one its opening mesh was built for. Two
+optional hooks on ``EquilibriumModel`` let it, and a model that overrides
+neither runs exactly as it did before they existed.
+
+``Adapt(e, states, points, weights, t)`` is offered the equilibrium at the
+current state and returns a new one on a new mesh, or null to say the mesh did
+not move. It is called only under ``AdaptEquilibrium``, and only at a **safe
+point**: an accepted step at an output time, and the start of a resumed steady
+slice. Never from a residual, a Jacobian build, ``IDACalcIC`` or KINSOL — so a
+residual and the Jacobian that linearises it always come from one mesh, and no
+difference is ever taken across two.
+
+The key is off by default and is never inferred from the model, because a model
+whose own configuration is not adaptive is entitled to throw when asked. A
+``FieldModel`` has no equivalent: its unknowns are in the solution vector.
+
+When a model does move its mesh, the solver adopts the equilibrium it returned
+at the same transport state, drops the output cache and the tier-1 reduced
+blocks — both of which hold the equilibrium that has been replaced — and, in a
+time march, recomputes the consistent algebraic derivatives and reinitialises
+IDA. The last of those is why an adapting run reports more steps and many more
+Jacobian builds than the same run without: ``IDAReInit`` sets the step count to
+zero, and IDA then builds a Jacobian on the next step rather than reusing one
+belonging to a mesh that has gone. A steady solve needs no such rebuild, since
+every continuation step already begins with a fresh one.
+
+Nothing is dropped and nothing is solved again when ``Adapt`` returns null, and
+a throw out of it — how a model reports a configuration that cannot adapt —
+leaves every cache as it was.
+
+``WriteRestart(e, path)`` writes the model's own state beside MaNTA's restart
+file, at ``<base>.restart.<model name>.nc`` with the name lowercased, so a
+restart resumes the model as well as the transport and its first ``Solve``
+takes no Newton step. A model that implements it **must declare**
+``EquilibriumSpec::writesRestart``, or it is never called: handing the model
+the equilibrium at the restart state costs a solve when no cache is at that
+state, and a model with nothing to carry must not pay it.
+
+Each adapt is logged where it happens, and a run that made any reports how many
+it made. Putting them in the netCDF output waits on the output rework.
+
 The native theta pinch
 ~~~~~~~~~~~~~~~~~~~~~~
 

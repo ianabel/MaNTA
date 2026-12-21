@@ -924,6 +924,27 @@ void SystemSolver::solveSteadyState(bool resume)
     if (!initialised)
         throw std::runtime_error("solveSteadyState called before initialize()");
 
+    // MEQ's AS-4 safe point: between the stages of a steady solve, which is
+    // what `resume` marks. A fresh solve needs none -- initialize() has just
+    // reset the model and dropped every cache -- so this is the boundary
+    // between slices and nothing else. Before any Newton work, so no residual
+    // and no Jacobian of this slice has been taken on the old mesh yet.
+    //
+    // No Jacobian has to be forced out of the way, despite what MaNTA's reply
+    // to MEQ of 2026-12-15 says. A factorisation does not cross this boundary:
+    // SUNNonlinSolSolve is handed callLSetup = SUNTRUE below, and SUNDIALS'
+    // Newton runs LSetup at the start of every nonlinear solve
+    // (sunnonlinsol_newton.c), so every continuation step -- the first of a
+    // resumed slice included -- begins with steadyJacSetup and a fresh
+    // factorisation. NewtonJacobianReuse governs reuse *within* a step's Newton
+    // iterations, and an adapt never lands inside a step. The KINSOL path is
+    // the same: KINSetMaxSetupCalls caps reuse within one KINSol, which sets up
+    // on its first iteration. an_adapt_between_slices_leaves_no_stale_jacobian
+    // pins that invariant, so making callLSetup conditional breaks there rather
+    // than quietly serving the old generation's Jacobian.
+    if (resume)
+        adaptEquilibrium(y, t0);
+
     // Objective is NewtonStep's loop with another test in its undamped solve.
     if (steadyTest == SteadyTest::NewtonStep || steadyTest == SteadyTest::Objective)
     {

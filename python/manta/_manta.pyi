@@ -240,7 +240,7 @@ class EquilibriumResponse(enum.Enum):
     Differenced: typing.ClassVar[EquilibriumResponse]  # value = <EquilibriumResponse.Differenced: 0>
     Model: typing.ClassVar[EquilibriumResponse]  # value = <EquilibriumResponse.Model: 1>
 class EquilibriumSpec:
-    def __init__(self, geometry: collections.abc.Sequence[GeometrySlot], label: str, name: str = 'Field', response: EquilibriumResponse = ...) -> None:
+    def __init__(self, geometry: collections.abc.Sequence[GeometrySlot], label: str, name: str = 'Field', response: EquilibriumResponse = ..., writesRestart: bool = False) -> None:
         ...
     @property
     def geometry(self) -> list[GeometrySlot]:
@@ -253,6 +253,9 @@ class EquilibriumSpec:
         ...
     @property
     def response(self) -> EquilibriumResponse:
+        ...
+    @property
+    def writesRestart(self) -> bool:
         ...
 class EvaluationCadence:
     """

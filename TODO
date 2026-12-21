@@ -300,6 +300,31 @@ Raised 2026-11-16, from a steady solve of a rotating-mirror case (mirror-physics
     finding, to measure what it costs IDA.
 
 
+MEQ adapts its mesh inside a coupled run (AS-4): built, and what is left.
+Raised 2026-12-15 by MEQ, built 2026-12-20.
+
+  EquilibriumModel::Adapt and ::WriteRestart exist, AdaptEquilibrium offers the
+  two safe points, and the fix-up after an adapt is in adaptEquilibrium. What
+  this does not do:
+
+  - The adapts are logged and counted, not written to the netCDF file. MEQ's
+    item 3 asks for time, generation and the error estimate before and after,
+    per slice. That waits on the output rework (GEOMETRY-IO-PLAN.md steps 3
+    and 4), as MaNTA's 2026-12-15 reply told MEQ; until then the record is the
+    model's own, meq.manta's coupling.adapts.
+  - equilibriumSolves and outputEquilibriumSolves are counted and reachable
+    through getEquilibriumSolves(), but never printed. MEQ's acceptance for
+    AS-4 asks for the equilibrium-solve counts beside IDA's, so the run summary
+    should carry them before the GF1 acceptance run. Left out here because it
+    changes what every coupled run prints, which was not what this change was
+    for.
+  - No coupled run has exercised any of it. The acceptance -- a GF1 transient
+    at [accuracy] Target 1e-4 reaching the same steady state as a run on its
+    final mesh held fixed -- is MEQ's, and needs both halves running together.
+  - A FieldModel cannot adapt. Tier 2 carries its unknowns in the DAE vector
+    and has no equivalent; nothing asks for one.
+
+
 Field-model loose ends.
 Raised 2026-08-16 in the self-consistent field work, and not rechecked since.
 

@@ -882,17 +882,20 @@ PYBIND11_MODULE(_manta, m) {
 
   py::class_<EquilibriumSpec>(m, "EquilibriumSpec")
       .def(py::init([](std::vector<FieldSlot> geometry, std::string label, std::string name,
-                       EquilibriumResponse response) {
+                       EquilibriumResponse response, bool writesRestart) {
              EquilibriumSpec spec{std::move(geometry), std::move(label), std::move(name), response};
+             spec.writesRestart = writesRestart;
              spec.validate();
              return spec;
            }),
            py::arg("geometry"), py::arg("label"), py::arg("name") = "Field",
-           py::arg("response") = EquilibriumResponse::Differenced)
+           py::arg("response") = EquilibriumResponse::Differenced,
+           py::arg("writesRestart") = false)
       .def_readonly("geometry", &EquilibriumSpec::geometry)
       .def_readonly("label", &EquilibriumSpec::label)
       .def_readonly("name", &EquilibriumSpec::name)
-      .def_readonly("response", &EquilibriumSpec::response);
+      .def_readonly("response", &EquilibriumSpec::response)
+      .def_readonly("writesRestart", &EquilibriumSpec::writesRestart);
 
   py::class_<EquilibriumModel, PyEquilibriumModel, py::smart_holder>(m, "EquilibriumModel")
       .def(py::init<EquilibriumSpec>(), py::arg("spec"))
