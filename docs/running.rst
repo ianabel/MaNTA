@@ -1572,14 +1572,17 @@ until it is good enough:
    MaxPolynomialDegree = 12       # where to give up
    MaxDegreeIncrement = 3         # most degrees to add at once (the default)
 
-On ``AdjointPoster`` at 6 cells that is four solves — ``k`` = 2, 5, 8, 10 —
-taking the estimated error 2.1e-3, 8.6e-6, 1.6e-8, 2.0e-10.
+On ``AdjointPoster`` at 6 cells, at the default ``tau = 1``, that is four
+solves — ``k`` = 2, 5, 8, 11 — taking the estimated error 4.2e-2, 1.7e-4,
+3.2e-7, 6.8e-10. The error against the case's closed-form steady state is
+1.8–2.7 times the estimate at every level, ending at 1.3e-9; see the sixth point
+below for why that ratio depends on ``tau``.
 
 That is the default target, the solution. ``AdaptationTarget = "Objective"``
 measures each level by the objectives instead — each one's estimated
 discretisation error against its share of ``ObjectiveTolerance`` — and is
 described, with what it costs and whether it meets its tolerance, in
-:ref:`adaptivity-objective`. The estimate below, and the fourth of the points
+:ref:`adaptivity-objective`. The estimate below, and the fourth and sixth of the points
 after it, are the solution target's; the rest holds for both.
 
 The estimate is the gap between the solution and its own postprocessing,
@@ -1588,8 +1591,8 @@ eq. 15). Every level reports two aggregates:
 
 .. code-block:: text
 
-   k = 2: relative L2 error 2.103e-03 (variable 0), absolute 1.244e-03,
-          worst cell 2.535e-03 at cell 1
+   k = 2: relative L2 error 4.178e-02 (variable 0), absolute 2.454e-02,
+          worst cell 5.062e-02 at cell 1
 
 The **relative L2 error** drives the decision, because it is the quantity the
 benchmarks quote. The **worst cell** is the binding constraint on a *single*
@@ -1605,14 +1608,14 @@ is deliberate: :math:`u^*`'s observed rate is not dependable enough to calibrate
 against — see :doc:`superconvergence`.
 
 ``MaxDegreeIncrement`` then caps each step, at 3 by default. The rule is free to
-ask for a large jump from a coarse first solve — the run above asked for +7 from
+ask for a large jump from a coarse first solve — the run above asked for +8 from
 ``k`` = 2 — and taking it would clear most of the budget without reporting
 anything on the way. The cap costs solves and buys a legible trajectory; when it
 binds, the run says so::
 
-   raising k from 2 to 5 (the rule asked for +7, capped at +3)
+   raising k from 2 to 5 (the rule asked for +8, capped at +3)
 
-Five things worth knowing:
+Six things worth knowing:
 
 * **Each level is a new evaluation plan** for the physics case, so the case has to
   be able to follow one: it declares ``RegridPolicy::InPlace``, or the
@@ -1641,6 +1644,19 @@ Five things worth knowing:
   :math:`(1-x)^{1/3}` at the upper boundary, and the estimate falls only like
   :math:`1/k`. A graded mesh is the answer to that, not a higher degree; the
   *worst cell* line tells you where to put one.
+* **The estimate depends on** ``tau``; **the error hardly does.** :math:`E`
+  sees only the part of :math:`u_h`'s error that the postprocessing removes.
+  That part grows as ``tau`` falls, and the rest, which :math:`u^*` shares,
+  barely moves. On ``AdjointPoster`` at 6 cells :math:`E` falls roughly as
+  ``1/tau`` between 0.1 and 20 while the error changes by less than ten. So a
+  large ``tau`` makes the estimate optimistic and the loop stops short of its
+  tolerance: at ``tau = 20`` it stops at ``k`` = 10 with an error of 1.1e-8
+  against a target of 1e-9, and with ``tauScaling = "Diffusive"`` (``tau`` ≈
+  50–220 there) at ``k`` = 9 with 6.9e-9. At ``tau = 0.1`` the estimate matches
+  the error to 5%, but the error itself is larger and it takes a fifth solve.
+  Under a large or diffusively scaled ``tau``, set ``DegreeTolerance`` below the
+  accuracy you need. ``python-examples/paper-figures/degree_loop.py`` reproduces
+  these numbers.
 
 Each level writes output, so the files left behind are the final level's. Levels
 after the first start from the previous one's solution, projected onto the new
