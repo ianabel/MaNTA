@@ -536,9 +536,9 @@ def _check(cfg):
                 cfg['objective']['ripple_nufft_eps']!r
             }: 0 (no NUFFT) or positive"
         )
-    if (
-        not cfg["desc"]["initial_trust_radius"] > 0
-        and cfg["desc"]["initial_trust_radius"] is not None
+    # None first: None > 0 raises rather than reading as False
+    if cfg["desc"]["initial_trust_radius"] is not None and not (
+        cfg["desc"]["initial_trust_radius"] > 0
     ):
         raise ValueError(
             f"desc.initial_trust_radius {
