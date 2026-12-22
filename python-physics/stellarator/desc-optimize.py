@@ -695,6 +695,7 @@ ripple_objectives = (
             Y=32,
             num_pitch=31,
             num_well=60,
+            nufft_eps=cfg["objective"]["ripple_nufft_eps"],
         )
     ]
 )

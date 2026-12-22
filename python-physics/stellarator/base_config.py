@@ -241,6 +241,12 @@ BASE = {
         # the surfaces it is evaluated on: each is a bounce-integral sweep, so
         # keep it to a few
         "ripple_rho": (0.25, 0.5, 0.75),
+        # DESC's nufft_eps for the bounce integrals. 0: no NUFFT, which is
+        # what runs on a GPU -- Perlmutter's jax-finufft has no CUDA build
+        # ("MLIR translation rule for primitive 'nufft2' not found for
+        # platform cuda"). DESC's own default, 1e-6, is faster on a CPU with
+        # jax-finufft installed
+        "ripple_nufft_eps": 0.0,
         # Jacobian chunking. The geometry terms (mirror ratio, volume, iota)
         # take forward mode, jac_chunk_size tangents at a time: unchunked,
         # the iota and mirror-ratio terms push every parameter at once over
@@ -524,6 +530,10 @@ def _check(cfg):
     rr = cfg["objective"]["ripple_rho"]
     if rb is not None and not (len(rr) > 0 and all(0 < r <= 1 for r in rr)):
         raise ValueError(f"objective.ripple_rho {rr!r}: surfaces in (0, 1]")
+    if not cfg["objective"]["ripple_nufft_eps"] >= 0:
+        raise ValueError(
+            f"objective.ripple_nufft_eps {cfg['objective']['ripple_nufft_eps']!r}: 0 (no NUFFT) or positive"
+        )
     if not cfg["desc"]["initial_trust_radius"] > 0:
         raise ValueError(
             f"desc.initial_trust_radius {cfg['desc']['initial_trust_radius']!r}: positive"
