@@ -242,6 +242,48 @@ CONFIGS = {
             "iota_weight": 20.0,
         },
     },
+    "eq_aux_itg_rs": [
+        {
+            "description": "ITG on, density fixed, T = 10 keV; under the test flux",
+            "evolve_density": False,
+            "test_flux": False,
+            "use_itg": True,
+            "eq_in": "eq_aux_all_equilibria.h5",
+            "eq_in_index": -1,
+            "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
+            "target_temperature": 10.0,
+            # "grid": {"npoints": 9, "atol": 1e-4},
+            "grid": {"nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)), "tau": 100.0},
+            # straight to the target, no intermediate rungs
+            "target_ramp_steps": 1,
+            # the fixed density profile: 1e20 on the axis, a quarter at the edge
+            "desc": {"free_modes": 6, "max_it": 10, "initial_trust_radius": 0.04},
+            "stellarator": {
+                "NBIWidth": 0.15,
+                "alpha": 6.0,
+                "n0": 1.0,
+                "EdgeDensity": 0.5,
+                # "ScalarsMaxNewtonStep": 1.0,
+            },
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            # "yancc": {
+            #     "ntheta": 33,
+            #     "nzeta": 33,
+            # },
+            "objective": {
+                "manta_chunk_fraction": 0.5,
+            },
+        },
+        {
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            "desc": {"free_modes": 8, "max_it": 4},
+        },
+        # takes about 3hr
+        {
+            "desc": {"free_modes": 8, "max_it": 4},
+            "yancc": {"ntheta": 33, "nzeta": 53, "na": 83},
+        },
+    ],
     "eq_aux_itg_qh": [
         {
             "description": "ITG on, density fixed, T = 10 keV; under the test flux",
@@ -311,6 +353,11 @@ CONFIGS = {
             },
             "objective": {
                 "manta_chunk_fraction": 0.5,
+                "bmax_enabled": True,
+                # optional; these are the defaults
+                "bmax_ratio": 1.2,  # |B| <= 1.2 * B0 on the LCFS
+                "bmax_weight": 100.0,
+                "mirror_ratio_bounds": None,
                 # the test flux cannot see the neoclassical cost: without this
                 # the ITG pulled eps_eff from ~1e-4 to 3.5e-2; hold it at W7-X's
                 "ripple_bounds": (None, 6e-3),
