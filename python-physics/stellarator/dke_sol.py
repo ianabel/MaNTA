@@ -7,7 +7,9 @@ from yancc.velocity_grids import MaxwellSpeedGrid, UniformPitchAngleGrid
 from yancc.species import LocalMaxwellian, Electron
 from yancc.solve import solve_dke
 import jax
-from pitch_grids import resolve_pitchgrid
+from pitch_grids import resolve_mdke_pitchgrid, resolve_pitchgrid
+
+_JOULE_PER_EV = 1.602176634e-19
 
 
 def _species(state: StellaratorState, params: StellaratorParams, evolveDensity):
@@ -79,6 +81,117 @@ def yancc_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=
     # the solve does not depend on where it started, to first order, so no
     # derivative flows back through the guess
     return moments + (jax.lax.stop_gradient(sol.f1),)
+
+
+def _solve_mdke_radial(
+    field, pitchgrid, erhohat, nuhat, rtol, x0=None, coarse_N=1000
+):
+    """(D11, solution) of yancc's monoenergetic equation for the radial drive.
+
+    yancc.solve_mdke less its second solve, for the parallel drive: only D11 is
+    wanted here, and the two cost about the same. Built from the parts
+    solve_mdke is built from, which are private to yancc -- so imported here,
+    where a yancc that moved them breaks useMDKE and nothing else.
+    """
+    from yancc.solve import _freeze_preconditioner, _preconditioner_is_linear
+    from yancc._finite_diff import DEFAULT_P1A, DEFAULT_P2A
+    from yancc._krylov import gcrotmk
+    from yancc._misc import mdke_rhs
+    from yancc._preconditioner import MDKEPreconditioner
+    from yancc._trajectories import MDKE
+
+    M = MDKEPreconditioner(
+        field=field,
+        pitchgrid=pitchgrid,
+        nuhat=nuhat,
+        erhohat=erhohat,
+        smooth_solver="dense",
+        max_grids=3,
+        # yancc factorises the coarsest grid densely, 8000 unknowns by
+        # default, and mdke_moments has one such matrix per speed -- several GB
+        # a surface. 1000 takes no more iterations.
+        coarse_N=coarse_N,
+    )
+    A = MDKE(
+        field, pitchgrid, erhohat, nuhat, p1=DEFAULT_P1A, p2=DEFAULT_P2A, gauge=True
+    )
+    rhs = mdke_rhs(field, pitchgrid)[:, 0]
+    g, *_ = gcrotmk(
+        A,
+        rhs,
+        x0=jnp.zeros_like(rhs) if x0 is None else x0,
+        MR=_freeze_preconditioner(M),
+        m=150,
+        k=10,
+        rtol=jnp.asarray(rtol),
+        maxiter=jnp.asarray(10),
+        flexible=not _preconditioner_is_linear(M),
+    )
+    shape = (pitchgrid.nalpha, field.ntheta, field.nzeta)
+    g = g.reshape(shape)
+    D11 = jnp.sum(
+        field.flux_surface_average(rhs.reshape(shape) * g) * pitchgrid.wxi, axis=-1
+    )
+    return D11, g
+
+
+def mdke_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=None):
+    """`yancc_moments` from the monoenergetic equation instead of the full one.
+
+    With only pitch-angle scattering in the collision operator the speeds
+    decouple, and at each the distribution is
+
+        f1 = (m v / q) F_M (A1 + x^2 A2) g,   x = v / v_th,
+
+    g the solution of yancc's MDKE for the radial drive at nuhat = nu_D(v) / v
+    and Erho / v. The fluxes are then speed integrals of D11 = <int s1 g dxi>,
+    one MDKE solve per node of the speed grid. Left out against the full
+    equation: energy scattering and the field-particle terms, so momentum is
+    not conserved. nu_D is the full operator's own pitch-angle frequency, over
+    the same species (ions on ions), so the difference is those terms alone.
+
+    Same units and returns as `yancc_moments`, except that the bootstrap
+    current is None: without momentum conservation it would be wrong, and the
+    constant-density case this is for does not carry one. `f1` warm-starts the
+    solves in the same shape, (1, nx, nalpha, ntheta, nzeta), but holds g
+    rather than the distribution.
+    """
+    if evolveDensity:
+        raise ValueError("the monoenergetic model is for evolveDensity = False only")
+    from yancc.species import _collisionality
+
+    (ions,) = species
+    m, q = ions.species.mass, ions.species.charge
+    # yancc's temperatures are in eV and Erho in V, so q Erho / T is Z Erho / T
+    Erho = jnp.reshape(jnp.asarray(Erho, dtype=float), ())
+    A2 = ions.dTdrho / ions.temperature
+    A1 = (
+        ions.dndrho / ions.density
+        - q / _JOULE_PER_EV * Erho / ions.temperature
+        - 1.5 * A2
+    )
+
+    def solve(v, g0):
+        nuhat, erhohat = _collisionality(ions, v) / v, Erho / v
+        grid = resolve_mdke_pitchgrid(pitchgrid, field, nuhat, erhohat)
+        D11, g = _solve_mdke_radial(
+            field, grid, erhohat, nuhat, 1e-5, None if g0 is None else g0.ravel()
+        )
+        return D11, jax.lax.stop_gradient(g)
+
+    x = speedgrid.x
+    v = x * ions.v_thermal
+    D11, g = jax.vmap(solve, in_axes=(0, None if f1 is None else 0))(
+        v, None if f1 is None else f1[0]
+    )
+
+    # v_d . grad(rho) = -(m v^2 / q) s1, and d^3v = 2 pi v_th^3 x^2 dx dxi
+    d3v = 2 * jnp.pi * ions.v_thermal**3 * x**2 * speedgrid.wx
+    dgamma = -d3v * (m * v**2 / q) * (m * v / q) * ions(v) * (A1 + x**2 * A2) * D11
+    particle = jnp.sum(dgamma)[None]
+    heat = jnp.sum(0.5 * m * v**2 * dgamma)[None]
+    moments = (particle, heat, q * particle[0], None)
+    return moments if f1 is None else moments + (g[None],)
 
 
 def _normalized_fluxes(
@@ -194,7 +307,8 @@ def compute_dke_sol(
     pitchgrid: yancc.UniformPitchAngleGrid
     speedgrid: yancc.MaxwellSpeedGrid
     evolveDensity: bool
-        whether to compute multichannel fluxes
+        whether to compute multichannel fluxes; without it, params.config.useMDKE
+        takes the monoenergetic equation (mdke_moments) for the full one
     f1: jax.Array, optional
         a previous drift-kinetic solution here, to start the solve from
     Returns
@@ -203,8 +317,9 @@ def compute_dke_sol(
         Computed flux and aux terms (normalized), and with `f1` the new
         solution after them
     """
+    # useMDKE is a static field, so this is settled when the call is traced
     return _normalized_fluxes(
-        yancc_moments,
+        mdke_moments if params.config.useMDKE else yancc_moments,
         _state,
         x,
         t,

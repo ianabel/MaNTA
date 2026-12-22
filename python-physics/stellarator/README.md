@@ -141,6 +141,48 @@ pays for every steady solve it asks for. `TODO` records what a sound early exit
 would need — a bound on the objective *between steady states*, not a derivative at
 the initial condition.
 
+## The monoenergetic option (`useMDKE`)
+
+With the density fixed (`evolveDensity = False`), `useMDKE = True` -- in a
+configs file, `"stellarator": {"useMDKE": True}` -- takes the neoclassical ion
+heat flux from yancc's monoenergetic equation, one solve per speed-grid node,
+instead of the full drift-kinetic one (`dke_sol.mdke_moments`). It keeps only
+pitch-angle scattering: no energy scattering, no momentum conservation. It is
+refused with `evolveDensity`, and the test fluxes ignore it.
+
+`diagnostics/mdke_vs_dke.py` compares the two. MDKE / DKE ion heat flux at
+rho = 0.5, a/LT = 2, a/Ln = 0.2, T = 10 keV, adaptive pitch grid, nx = 7:
+
+| nu* | `eq_aux_itg` final, 45,23,23 | same, 55,33,33 | `precise_QH`, 45,23,23 | same, 55,33,33 |
+|---|---|---|---|---|
+| 4e-3 | 0.998 | 1.007 | 0.83 | 0.84 |
+| 1e-3 | 1.002 | -- | 0.80 | 0.83 |
+| 3e-4 | 0.992 | 1.002 | 0.93 | -- |
+
+The quasisymmetric field has next to no 1/nu transport, and what is left
+depends on momentum conservation. The agreement on `eq_aux_itg` is at equal
+resolution, and neither grid resolves its 1/nu tail: D11 there, one speed at
+E_r = 0 (`_solve_mdke_radial`), against the grid, adaptive pitch,
+
+| na,ntheta,nzeta | D11 at nu* 1e-3 | at 1e-4 | CPU time | peak memory |
+|---|---|---|---|---|
+| 45,23,23 | 2.4e-4 | 2.5e-4 | | |
+| 55,33,33 | 3.0e-4 | 3.7e-4 | | |
+| 83,33,53 | 4.16e-4 | 1.02e-3 | 16 / 28 s | 2.9 GB |
+| 175,33,53 | 4.17e-4 | 1.03e-3 | 33 / 50 s | 4.4 GB |
+| 83,41,67 | 4.60e-4 | 1.66e-3 | 28 / 56 s | 3.5 GB |
+| 83,53,85 | 4.83e-4 | 2.32e-3 | 63 / 96 s | 4.7 GB |
+| 83,69,109 | 4.93e-4 | 2.76e-3 | 107 / 238 s | 6.4 GB |
+
+The surface grid is the limit, not the pitch grid, adaptive or uniform (175
+uniform is within 2% of adaptive), and at 1e-4 the finest one here is still not
+converged. `eq_aux_itg_mdke` in `paper/configs.py` runs at 83,41,67. The solver's
+`coarse_N = 1000` is the fastest of 500 to 8000, yancc's default, which takes
+twice as long at 175,33,53; a fourth multigrid level gains nothing at 83,69,109.
+
+On CPU at 45,7,17,17 the option costs about half the full solve, in time and in
+memory, for the flux and for its gradient.
+
 ## The NN ITG heat flux (`itg_wrapper.py`)
 
 `useITGProxy = true` adds the ion heat flux predicted by DESC's `NNITGProxy`
