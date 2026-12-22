@@ -391,7 +391,7 @@ def buildSpec(params: StellaratorParams) -> MaNTA.SystemSpec:
     frac = params.config.ScalarsMaxNewtonStep
 
     def getMaxStep(S):
-        return None if frac is None or S == 0.0 else frac * S
+        return None if frac is None or S == 0.0 else float(abs(frac * S))
 
 
     # SourceScalars: the source heights as algebraic global scalars, in
@@ -408,7 +408,7 @@ def buildSpec(params: StellaratorParams) -> MaNTA.SystemSpec:
             heat,
             "heating height, pinning the heated channel's energy content",
             "heat_rate",
-            max_newton_step=getMaxStep(heat)
+            max_newton_step=getMaxStep(getattr(params.config, heat))
         ),
     }
     scalars = [declare[kind] for kind in scalar_kinds(params)]

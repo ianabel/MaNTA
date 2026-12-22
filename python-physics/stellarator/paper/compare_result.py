@@ -1,3 +1,4 @@
+import os
 import matplotlib.pyplot as plt
 from netCDF4 import Dataset
 import numpy as np
@@ -5,7 +6,6 @@ import desc.io
 
 plt.rcParams.update({"font.family": "serif", "font.size": 8})
 
-import os
 
 os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
@@ -34,57 +34,88 @@ def load(eq, fname):
     return x, n, Ti, Te, Er[-1, :]
 
 
-_eqA = desc.io.load("eq_aux_high_col_all_equilibria.h5")
-_eqB = desc.io.load("eq_aux_all_equilibria.h5")
+# random eqs
 
+eq_names = [f"eq_random{i}" for i in range(0, 5)]
+fs = ["stellarator_opt" + _name + "_acc.nc" for _name in eq_names]
 
-fs = ["stellarator_opteq_aux_high_col_acc.nc", "stellarator_opteq_aux_acc.nc"]
-eqs = [_eqA[-1], _eqB[-1]]
-norm = [20, 19]
+eqs = []
+for _name in eq_names:
+    eqs.append(desc.io.load(_name + "_all_equilibria.h5")[-1])
 
+cmap = plt.get_cmap("tab10")  # Or 'plasma', 'inferno', 'coolwarm', etc.
+colors = cmap(np.linspace(0, 1, len(eq_names)))
+names = eq_names
+# nc compare eqs
 
-linspecs = ["--", ""]
+# _eqA = desc.io.load("eq_aux_high_col_all_equilibria.h5")
+# _eqB = desc.io.load("eq_aux_all_equilibria.h5")
+#
+# fs = ["stellarator_opteq_aux_high_col_acc.nc", "stellarator_opteq_aux_acc.nc"]
+# eqs = [_eqA[-1], _eqB[-1]]
+norm = None
+# norm = [20, 19]
+
+# names = ["A", "B"]
+# colors = ["r", "b"]
+
+linspecs = ["--", "-"]
 fig, ax = plt.subplots(1, 3, figsize=(5.0, 2.0), constrained_layout=True)
-names = ["A", "B"]
-colors = ["r", "b"]
-if norm is not None:
-    nax = [ax[0], ax[0].twinx()]
-else:
-    nax = [ax[0], ax[0]]
 
-for i in range(0, 2):
+# if norm is not None:
+#     nax = [ax[0], ax[0].twinx()]
+# else:
+#     nax = [ax[0], ax[0]]
+nax = ax[0]
+for i in range(0, len(eq_names)):
     x, n, Ti, Te, Er = load(eqs[i], fs[i])
-    nax[i].plot(x, n, colors[i], label=names[i], linewidth=1.5)
-    nax[i].set_xlabel(r"$\rho$")
 
     if norm is not None:
+        nax[i].plot(x, n, color=colors[i], label=names[i], linewidth=1.5)
+        nax[i].set_xlabel(r"$\rho$")
         nax[i].set_ylabel(rf"n $(10^{{{norm[i]}}} m^{-3})$", color=colors[i])
         nax[i].tick_params(axis="y", labelcolor=colors[i])
     else:
-        nax[i].set_ylabel(r"n $(10^{20} m^{-3})$")
+        nax.plot(x, n, color=colors[i], label=names[i], linewidth=1.5)
+        nax.set_xlabel(r"$\rho$")
+        nax.set_ylabel(r"n $(10^{20} m^{-3})$")
     ax[0].set_box_aspect(1)
 
     ax[1].plot(
-        x, Ti, colors[i] + linspecs[0], label=rf"$T_i$, {names[i]}", linewidth=1.5
+        x,
+        Ti,
+        color=colors[i],
+        linestyle=linspecs[0],
+        label=rf"$T_i$, {names[i]}",
+        linewidth=1.5,
     )
     ax[1].plot(
-        x, Te, colors[i] + linspecs[1], label=rf"$T_e$, {names[i]}", linewidth=1.5
+        x,
+        Te,
+        color=colors[i],
+        linestyle=linspecs[1],
+        label=rf"$T_e$, {names[i]}",
+        linewidth=1.5,
     )
     ax[1].set_xlabel(r"$\rho$")
     ax[1].set_ylabel("T (keV)")
     ax[1].set_box_aspect(1)
 
-    ax[2].plot(x, Er, colors[i], label=names[i], linewidth=1.5)
+    ax[2].plot(x, Er, color=colors[i], label=names[i], linewidth=1.5)
     ax[2].set_xlabel(r"$\rho$")
     ax[2].set_ylabel("Er (kV/m)")
     ax[2].set_box_aspect(1)
 
-handles1, labels1 = nax[0].get_legend_handles_labels()
-handles2, labels2 = nax[1].get_legend_handles_labels()
+if norm is not None:
+    handles1, labels1 = nax[0].get_legend_handles_labels()
+    handles2, labels2 = nax[1].get_legend_handles_labels()
 
-# 2. Pass combined lists to the topmost axis legend
-nax[1].legend(handles1 + handles2, labels1 + labels2)
+    # 2. Pass combined lists to the topmost axis legend
+    nax[1].legend(handles1 + handles2, labels1 + labels2)
+else:
+    nax.legend()
 ax[1].legend()
+
 ax[2].legend()
 # ax[2].set_ylim(bottom=-100)
 fig.suptitle("Profiles from optimized stellarator")

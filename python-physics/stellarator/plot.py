@@ -13,16 +13,16 @@ Handles both shapes of run:
 Edit the settings below and run `python plot.py`.
 """
 
+from netCDF4 import Dataset
+from desc.equilibrium import EquilibriaFamily
+import numpy as np
+import matplotlib.pyplot as plt
+import desc.io
 import os
 
 os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 
-import desc.io
-import matplotlib.pyplot as plt
-import numpy as np
-from desc.equilibrium import EquilibriaFamily
-from netCDF4 import Dataset
 
 plt.rcParams.update({"font.family": "serif", "font.size": 8})
 
@@ -33,7 +33,7 @@ plt.rcParams.update({"font.family": "serif", "font.size": 8})
 #     "./paper/stellarator_opteq9.nc",
 #     "./paper/stellarator_opteq8.nc",
 # ]
-FILES = ["./paper/stellarator_opteq_random4_acc.nc"]
+FILES = ["./paper/stellarator_opteq_aux_itg_qh.nc"]
 # Legend labels, one per file; None uses the file names.
 LABELS = None
 

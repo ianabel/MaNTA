@@ -162,7 +162,24 @@ def starting_equilibrium(cfg, pressure, from_family):
         eqs = desc.io.load(outputs(cfg)["family_file"])
         return eqs, eqs[-1].copy()
     if cfg["eq_in"] is not None:
-        loaded = desc.io.load(cfg["eq_in"])
+        if cfg["eq_in"] in desc.examples.listall():
+            print(f'Starting from example equilibrium "{cfg["eq_in"]}"')
+            s = cfg["surface"]
+            loaded = desc.examples.get(cfg["eq_in"])
+            loaded = desc.compat.rescale(
+                loaded,
+                L=("a", s["a"]),
+                B=("<B>", s["B"]),
+                scale_pressure=False,
+                copy=True,
+                verbose=1,
+            )
+            change_desc_resolution(loaded, cfg)
+            loaded = loaded.solve(x_scale="ess")[0]
+
+        else:
+            loaded = desc.io.load(cfg["eq_in"])
+
         if hasattr(loaded, "__len__"):
             # a family, or a file of several (random_equilibria.h5)
             loaded = loaded[cfg["eq_in_index"]]

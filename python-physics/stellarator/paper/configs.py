@@ -30,6 +30,7 @@ def _random(i):
             "eq_in": "../random_equilibria2.h5",
             "eq_in_index": i,
             "manta_initial": {"initialTimestep": 0.1},
+            "stage_from_initial_profile": True,
             "initial_profile": {
                 "temperature": 1.2,
                 "density": 1.0,
@@ -41,21 +42,28 @@ def _random(i):
                 "tau": 1.0,
                 "degree": 4,
             },
-            "stellarator": {"alpha": 4.0, "ParticleSourceWidth": 1.0},
+            "stellarator": {"alpha": 4.0, "ScalarsMaxNewtonStep": 1.0},
             "target_ramp_steps": 1,
-            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
-            "desc": {"free_modes": 4, "max_it": 10},
+            # "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            "desc": {"free_modes": 4, "max_it": 8},
         },
         # get to real desired stored energy, perform most of the iterations
         {
-            "target_density": 1.0,
+            "target_density": 2.0,
             "target_temperature": 3.0,
+            "n0_norm": 1e19,
             "heating_channel": "Ion",
             # "eq_in": f"eq_random{i}_all_equilibria.h5",
             # "eq_in_index": -1,
             "target_ramp_steps": 1,
             "stage_from_initial_profile": True,
-            "initial_profile": {"temperature": 1.25, "edge_temperature": 0.4},
+            "initial_profile": {
+                "temperature": 1.2,
+                "density": 1.0,
+                # "edge_density": 0.25,
+                # "edge_temperature": 0.4,
+            },
+            "stellarator": {"alpha": 4.0, "ScalarsMaxNewtonStep": 0.5},
             # "stellarator": {"batch_size": 24, "nchunks": 2},
             # "manta_initial": {
             #     "NewtonJacobianReuse": 1,
@@ -66,14 +74,17 @@ def _random(i):
         },
         # self consistency
         {
+            # "target_density": 2.0,
+            # "target_temperature": 5.0,
             "pressure_consistency": {
                 "enabled": True,
                 "weight": 1.0,
                 "beta_error_tol": 1e-3,
             },
             "bootstrap_consistency": {"enabled": True, "weight": 1.0},
-            "yancc": {"ntheta": 33, "nzeta": 53, "na": 65},
-            "desc": {"free_modes": 8, "max_it": 4},
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            "stellarator": {"ScalarsMaxNewtonStep": None},
+            "desc": {"free_modes": 8, "max_it": 2},
         },
     ]
 
@@ -231,4 +242,44 @@ CONFIGS = {
             "iota_weight": 20.0,
         },
     },
+    "eq_aux_itg_qh": [
+        {
+            "description": "ITG on, density fixed, T = 10 keV; under the test flux",
+            "evolve_density": False,
+            "test_flux": False,
+            "use_itg": True,
+            "eq_in": "precise_QH",
+            "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
+            "target_temperature": 10.0,
+            # "grid": {"npoints": 9, "atol": 1e-4},
+            "grid": {"nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)), "tau": 100.0},
+            # straight to the target, no intermediate rungs
+            "target_ramp_steps": 1,
+            # the fixed density profile: 1e20 on the axis, a quarter at the edge
+            "desc": {"free_modes": 6, "max_it": 20},
+            "stellarator": {
+                "NBIWidth": 0.15,
+                "alpha": 6.0,
+                "n0": 1.0,
+                "EdgeDensity": 0.5,
+                "ScalarsMaxNewtonStep": 1.0,
+            },
+            "yancc": {
+                "ntheta": 23,
+                "nzeta": 23,
+            },
+            "objective": {
+                "manta_chunk_fraction": 0.5,
+            },
+        },
+        {
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            "desc": {"free_modes": 8, "max_it": 10},
+        },
+        # takes about 3hr
+        {
+            "desc": {"free_modes": 8, "max_it": 4},
+            "yancc": {"ntheta": 33, "nzeta": 53, "na": 83},
+        },
+    ],
 }
