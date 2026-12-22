@@ -79,6 +79,7 @@ def stellarator_config(cfg):
         "SourceScalars": objective_spec(cfg)["source_scalars"],
         "HeatingChannel": cfg["heating_channel"],
         "useITGProxy": cfg["use_itg"],
+        "MDKECoarseN": cfg["yancc"]["coarse_N"],
     }
 
 
@@ -129,6 +130,8 @@ def objective_solver_config(cfg, nodes):
 def yancc_settings(cfg):
     """(ntheta, nzeta, the rest of yancc's resolution as keywords)."""
     y = dict(cfg["yancc"])
+    # a solver setting, not a grid: the StellaratorConfig carries it
+    y.pop("coarse_N", None)
     return y.pop("ntheta"), y.pop("nzeta"), y
 
 

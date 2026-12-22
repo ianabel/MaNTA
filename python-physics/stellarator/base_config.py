@@ -295,6 +295,11 @@ BASE = {
         "na": 45,
         "nx": 7,
         "pitch_grid": "adaptive",
+        # stellarator.useMDKE only: unknowns on the multigrid's coarsest grid,
+        # solved directly with one dense matrix per speed. Speed and memory,
+        # not the answer: 4000 is meant for a GPU, 1000 was fastest on CPU
+        # (README.md)
+        "coarse_N": 4000,
     },
     # density unit (m^-3); field and length come from the initial equilibrium
     "n0_norm": 1e20,
@@ -609,6 +614,8 @@ def _check(cfg):
             )
     if st["useMDKE"] and cfg["evolve_density"]:
         raise ValueError("stellarator.useMDKE needs evolve_density False")
+    if not isinstance(cfg["yancc"]["coarse_N"], int) or cfg["yancc"]["coarse_N"] < 1:
+        raise ValueError(f"yancc.coarse_N {cfg['yancc']['coarse_N']!r}")
     if cfg["heating_channel"] not in ("Ion", "Electron"):
         raise ValueError(f"heating_channel {cfg['heating_channel']!r}")
     if cfg["heating_channel"] == "Electron" and not cfg["evolve_density"]:

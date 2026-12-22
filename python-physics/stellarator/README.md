@@ -176,9 +176,46 @@ E_r = 0 (`_solve_mdke_radial`), against the grid, adaptive pitch,
 
 The surface grid is the limit, not the pitch grid, adaptive or uniform (175
 uniform is within 2% of adaptive), and at 1e-4 the finest one here is still not
-converged. `eq_aux_itg_mdke` in `paper/configs.py` runs at 83,41,67. The solver's
-`coarse_N = 1000` is the fastest of 500 to 8000, yancc's default, which takes
-twice as long at 175,33,53; a fourth multigrid level gains nothing at 83,69,109.
+converged. A fourth
+multigrid level gains nothing on CPU at 83,69,109.
+
+`"yancc": {"coarse_N": 4000}`, the default, sets the unknowns on the coarsest multigrid level
+of each solve, for `useMDKE` only. It moves the time and the memory, not the
+answer. At 175,33,53 and nu* = 1e-4, on CPU:
+
+| coarse_N | iterations | time | dense matrices, 7 speeds |
+|---|---|---|---|
+| 500 | 64 | 68 s | 0.01 GB |
+| 1000 | 59 | 50 s | 0.06 GB |
+| 2000 | 54 | 62 s | 0.2 GB |
+| 4000 | 51 | 70 s | 0.9 GB |
+| 8000 (yancc's default) | 46 | 97 s | 3.6 GB |
+
+Not timed on a GPU, where the dense solve is cheap and the yancc paper stops at
+a few thousand, which is why the default is 4000; on CPU set 1000. The full equation is not affected:
+it keeps yancc's 8000, but for one matrix over all speeds and species.
+
+What that does to the flux: the monoenergetic ion heat flux at nu* = 4e-3, the
+gradients above, nx = 7, relative to 83,69,109 (W7-X is DESC's example, from its
+three fastest speeds), and D11 at x = 2.53, which carries about 63% of it:
+
+| na,ntheta,nzeta | Q, `eq_aux_itg` | Q, W7-X | D11, `eq_aux_itg` |
+|---|---|---|---|
+| 55,33,33 | -80% | -66% | -83% |
+| 181,97,31 | -81% | -- | -84% |
+| 83,41,67 | -34% | -26% | -33% |
+| 83,31,81 | -- | -21% | -25% |
+| 201,31,81 | -22% | -21% | -22% |
+| 83,53,85 | -13% | -11% | -13% |
+| 83,31,121 | -- | -10% | -12% |
+| 83,41,109 | -- | -- | -5% |
+
+The last refinement still added 16% and 12% to Q, so these are lower bounds on
+the error. nzeta is what the coarse grids are short of. 201,31,81 and 181,97,31
+are the W7-X grids of the yancc paper (Conlin & Landreman 2026); the first is
+within 1.3% of 83,69,109 at the lowest collisionality scanned there,
+nu_D/v = 1e-4 / m, but the flux here comes from 2e-6 to 2e-5. The stages of
+`eq_aux_itg_mdke` in `paper/configs.py` run at 83,33,54 and 83,41,109.
 
 On CPU at 45,7,17,17 the option costs about half the full solve, in time and in
 memory, for the flux and for its gradient.

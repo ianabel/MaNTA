@@ -56,6 +56,10 @@ class StellaratorConfig(eqx.Module):
     # flux is all that is wanted. Static: it chooses what is traced. The test
     # fluxes ignore it.
     useMDKE: bool = eqx.field(static=True)
+    # Unknowns on the coarsest multigrid level of each of those solves, which
+    # is factorised densely: 8 MDKECoarseN^2 bytes per speed. It changes the
+    # iteration count and the memory, not the converged flux.
+    MDKECoarseN: int = eqx.field(static=True)
     # Run each round of a batched evaluation under jax.shard_map, so every
     # device vmaps its own slice of the batch. Without it the round is one
     # program over the sharded batch, and the drift-kinetic solve's while
@@ -137,6 +141,7 @@ class StellaratorConfig(eqx.Module):
         HeatingChannel="Ion",
         ScalarsMaxNewtonStep=None,
         useMDKE=False,
+        MDKECoarseN=4000,
     ):
         self.ParticleSourceCenter = ParticleSourceCenter
         self.ParticleSourceWidth = ParticleSourceWidth
@@ -187,6 +192,7 @@ class StellaratorConfig(eqx.Module):
                 "ambipolar Er and the bootstrap current want the full equation"
             )
         self.useMDKE = bool(useMDKE)
+        self.MDKECoarseN = int(MDKECoarseN)
 
         if ErModel not in ("Algebraic", "Diffusive"):
             raise ValueError(

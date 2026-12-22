@@ -1,4 +1,5 @@
 import os
+from functools import partial
 from typing import Callable
 import jax.numpy as jnp
 import equinox as eqx
@@ -84,7 +85,7 @@ def yancc_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=
 
 
 def _solve_mdke_radial(
-    field, pitchgrid, erhohat, nuhat, rtol, x0=None, coarse_N=1000
+    field, pitchgrid, erhohat, nuhat, rtol, x0=None, coarse_N=4000
 ):
     """(D11, solution) of yancc's monoenergetic equation for the radial drive.
 
@@ -108,8 +109,9 @@ def _solve_mdke_radial(
         smooth_solver="dense",
         max_grids=3,
         # yancc factorises the coarsest grid densely, 8000 unknowns by
-        # default, and mdke_moments has one such matrix per speed -- several GB
-        # a surface. 1000 takes no more iterations.
+        # default, and mdke_moments has one such matrix per speed: 3.6 GB a
+        # surface, 0.9 GB at 4000. On CPU 1000 is faster still, for some 20%
+        # more iterations; 4000 is for a GPU, where the dense solve is cheap.
         coarse_N=coarse_N,
     )
     A = MDKE(
@@ -135,7 +137,16 @@ def _solve_mdke_radial(
     return D11, g
 
 
-def mdke_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=None):
+def mdke_moments(
+    species,
+    Erho,
+    field,
+    pitchgrid,
+    speedgrid,
+    evolveDensity,
+    f1=None,
+    coarse_N=4000,
+):
     """`yancc_moments` from the monoenergetic equation instead of the full one.
 
     With only pitch-angle scattering in the collision operator the speeds
@@ -154,7 +165,7 @@ def mdke_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=N
     current is None: without momentum conservation it would be wrong, and the
     constant-density case this is for does not carry one. `f1` warm-starts the
     solves in the same shape, (1, nx, nalpha, ntheta, nzeta), but holds g
-    rather than the distribution.
+    rather than the distribution. `coarse_N` is `_solve_mdke_radial`'s.
     """
     if evolveDensity:
         raise ValueError("the monoenergetic model is for evolveDensity = False only")
@@ -175,7 +186,13 @@ def mdke_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=N
         nuhat, erhohat = _collisionality(ions, v) / v, Erho / v
         grid = resolve_mdke_pitchgrid(pitchgrid, field, nuhat, erhohat)
         D11, g = _solve_mdke_radial(
-            field, grid, erhohat, nuhat, 1e-5, None if g0 is None else g0.ravel()
+            field,
+            grid,
+            erhohat,
+            nuhat,
+            1e-5,
+            None if g0 is None else g0.ravel(),
+            coarse_N,
         )
         return D11, jax.lax.stop_gradient(g)
 
@@ -317,9 +334,13 @@ def compute_dke_sol(
         Computed flux and aux terms (normalized), and with `f1` the new
         solution after them
     """
-    # useMDKE is a static field, so this is settled when the call is traced
+    # static fields, so this is settled when the call is traced
+    if params.config.useMDKE:
+        moments = partial(mdke_moments, coarse_N=params.config.MDKECoarseN)
+    else:
+        moments = yancc_moments
     return _normalized_fluxes(
-        mdke_moments if params.config.useMDKE else yancc_moments,
+        moments,
         _state,
         x,
         t,
