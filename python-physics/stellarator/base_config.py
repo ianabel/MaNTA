@@ -220,6 +220,21 @@ BASE = {
         "failure_factor": 1e3,
         "mirror_ratio_bounds": (0.0, 0.2),
         "mirror_ratio_weight": 10.0,
+        # an upper bound on |B| at every point of the LCFS, as a multiple of
+        # the run's fixed normalisation field B0 (<|B|>_rms of the starting
+        # equilibrium): the field the coils have to make, which the mirror
+        # ratio limits only together with the depth of the wells. 1.2 is the
+        # default mirror bound's: Bmax = B0 (1 + 0.2) for a field whose mean is
+        # B0. Off unless bmax_enabled; it can replace or sit beside the mirror
+        # term (mirror_ratio_bounds None drops that one)
+        "bmax_enabled": False,
+        "bmax_ratio": 1.2,
+        # spread over the LCFS grid's points (divided by sqrt of their
+        # number), so it does not grow with the resolution. 100, not the mirror
+        # term's 10, which both ITG-only runs overshot: at 100 the default-
+        # surface result's max |B|/B0 = 1.47 costs ~25, half what the MaNTA
+        # term starts at (~50); at 10 it cost 0.25
+        "bmax_weight": 100.0,
         # the volume is held at the starting equilibrium's
         "volume_weight": 100.0,
         # (lower, upper) on the rotational transform at yancc's surfaces, None
@@ -521,6 +536,10 @@ def _check(cfg):
     if ib is not None and (len(ib) != 2 or all(b is None for b in ib)):
         raise ValueError(
             f"objective.iota_bounds {ib!r}: (lower, upper), at most one None"
+        )
+    if cfg["objective"]["bmax_enabled"] and not cfg["objective"]["bmax_ratio"] > 0:
+        raise ValueError(
+            f"objective.bmax_ratio {cfg['objective']['bmax_ratio']!r}: positive, a multiple of B0"
         )
     rb = cfg["objective"]["ripple_bounds"]
     if rb is not None and (len(rb) != 2 or all(b is None for b in rb)):

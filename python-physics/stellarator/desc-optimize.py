@@ -635,15 +635,45 @@ def fun_mirror_ratio(grid, data):
 # forward-mode chunking for the geometry terms; see objective.jac_chunk_size
 geometry_chunk = cfg["objective"]["jac_chunk_size"]
 
-obj_mirror_ratio = ObjectiveFromUser(
-    fun=fun_mirror_ratio,
-    thing=eq,
-    grid=yancc_desc_grid,
-    bounds=tuple(cfg["objective"]["mirror_ratio_bounds"]),
-    weight=cfg["objective"]["mirror_ratio_weight"],
-    name="my mirror ratio",
-    jac_chunk_size=geometry_chunk,
+# the mirror ratio, unless the configuration drops it (None)
+mirror_objectives = (
+    []
+    if cfg["objective"]["mirror_ratio_bounds"] is None
+    else [
+        ObjectiveFromUser(
+            fun=fun_mirror_ratio,
+            thing=eq,
+            grid=yancc_desc_grid,
+            bounds=tuple(cfg["objective"]["mirror_ratio_bounds"]),
+            weight=cfg["objective"]["mirror_ratio_weight"],
+            name="my mirror ratio",
+            jac_chunk_size=geometry_chunk,
+        )
+    ]
 )
+
+# |B| / B0 <= bmax_ratio at every point of the LCFS: a bound per point, so
+# only the points over it are penalised and the term stays smooth, where
+# max |B| would not be as the maximum moves between points
+bmax_objectives = []
+if cfg["objective"]["bmax_enabled"]:
+    lcfs_grid = LinearGrid(rho=np.array([1.0]), M=eq.M_grid, N=eq.N_grid, NFP=eq.NFP)
+    B_norm = normalization["B0"]
+
+    def fun_bmax(grid, data):
+        return data["|B|"] / B_norm
+
+    bmax_objectives = [
+        ObjectiveFromUser(
+            fun=fun_bmax,
+            thing=eq,
+            grid=lcfs_grid,
+            bounds=(-np.inf, cfg["objective"]["bmax_ratio"]),
+            weight=cfg["objective"]["bmax_weight"] / np.sqrt(lcfs_grid.num_nodes),
+            name="Bmax / B0 on the LCFS",
+            jac_chunk_size=geometry_chunk,
+        )
+    ]
 
 eqfam = EquilibriaFamily(eq)
 manta_rows = (
@@ -700,7 +730,8 @@ ripple_objectives = (
     ]
 )
 objectives = [
-    obj_mirror_ratio,
+    *mirror_objectives,
+    *bmax_objectives,
     Volume(
         eq=eq,
         target=V0,
