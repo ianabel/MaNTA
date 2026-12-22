@@ -188,6 +188,9 @@ BASE = {
         "ftol": 1e-4,
         "xtol": 1e-5,
         "gtol": 1e-6,
+        # the trust region's starting radius (DESC's initial_trust_radius, in
+        # the x_scale="ess" scaled variables)
+        "initial_trust_radius": 4e-2,
         # the equilibrium sub-solves; the initial re-solve uses maxiter 500
         "tight_solve": dict(ftol=1e-8, xtol=1e-8, gtol=1e-8, maxiter=100),
     },
@@ -223,6 +226,21 @@ BASE = {
         # for no bound on that side; None altogether for no iota term
         "iota_bounds": None,
         "iota_weight": 20.0,
+        # (lower, upper) on the effective ripple eps_eff (DESC's
+        # EffectiveRipple, a bounce-averaged 1/nu measure) at ripple_rho, None
+        # for no bound on that side; None altogether for no ripple term. A
+        # cheap stand-in for the neoclassical cost the test flux cannot see:
+        # an ITG-only run from precise_QH went from eps_eff ~1e-4 to 3.5e-2,
+        # against W7-X's ~6e-3, at these settings
+        "ripple_bounds": None,
+        # eps_eff is absolute (~1e-2), so a residual is weight * (eps_eff -
+        # bound): at 300 the ITG-only result's overshoot (3.5e-2 against a
+        # 6e-3 bound) costs about what the MaNTA term starts at (10) per
+        # surface; at 10 it was 0.3 and the optimiser would not have noticed
+        "ripple_weight": 300.0,
+        # the surfaces it is evaluated on: each is a bounce-integral sweep, so
+        # keep it to a few
+        "ripple_rho": (0.25, 0.5, 0.75),
         # Jacobian chunking. The geometry terms (mirror ratio, volume, iota)
         # take forward mode, jac_chunk_size tangents at a time: unchunked,
         # the iota and mirror-ratio terms push every parameter at once over
@@ -497,6 +515,18 @@ def _check(cfg):
     if ib is not None and (len(ib) != 2 or all(b is None for b in ib)):
         raise ValueError(
             f"objective.iota_bounds {ib!r}: (lower, upper), at most one None"
+        )
+    rb = cfg["objective"]["ripple_bounds"]
+    if rb is not None and (len(rb) != 2 or all(b is None for b in rb)):
+        raise ValueError(
+            f"objective.ripple_bounds {rb!r}: (lower, upper), at most one None"
+        )
+    rr = cfg["objective"]["ripple_rho"]
+    if rb is not None and not (len(rr) > 0 and all(0 < r <= 1 for r in rr)):
+        raise ValueError(f"objective.ripple_rho {rr!r}: surfaces in (0, 1]")
+    if not cfg["desc"]["initial_trust_radius"] > 0:
+        raise ValueError(
+            f"desc.initial_trust_radius {cfg['desc']['initial_trust_radius']!r}: positive"
         )
     if not isinstance(cfg["eq_in_index"], int):
         raise ValueError(f"eq_in_index {cfg['eq_in_index']!r}: an integer")

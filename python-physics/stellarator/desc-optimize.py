@@ -105,6 +105,7 @@ from desc.objectives import (
     LinearObjectiveFromUser,
     ObjectiveFunction,
     ObjectiveFromUser,
+    EffectiveRipple,
     RotationalTransform,
     Volume,
 )
@@ -668,6 +669,35 @@ iota_objectives = (
         )
     ]
 )
+# eps_eff held inside bounds on a few surfaces, when the configuration asks;
+# the bounce-integral settings are the ones checked against W7-X (~6e-3)
+ripple_bounds = cfg["objective"]["ripple_bounds"]
+ripple_objectives = (
+    []
+    if ripple_bounds is None
+    else [
+        EffectiveRipple(
+            eq=eq,
+            bounds=(
+                -np.inf if ripple_bounds[0] is None else ripple_bounds[0],
+                np.inf if ripple_bounds[1] is None else ripple_bounds[1],
+            ),
+            weight=cfg["objective"]["ripple_weight"],
+            normalize=False,
+            grid=LinearGrid(
+                rho=np.asarray(cfg["objective"]["ripple_rho"], dtype=float),
+                M=eq.M_grid,
+                N=eq.N_grid,
+                NFP=eq.NFP,
+                sym=False,
+            ),
+            X=16,
+            Y=32,
+            num_pitch=31,
+            num_well=60,
+        )
+    ]
+)
 objectives = [
     obj_mirror_ratio,
     Volume(
@@ -677,6 +707,7 @@ objectives = [
         jac_chunk_size=geometry_chunk,
     ),
     *iota_objectives,
+    *ripple_objectives,
     ObjectiveFromUserWithParams(
         (
             objective_from_user_fun_bootstrap
@@ -744,7 +775,7 @@ eq, info_out = eq.optimize(
     xtol=desc_cfg["xtol"],
     gtol=desc_cfg["gtol"],
     options={
-        "initial_trust_radius": 4e-2,
+        "initial_trust_radius": desc_cfg["initial_trust_radius"],
         "min_trust_radius": 1e-6,
         "solve_options": desc_cfg["tight_solve"],
     },
