@@ -1,6 +1,84 @@
 # Building MaNTA: flags, toolchain and dependencies
 
-What the build does and why, and the traps in compilers, CMake and the dependencies. `CLAUDE.md` has the commands.
+What the build does and why, the commands that drive it, and the traps in compilers, CMake and the dependencies. `CLAUDE.md` keeps only the handful of commands every task needs.
+
+## Commands
+
+**The build is CMake, out of source.** Machine-specific paths go on the configure
+line or into a gitignored `CMakeUserPresets.json`.
+
+```sh
+cmake --preset default    # configure into build/ (Release; also: debug, coverage, portable)
+cmake --build build -j    # solver + libmanta.so + the Python module + the unit tests
+ctest --test-dir build    # all three suites
+
+cmake --build build --target MaNTA        # the solver only, at build/MaNTA
+cmake --build build --target _manta       # the manta package, at build/python/manta
+cmake --build build --target UnitTests    # build/Tests/UnitTests/UnitTests
+cmake --install build --prefix ...        # bin/, lib/ (+ pkgconfig, the Python package),
+                                          # include/manta, share/doc; DESTDIR honoured
+export PYTHONPATH=$PWD/build/python       # use the build's package in place
+pip install .             # the `manta` package and the `manta` console script
+pip install .[jax]        # ...and manta.jax (jax, equinox, jaxtyping)
+
+cmake --build build --target unit_tests | regression_tests | python_tests
+cmake --build build --target docs         # build/docs/html, via build/venv-docs built from
+                                          # docs/requirements.txt; -W, as Read the Docs runs it
+cmake --install build --component docs    # ...and copy it to docs/_build/html
+cmake --build build --target stubs        # generate _manta.pyi into build/stubs/
+cmake --build build --target stubs-check  # fail if the committed stub differs (CI runs this)
+cmake --build build --target stubs-update # copy the generated stub over python/manta/_manta.pyi
+cmake --build build --target typecheck    # mypy over the manta package
+cmake --build build --target venv         # build/venv from requirements.txt, plus gcovr
+cmake --build build --target clean_data   # run output (.nc/.restart.nc/.dat) at the root and in
+                                          # Tests/RegressionTests, python/Tests/ and each
+                                          # directory under python-examples/ and python-physics/
+cmake --build build --target clean_coverage
+
+cmake --preset coverage                            # a build directory of its own
+cmake --build build-coverage --target coverage     # all three suites instrumented + gcovr
+
+build/MaNTA --list-options   # every configuration key, straight from ConfigSchema.cpp
+```
+
+There is no `clean` target and no need for one: `rm -rf build`. **A build writes
+nothing outside its build directory, and the suites run from there too** — CI
+checks it, with `git status --ignored` after the suites. `stubs-update` and the
+docs component of `install` are the only things that write into the checkout,
+and both exist to. Keep it that way: anything new that a target or a test writes
+goes under `PROJECT_BINARY_DIR`.
+
+The regression and Python suites need `requirements.txt` installed, but **nothing
+needs to be on `PATH`**. CMake finds one interpreter — preferring `build/venv`,
+then a `.venv` in the repo root — and runs the regression driver and pytest with
+that one. Name a different one once, with `-DPython3_EXECUTABLE=...`.
+
+Running one test:
+
+```sh
+build/Tests/UnitTests/UnitTests --run_test=solve_jac_tests/solve_hdg_jac_agrees_with_a_dense_solve --log_level=all
+build/Tests/UnitTests/UnitTests --run_test=mms_convergence_tests --log_level=message   # see BOOST_TEST_MESSAGE output
+build/python/Tests/run-pytest python/Tests/test_adjoint.py::test_adjoint_gradient_matches_finite_differences
+build/Tests/RegressionTests/run-regression --tolerance 1e-2
+ctest --test-dir build -R '^unit$' --output-on-failure
+```
+
+`run-pytest` and `run-regression` are generated into the build tree and are what
+CTest runs, so a test run by hand from any cwd runs exactly as it does there:
+from the build tree, against that build's package, with pytest's cache, its
+temporary directories and the tests' bytecode kept out of the source tree. A bare
+`pytest` from the repo root does none of that. New unit-test `.cpp` files must be
+added to `MANTA_TEST_SOURCES` in `Tests/UnitTests/CMakeLists.txt`, an explicit
+list, unlike `PhysicsCases/*.cpp`, which is globbed with `CONFIGURE_DEPENDS`.
+
+Build variants are build types and `MANTA_*` options, not command-line variables:
+`--preset debug` (`-O0 -g -DDEBUG -DPHYSICS_DEBUG`, and `State.hpp`'s
+`checkShapeAndSet` becomes shape-checking rather than a plain assignment),
+`--preset coverage`, `MANTA_OPENMP` (threads the cell-independent loops through
+`util/ParallelFor.hpp` — read `docs/dev/parallelism.md` before turning this on),
+`MANTA_VERBOSE`, `MANTA_PHYSICS_DEBUG`, `MANTA_NATIVE_ARCH`, `MANTA_ASSERTS`,
+`MANTA_TESTS`, `MANTA_PYTHON`, `MANTA_XLA_FFI`/`MANTA_CUDA` (JAX FFI, needs
+jaxlib headers). `cmake -B build -LH` lists them all.
 
 ## Assertions in a Release build
 
