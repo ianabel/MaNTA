@@ -310,6 +310,9 @@ CONFIGS = {
             },
             "objective": {
                 "manta_chunk_fraction": 0.5,
+                # the test flux cannot see the neoclassical cost: without this
+                # the ITG pulled eps_eff from ~1e-4 to 3.5e-2; hold it at W7-X's
+                "ripple_bounds": (None, 6e-3),
             },
         },
         {
