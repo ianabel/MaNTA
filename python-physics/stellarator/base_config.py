@@ -321,6 +321,9 @@ BASE = {
         "FusionFactor": 1.0,
         "reuseF1": False,
         "useShardMap": True,
+        # the monoenergetic equation for the neoclassical ion heat flux in
+        # place of the full drift-kinetic one; needs evolve_density False
+        "useMDKE": False,
         "alpha": 4.0,
         "ITGScale": 1.0,
         "useBatching": True,
@@ -604,6 +607,8 @@ def _check(cfg):
                 f"the density is fixed (evolve_density False): give "
                 f"stellarator.{missing[0]}"
             )
+    if st["useMDKE"] and cfg["evolve_density"]:
+        raise ValueError("stellarator.useMDKE needs evolve_density False")
     if cfg["heating_channel"] not in ("Ion", "Electron"):
         raise ValueError(f"heating_channel {cfg['heating_channel']!r}")
     if cfg["heating_channel"] == "Electron" and not cfg["evolve_density"]:

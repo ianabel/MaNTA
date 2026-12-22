@@ -67,3 +67,25 @@ def resolve_pitchgrid(pitchgrid, field, species, Erho):
     return DKEGaussianPitchAngleGrid(
         pitchgrid.nalpha, field, species, Erho, floor=pitchgrid.floor
     )
+
+
+def resolve_mdke_pitchgrid(pitchgrid, field, nuhat, erhohat):
+    """`resolve_pitchgrid` for one monoenergetic solve: an AdaptivePitchGrid
+    becomes yancc's MDKEGaussianPitchAngleGrid, clustered for this speed's own
+    nuhat and erhohat, again at fixed inputs."""
+    if not isinstance(pitchgrid, AdaptivePitchGrid):
+        return pitchgrid
+    try:
+        from yancc.velocity_grids import MDKEGaussianPitchAngleGrid
+    except ImportError as e:
+        raise ImportError(
+            "pitch_grid='adaptive' needs MDKEGaussianPitchAngleGrid, from yancc's "
+            "nonuniform branch"
+        ) from e
+    return MDKEGaussianPitchAngleGrid(
+        pitchgrid.nalpha,
+        _constant(field),
+        jax.lax.stop_gradient(erhohat),
+        jax.lax.stop_gradient(nuhat),
+        floor=pitchgrid.floor,
+    )

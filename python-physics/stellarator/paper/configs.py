@@ -213,6 +213,16 @@ CONFIGS = {
             "yancc": {"ntheta": 33, "nzeta": 53, "na": 83},
         },
     ],
+    # eq_aux_itg's first stage with the monoenergetic equation, on a surface grid
+    # the full one cannot afford. The surface is what limits the 1/nu tail: on
+    # eq_aux_itg's result na 83 -> 175 moved D11 by under 2%, while 41 x 67 is
+    # still 7% below 69 x 109 at nu* = 1e-3 and 40% below at 1e-4 (README.md)
+    "eq_aux_itg_mdke": {
+        "inherits": "eq_aux_itg:0",
+        "description": "eq_aux_itg with the monoenergetic flux (useMDKE), yancc 41x67",
+        "stellarator": {"useMDKE": True},
+        "yancc": {"ntheta": 41, "nzeta": 67, "na": 83},
+    },
     "eq_aux_itg_test": {
         "description": "ITG on, density fixed, T = 10 keV; under the test flux",
         "test_flux": True,

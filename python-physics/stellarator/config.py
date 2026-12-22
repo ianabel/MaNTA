@@ -49,6 +49,13 @@ class StellaratorConfig(eqx.Module):
     # Newton or the steady-state test notice. Static: it changes what is
     # traced.
     reuseF1: bool = eqx.field(static=True)
+    # Neoclassical ion heat flux from yancc's monoenergetic equation, one solve
+    # per speed-grid node, instead of the full drift-kinetic one: pitch-angle
+    # scattering only, no energy scattering or momentum conservation
+    # (dke_sol.mdke_moments). Only without evolveDensity, where the ion heat
+    # flux is all that is wanted. Static: it chooses what is traced. The test
+    # fluxes ignore it.
+    useMDKE: bool = eqx.field(static=True)
     # Run each round of a batched evaluation under jax.shard_map, so every
     # device vmaps its own slice of the batch. Without it the round is one
     # program over the sharded batch, and the drift-kinetic solve's while
@@ -129,6 +136,7 @@ class StellaratorConfig(eqx.Module):
         SourceScalars=False,
         HeatingChannel="Ion",
         ScalarsMaxNewtonStep=None,
+        useMDKE=False,
     ):
         self.ParticleSourceCenter = ParticleSourceCenter
         self.ParticleSourceWidth = ParticleSourceWidth
@@ -173,6 +181,12 @@ class StellaratorConfig(eqx.Module):
         self.adaptiveGrid = adaptiveGrid
         self.reuseF1 = bool(reuseF1)
         self.useShardMap = bool(useShardMap)
+        if useMDKE and evolveDensity:
+            raise ValueError(
+                "useMDKE needs evolveDensity = False: the particle flux, the "
+                "ambipolar Er and the bootstrap current want the full equation"
+            )
+        self.useMDKE = bool(useMDKE)
 
         if ErModel not in ("Algebraic", "Diffusive"):
             raise ValueError(
