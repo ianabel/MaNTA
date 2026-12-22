@@ -274,7 +274,48 @@ CONFIGS = {
         },
         {
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
-            "desc": {"free_modes": 8, "max_it": 10},
+            "desc": {"free_modes": 8, "max_it": 4},
+        },
+        # takes about 3hr
+        {
+            "desc": {"free_modes": 8, "max_it": 4},
+            "yancc": {"ntheta": 33, "nzeta": 53, "na": 83},
+        },
+    ],
+    "eq_aux_itg_qh_test": [
+        {
+            "description": "ITG on, density fixed, T = 10 keV; under the test flux",
+            "evolve_density": False,
+            "test_flux": True,
+            "use_itg": True,
+            "eq_in": "precise_QH",
+            "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
+            "target_temperature": 10.0,
+            # "grid": {"npoints": 9, "atol": 1e-4},
+            "grid": {"nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)), "tau": 100.0},
+            # straight to the target, no intermediate rungs
+            "target_ramp_steps": 1,
+            # the fixed density profile: 1e20 on the axis, a quarter at the edge
+            "desc": {"free_modes": 6, "max_it": 20},
+            "stellarator": {
+                "NBIWidth": 0.15,
+                "alpha": 6.0,
+                "n0": 1.0,
+                "EdgeDensity": 0.5,
+                "ScalarsMaxNewtonStep": 1.0,
+            },
+            "yancc": {
+                "ntheta": 23,
+                "nzeta": 23,
+            },
+            "objective": {
+                "manta_chunk_fraction": 0.5,
+            },
+        },
+        {
+            "test_flux": False,
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            "desc": {"free_modes": 8, "max_it": 5},
         },
         # takes about 3hr
         {
