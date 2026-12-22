@@ -190,7 +190,7 @@ BASE = {
         "gtol": 1e-6,
         # the trust region's starting radius (DESC's initial_trust_radius, in
         # the x_scale="ess" scaled variables)
-        "initial_trust_radius": 4e-2,
+        "initial_trust_radius": None,
         # the equilibrium sub-solves; the initial re-solve uses maxiter 500
         "tight_solve": dict(ftol=1e-8, xtol=1e-8, gtol=1e-8, maxiter=100),
     },
@@ -532,11 +532,18 @@ def _check(cfg):
         raise ValueError(f"objective.ripple_rho {rr!r}: surfaces in (0, 1]")
     if not cfg["objective"]["ripple_nufft_eps"] >= 0:
         raise ValueError(
-            f"objective.ripple_nufft_eps {cfg['objective']['ripple_nufft_eps']!r}: 0 (no NUFFT) or positive"
+            f"objective.ripple_nufft_eps {
+                cfg['objective']['ripple_nufft_eps']!r
+            }: 0 (no NUFFT) or positive"
         )
-    if not cfg["desc"]["initial_trust_radius"] > 0:
+    if (
+        not cfg["desc"]["initial_trust_radius"] > 0
+        and cfg["desc"]["initial_trust_radius"] is not None
+    ):
         raise ValueError(
-            f"desc.initial_trust_radius {cfg['desc']['initial_trust_radius']!r}: positive"
+            f"desc.initial_trust_radius {
+                cfg['desc']['initial_trust_radius']!r
+            }: positive"
         )
     if not isinstance(cfg["eq_in_index"], int):
         raise ValueError(f"eq_in_index {cfg['eq_in_index']!r}: an integer")

@@ -256,7 +256,7 @@ CONFIGS = {
             # straight to the target, no intermediate rungs
             "target_ramp_steps": 1,
             # the fixed density profile: 1e20 on the axis, a quarter at the edge
-            "desc": {"free_modes": 6, "max_it": 20},
+            "desc": {"free_modes": 6, "max_it": 10, "initial_trust_radius": 0.04},
             "stellarator": {
                 "NBIWidth": 0.15,
                 "alpha": 6.0,
@@ -264,10 +264,11 @@ CONFIGS = {
                 "EdgeDensity": 0.5,
                 "ScalarsMaxNewtonStep": 1.0,
             },
-            "yancc": {
-                "ntheta": 23,
-                "nzeta": 23,
-            },
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
+            # "yancc": {
+            #     "ntheta": 33,
+            #     "nzeta": 33,
+            # },
             "objective": {
                 "manta_chunk_fraction": 0.5,
             },

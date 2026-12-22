@@ -766,6 +766,8 @@ constraints = [
         else FixPressure(eq=eq)
     ),
 ]
+
+initial_trust_radius = {"initial_trust_radius": desc_cfg["initial_trust_radius"]} if desc_cfg["initial_trust_radius"] is not None else {}
 eq, info_out = eq.optimize(
     objective=objective,
     constraints=constraints,
@@ -776,9 +778,9 @@ eq, info_out = eq.optimize(
     xtol=desc_cfg["xtol"],
     gtol=desc_cfg["gtol"],
     options={
-        "initial_trust_radius": desc_cfg["initial_trust_radius"],
         "min_trust_radius": 1e-6,
         "solve_options": desc_cfg["tight_solve"],
+        **initial_trust_radius,
     },
     verbose=3,
     copy=True,
