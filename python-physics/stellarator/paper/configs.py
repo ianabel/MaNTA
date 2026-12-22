@@ -221,7 +221,8 @@ CONFIGS = {
         "inherits": "eq_aux_itg:0",
         "description": "eq_aux_itg with the monoenergetic flux (useMDKE), yancc 41x67",
         "stellarator": {"useMDKE": True},
-        "yancc": {"ntheta": 41, "nzeta": 67, "na": 83},
+        "yancc": {"ntheta": 33, "nzeta": 54, "na": 83},
+        "desc": {"free_modes": 8, "max_it": 10},
     },
     "eq_aux_itg_test": {
         "description": "ITG on, density fixed, T = 10 keV; under the test flux",
