@@ -4,203 +4,203 @@
    "cells": 4,
    "k": 2,
    "points": 12,
-   "nflux": 1092,
-   "nderiv": 300,
-   "visits": 116,
-   "error": 0.0012333565116865379
+   "nflux": 1200,
+   "nderiv": 348,
+   "visits": 129,
+   "error": 0.0012333565116866318
   },
   {
    "cells": 4,
    "k": 3,
    "points": 16,
-   "nflux": 1520,
-   "nderiv": 400,
-   "visits": 120,
-   "error": 7.550338726670315e-05
+   "nflux": 1616,
+   "nderiv": 480,
+   "visits": 131,
+   "error": 7.550338726720748e-05
   },
   {
    "cells": 4,
    "k": 4,
    "points": 20,
-   "nflux": 1880,
-   "nderiv": 500,
-   "visits": 119,
-   "error": 3.406931693193745e-06
+   "nflux": 2060,
+   "nderiv": 600,
+   "visits": 133,
+   "error": 3.4069316928656737e-06
   },
   {
    "cells": 4,
    "k": 5,
    "points": 24,
-   "nflux": 2376,
-   "nderiv": 624,
-   "visits": 125,
-   "error": 2.1208158040976864e-07
+   "nflux": 2472,
+   "nderiv": 720,
+   "visits": 133,
+   "error": 2.120815824768898e-07
   },
   {
    "cells": 4,
    "k": 6,
    "points": 28,
-   "nflux": 2744,
-   "nderiv": 700,
-   "visits": 123,
-   "error": 6.46146308551546e-09
+   "nflux": 2940,
+   "nderiv": 840,
+   "visits": 135,
+   "error": 6.46146227689353e-09
   },
   {
    "cells": 6,
    "k": 2,
    "points": 18,
-   "nflux": 1692,
-   "nderiv": 450,
-   "visits": 119,
-   "error": 0.00033985419568398963
+   "nflux": 1818,
+   "nderiv": 522,
+   "visits": 130,
+   "error": 0.00033985419568400237
   },
   {
    "cells": 6,
    "k": 3,
    "points": 24,
-   "nflux": 2256,
-   "nderiv": 600,
-   "visits": 119,
-   "error": 1.5178861767966373e-05
+   "nflux": 2424,
+   "nderiv": 720,
+   "visits": 131,
+   "error": 1.5178861767818932e-05
   },
   {
    "cells": 6,
    "k": 4,
    "points": 30,
-   "nflux": 2820,
-   "nderiv": 750,
-   "visits": 119,
-   "error": 3.927441231302914e-07
+   "nflux": 3090,
+   "nderiv": 900,
+   "visits": 133,
+   "error": 3.927441235513229e-07
   },
   {
    "cells": 6,
    "k": 5,
    "points": 36,
-   "nflux": 3528,
-   "nderiv": 900,
-   "visits": 123,
-   "error": 1.9715938300690866e-08
+   "nflux": 3600,
+   "nderiv": 1080,
+   "visits": 130,
+   "error": 1.9715940581858007e-08
   },
   {
    "cells": 6,
    "k": 6,
    "points": 42,
-   "nflux": 4200,
-   "nderiv": 1092,
-   "visits": 126,
-   "error": 3.0858791329465946e-10
+   "nflux": 4326,
+   "nderiv": 1260,
+   "visits": 133,
+   "error": 3.0858793515123257e-10
   },
   {
    "cells": 10,
    "k": 2,
    "points": 30,
-   "nflux": 2790,
-   "nderiv": 750,
-   "visits": 118,
-   "error": 7.196830783078e-05
+   "nflux": 2910,
+   "nderiv": 900,
+   "visits": 127,
+   "error": 7.19683078307866e-05
   },
   {
    "cells": 10,
    "k": 3,
    "points": 40,
-   "nflux": 3960,
-   "nderiv": 1040,
-   "visits": 125,
-   "error": 2.0718577346925255e-06
+   "nflux": 4120,
+   "nderiv": 1200,
+   "visits": 133,
+   "error": 2.0718577340305307e-06
   },
   {
    "cells": 10,
    "k": 4,
    "points": 50,
-   "nflux": 4900,
-   "nderiv": 1250,
-   "visits": 123,
-   "error": 2.853370452203349e-08
+   "nflux": 5100,
+   "nderiv": 1500,
+   "visits": 132,
+   "error": 2.8533704110439796e-08
   },
   {
    "cells": 10,
    "k": 5,
    "points": 60,
-   "nflux": 5940,
-   "nderiv": 1500,
-   "visits": 124,
-   "error": 9.97090914369433e-10
+   "nflux": 6180,
+   "nderiv": 1800,
+   "visits": 133,
+   "error": 9.970961956772183e-10
   },
   {
    "cells": 10,
    "k": 6,
    "points": 70,
-   "nflux": 7000,
-   "nderiv": 1750,
-   "visits": 125,
-   "error": 7.997860284271168e-12
+   "nflux": 7210,
+   "nderiv": 2100,
+   "visits": 133,
+   "error": 7.998148694184929e-12
   },
   {
    "cells": 20,
    "k": 2,
    "points": 60,
-   "nflux": 5640,
-   "nderiv": 1500,
-   "visits": 119,
-   "error": 9.17853160885278e-06
+   "nflux": 6300,
+   "nderiv": 1800,
+   "visits": 135,
+   "error": 9.178531608749975e-06
   },
   {
    "cells": 20,
    "k": 3,
    "points": 80,
-   "nflux": 7840,
-   "nderiv": 2000,
-   "visits": 123,
-   "error": 1.3878500288742484e-07
+   "nflux": 8000,
+   "nderiv": 2400,
+   "visits": 130,
+   "error": 1.38785002377856e-07
   },
   {
    "cells": 20,
    "k": 4,
    "points": 100,
-   "nflux": 10000,
-   "nderiv": 2500,
-   "visits": 125,
-   "error": 9.524206216973434e-10
+   "nflux": 10200,
+   "nderiv": 3000,
+   "visits": 132,
+   "error": 9.524205385958264e-10
   },
   {
    "cells": 20,
    "k": 5,
    "points": 120,
-   "nflux": 12000,
-   "nderiv": 3000,
-   "visits": 125,
-   "error": 1.718171923857642e-11
+   "nflux": 12360,
+   "nderiv": 3600,
+   "visits": 133,
+   "error": 1.7189718689835156e-11
   },
   {
    "cells": 20,
    "k": 6,
    "points": 140,
-   "nflux": 14000,
-   "nderiv": 3500,
-   "visits": 125,
-   "error": 6.592952058082136e-14
+   "nflux": 15540,
+   "nderiv": 4060,
+   "visits": 140,
+   "error": 6.555593376099253e-14
   }
  ],
  "fd": [
   {
    "N": 11,
-   "error": 0.006031901993882831
+   "error": 0.006031901993882652
   },
   {
    "N": 21,
-   "error": 0.0015067061392579641
+   "error": 0.0015067061392579331
   },
   {
    "N": 41,
-   "error": 0.00037638132719163204
+   "error": 0.0003763813271914897
   },
   {
    "N": 101,
-   "error": 6.018671640223473e-05
+   "error": 6.0186716401496424e-05
   },
   {
    "N": 201,
-   "error": 1.504360893734867e-05
+   "error": 1.5043608938574366e-05
   }
  ]
 }

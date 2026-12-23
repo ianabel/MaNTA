@@ -33,6 +33,23 @@
     See CLAUDE.md, "The equation being solved".
  */
 
+/// The derivatives of a general end's rows (TransportSystem::dBoundaryRows):
+/// row i of each block is variable i's row, by the traces, q, the stored sigma
+/// and the aux variables at the face. Sized and zeroed before the hook sees it.
+struct BoundaryRowJacobian
+{
+  Matrix lambda; // nVars x nVars
+  Matrix q;      // nVars x nVars
+  Matrix sigma;  // nVars x nVars, by the stored sigma
+  Matrix aux;    // nVars x nAux
+
+  BoundaryRowJacobian() = default;
+  BoundaryRowJacobian(Index nVars, Index nAux)
+      : lambda(Matrix::Zero(nVars, nVars)), q(Matrix::Zero(nVars, nVars)), sigma(Matrix::Zero(nVars, nVars)),
+        aux(Matrix::Zero(nVars, nAux))
+  {
+  }
+};
 
 class TransportSystem : public std::enable_shared_from_this<TransportSystem>
 {
@@ -229,9 +246,11 @@ public:
       // override LowerBoundary, since an overriding case never reads these at
       // all.
       // A Mixed end has one datum to recover and it is c, so evaluate the row's
-      // own left-hand side on the restarted profile. Note `d` multiplies the
-      // *stored* sigma, which is -sigma_hat, because that is what the assembly
-      // multiplies -- reading the other one here is exactly the defect above,
+      // own left-hand side on the restarted profile, reading what the assembly
+      // reads. `a` multiplies the trace lambda, not u_h at the face: the row is
+      // imposed on the trace unknown (assembleTauBlocks), and the two differ by
+      // the jump at the face. `d` multiplies the *stored* sigma, which is
+      // -sigma_hat -- reading the other one here is exactly the defect above,
       // one level up.
       auto recover = [&](BoundaryCondition const &bc, Position x, Index face)
       {
@@ -242,8 +261,24 @@ public:
         case BoundaryKind::Neumann:
           return restart_Y->q(i)(x);
         case BoundaryKind::Mixed:
-          return bc.a * restart_Y->u(i)(x) + bc.b * restart_Y->q(i)(x) +
+          return bc.a * restart_Y->lambda(i)[face] + bc.b * restart_Y->q(i)(x) +
                  bc.d * restart_Y->sigma(i)(x);
+        case BoundaryKind::TraceRow:
+        case BoundaryKind::FluxRow:
+        {
+          // A linear row's datum is its left-hand side, as a Mixed one's is. A
+          // row the hook supplies has no datum: nothing reads this entry.
+          if (!bc.isLinearRow())
+            return 0.0;
+          double c = 0.0;
+          for (Index j = 0; j < nVars; ++j)
+          {
+            c += bc.rowA[j] * restart_Y->lambda(j)[face];
+            if (bc.kind == BoundaryKind::FluxRow)
+              c += bc.rowB[j] * restart_Y->q(j)(x) + bc.rowD[j] * restart_Y->sigma(j)(x);
+          }
+          return c;
+        }
         }
         return restart_Y->q(i)(x);
       };
@@ -340,6 +375,85 @@ public:
 
   BoundaryCondition const &lowerBoundaryCondition(Index i) const { return m_spec.variables.at(i).lower; };
   BoundaryCondition const &upperBoundaryCondition(Index i) const { return m_spec.variables.at(i).upper; };
+  BoundaryCondition const &boundaryCondition(BoundarySide side, Index i) const
+  {
+    return side == BoundarySide::Lower ? lowerBoundaryCondition(i) : upperBoundaryCondition(i);
+  }
+
+  // Variable i's condition at that end is one row of a general system
+  // (TraceRow or FluxRow). An end is general if any variable's is.
+  bool isLowerBoundaryGeneral(Index i) const { return lowerBoundaryCondition(i).isGeneral(); };
+  bool isUpperBoundaryGeneral(Index i) const { return upperBoundaryCondition(i).isGeneral(); };
+  bool isBoundaryGeneral(BoundarySide side, Index i) const { return boundaryCondition(side, i).isGeneral(); }
+  bool isBoundaryDirichlet(BoundarySide side, Index i) const
+  {
+    return side == BoundarySide::Lower ? isLowerBoundaryDirichlet(i) : isUpperBoundaryDirichlet(i);
+  }
+  bool hasGeneralBoundary(BoundarySide side) const
+  {
+    for (Index i = 0; i < nVars; ++i)
+      if (isBoundaryGeneral(side, i))
+        return true;
+    return false;
+  }
+  bool hasGeneralBoundary() const { return hasGeneralBoundary(BoundarySide::Lower) || hasGeneralBoundary(BoundarySide::Upper); }
+  // Some row at that end is the hook's rather than linear.
+  bool boundaryRowsFromHook(BoundarySide side) const
+  {
+    for (Index i = 0; i < nVars; ++i)
+    {
+      auto const &bc = boundaryCondition(side, i);
+      if (bc.isGeneral() && !bc.isLinearRow())
+        return true;
+    }
+    return false;
+  }
+
+  /*
+      The rows of a general end (SystemSpec.hpp, BoundaryCondition) that the
+      case supplies rather than declares as coefficients.
+
+      One call returns every row at the end: out[i] is variable i's row, and is
+      read only where variable i declares a TraceRow or FluxRow with no
+      coefficients. For a trace row it is Psi_i(lambda, t); for a flux row it
+      is Phi_i, which the solver multiplies by the outward normal and adds to
+      tau_i (u_i - lambda_i) -- so Phi_i = a lambda_i + b q_i + d sigma_i - c is
+      a Mixed row, with no normals for the case to write.
+
+      `face` is a State at the face:
+        * face.u(j) is the trace lambda_j, or the datum at a Dirichlet end;
+        * face.q(j), face.sigma(j) and face.phi(a) are the boundary cell's
+          polynomials evaluated at the face;
+      and nothing else (no scalars, no geometry, no du/dt). face.sigma(j) is
+      the *stored* flux and face.sigmaHat(j) the physical one, as in every
+      other State.
+
+      dBoundaryRows gives the derivatives of the same rows, each block nVars
+      rows deep and arriving zeroed: by lambda (in face.u), q, the stored sigma
+      (face.sigma, so a row written in sigmaHat negates its column, as
+      dSources_dsigma does) and aux. Rows that are not the hook's are not read.
+      An error in it is slow Newton convergence, never a wrong answer -- except
+      in an adjoint, which transposes it. dBoundaryRows_dt is the explicit time
+      derivative at fixed face state, for the consistent initial condition.
+
+      Not overridden while some variable needs it, these throw: a hook row has
+      no default.
+   */
+  virtual void BoundaryRows(BoundarySide side, State const &face, Time t, VectorRef out)
+  {
+    (void)face, (void)t, (void)out;
+    throw std::runtime_error(boundaryRowsMissing("BoundaryRows", side));
+  }
+  virtual void dBoundaryRows(BoundarySide side, State const &face, Time t, BoundaryRowJacobian &out)
+  {
+    (void)face, (void)t, (void)out;
+    throw std::runtime_error(boundaryRowsMissing("dBoundaryRows", side));
+  }
+  virtual void dBoundaryRows_dt(BoundarySide side, State const &face, Time t, VectorRef out)
+  {
+    (void)face, (void)t, (void)out;
+    throw std::runtime_error(boundaryRowsMissing("dBoundaryRows_dt", side));
+  }
 
   // The same for the flux and source functions -- the vectors have length nVars
   virtual Value SigmaFn(Index i, const State &s, Position x, Time t) = 0;
@@ -905,6 +1019,14 @@ private:
   GeometryProvider geometryProvider;
   std::vector<std::string> geometryNames;
   Index nGeometryProvided = 0;
+
+  std::string boundaryRowsMissing(char const *hook, BoundarySide side) const
+  {
+    return std::string("This physics case declares a TraceRow or FluxRow with no coefficients at its ") +
+           (side == BoundarySide::Lower ? "lower" : "upper") + " boundary, which asks the case for the row, but it "
+           "does not override " + hook + "(). Override BoundaryRows, dBoundaryRows and dBoundaryRows_dt, or give "
+           "the row's coefficients in the spec.";
+  }
 
   // Shared by the two boundary defaults above. Not .at(): out_of_range names a
   // vector, not the thing the case has to do about it.

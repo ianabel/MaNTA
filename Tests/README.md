@@ -1086,11 +1086,14 @@ These are deliberate and tracked, not oversights:
   problem, so `setAdjointProblem` being re-applied to each level's solver is
   tested only through the objective target, below, whose every level needs it.
 
-  Two numbers worth keeping. On `AdjointPoster` at 6 cells the loop runs
-  `k` = 2, 5, 8, 10 and takes the estimate 2.1e-3, 8.6e-6, 1.6e-8, 2.0e-10 --
-  four solves under the default `MaxDegreeIncrement = 3`. Without the cap it is
-  three solves, 2, 9, 10, reaching the same place with nothing to read in
-  between.
+  Two numbers worth keeping. On `AdjointPoster` at 6 cells and the default
+  `tau = 1` the loop runs `k` = 2, 5, 8, 11 and takes the estimate 4.2e-2,
+  1.7e-4, 3.2e-7, 6.8e-10 -- four solves under the default
+  `MaxDegreeIncrement = 3`. Without the cap it is three solves, 2, 10, 11,
+  reaching the same place with nothing to read in between. (At `tau = 20`, as
+  `RegressionTests/nonlin_ss.conf` sets it, the sequence is 2, 5, 8, 10 with
+  estimates 2.1e-3 ... 2.0e-10, but the true error is 25-54 times the estimate
+  there; see the `tau` point under degree adaptation in `docs/running.rst`.)
   On `NonlinDiffTest` it climbs to the ceiling and stops, because that case's
   exact solution is `(1 - x/sqrt(t))^(1/n)` — a square-root branch point sitting
   on the upper boundary, inside the last cell — and the estimate falls like

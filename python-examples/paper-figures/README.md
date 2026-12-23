@@ -9,6 +9,9 @@ the examples' own cases rather than restating them:
 | `steady_modes.py` | `tab:steady` -- visits per point by `SteadyStateSolver` and `NewtonJacobianReuse`, on all three benchmarks at Park 4 cells, Jardin and Shestakov 10, all `k = 3`, with each row's error against the closed form and against the converged discrete solution |
 | `park_fig.py` / `park_fig_ptc.py` | the cost/accuracy sweep for `fig:park`, time-marched and by continuation, over 4/6/10/20 cells at `k = 2..6` |
 | `plot_park.py` | draws `paper/figures/park-frontier.pdf` from the two JSON files |
+| `degree_loop.py` | Appendix C.2: the degree loop on `AdjointPoster` at six cells for four choices of `tau`, each level's estimate against the error from the closed form -- `tab:degree-loop`, `tab:degree-tau`, and `paper/figures/degree-loop.pdf`. A compiled case, so it runs the executable: `MANTA=$BUILD_DIR/MaNTA python3 degree_loop.py` |
+| `adjoint_checks.py` | the adjoint's accuracy against the closed form and against central differences (Section 6, `sec:adjoint-results`), and `tab:corrected` -- the raw and corrected objective after solves stopped by each test, with their sweeps |
+| `shestakov_wall_zero.py` | `sec:shestakov`'s direct steady solve at `u_b = 0` from the wall-matched start, by Newton and continuation at the five resolutions, over absolute tolerances 1e-3, 1e-7, 1e-9 |
 | `adaptivity.py` | the adaptivity section: a Dirichlet wall layer with a closed-form steady state, uniform against `MeshAdaptation` with and without the degree loop and with `tauScaling = "Diffusive"`; then the three benchmarks at `tab:steady`'s resolutions as the controls for the decision to grade |
 
 Run them against a build's package directory:
@@ -16,7 +19,7 @@ Run them against a build's package directory:
     PYTHONPATH=$BUILD_DIR/python python3 steady_modes.py
 
 `park_frontier.json` and `park_frontier_ptc.json` are the sweep output as of
-2026-09-21, kept so the figure can be redrawn without a re-run.
+2026-12-21, kept so the figure can be redrawn without a re-run.
 
 **A rebuild relinks `$BUILD_DIR/python/manta/_manta*.so` in place**, so a
 benchmark that is running against that build when `cmake --build` reaches the

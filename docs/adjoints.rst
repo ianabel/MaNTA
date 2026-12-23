@@ -63,6 +63,8 @@ Batched versions of most of these exist alongside the pointwise ones, with
 default implementations that loop; the same pointwise/batched split as in
 :doc:`physics_interface`.
 
+.. _adjoint-boundary-parameters:
+
 Boundary parameters
 -------------------
 
@@ -71,6 +73,56 @@ which are internal. Several defaults loop only up to ``getNpInternal()``, so a
 parameter that acts through a boundary condition rather than through the
 equations must be placed in the trailing block and declared with
 ``computeLowerBoundarySensitivity`` / ``computeUpperBoundarySensitivity``.
+
+**Every kind of end is differentiable.** A Dirichlet datum sets the trace
+directly and its term goes through :math:`\partial F/\partial p` on the
+boundary cell. Every other kind reaches the residual through the trace row, so
+its term pairs with the trace adjoint :math:`z_\lambda` instead, and the
+solver supplies the derivative itself:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 78
+
+   * - Kind
+     - :math:`\partial F/\partial c` for the datum :math:`c`
+   * - ``Neumann``, ``Mixed``
+     - :math:`+1` at the lower end, :math:`-1` at the upper: the datum enters
+       through ``L_global``, which the residual subtracts.
+   * - ``TraceRow``
+     - :math:`-1`. The row is assigned, so the derivative is the row's own.
+   * - ``FluxRow``
+     - :math:`-n`, the row being added scaled by the outward normal.
+
+A *linear* row needs nothing from the case: its parameter is its datum
+:math:`c_r`, so :math:`\partial(\mathrm{row})/\partial p` is :math:`-1` and
+the table supplies the rest.
+
+**A hook row is the one case the solver cannot do alone**, since only the case
+knows how a parameter enters a row it computed itself:
+
+.. code-block:: cpp
+
+   void dBoundaryRows_dp(BoundarySide side, State const &face, Time t,
+                         Matrix &out) override;
+
+``out`` is ``nVars`` by ``np``, entry :math:`(r, p)` being
+:math:`\partial(\mathrm{row}\ r)/\partial p`; the caller sizes and zeroes
+it. The arguments are those of the ``BoundaryRows`` hooks, so a row computed
+from the face can have its parameter derivative computed the same way --
+including a derivative that depends on the face state, which a nonlinear row's
+may. For the trace row :math:`\lambda_0^2 - c`, with :math:`c` the last
+parameter, ``out(0, np - 1) = -1.0``.
+
+Unoverridden it throws, and only when a hook row's datum is actually declared a
+boundary sensitivity. Two things are refused outright: a parameter that is both
+spatial and a boundary datum, a boundary datum being one number and not a
+field; and a hook row declared a sensitivity without this override.
+
+Unlike ``dBoundaryRows``, an error here is not merely slow convergence. It
+enters no forward residual, so it cannot be caught by a solve that converges:
+it is a wrong gradient beside a correct :math:`G`. Check it against a finite
+difference of :math:`G`.
 
 Global scalars
 --------------
