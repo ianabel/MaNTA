@@ -112,10 +112,6 @@ static_sharding = NamedSharding(mesh, PartitionSpec())
 
 # jax.config.update("jax_enable_compilation_cache", False)
 # jax.config.update("jax_log_compiles", True)
-# JAX reads this one when the CPU backend starts, which it has by now, so it
-# has no effect here. It had none where it used to be either, after manta.jax's
-# import. To turn asynchronous dispatch off, set it before `if multinode` above.
-jax.config.update("jax_cpu_enable_async_dispatch", False)
 if "JAX_COMPILATION_CACHE_DIR" in os.environ:
     print("Using cache directory: " + os.environ["JAX_COMPILATION_CACHE_DIR"])
     jax.config.update("jax_persistent_cache_min_entry_size_bytes", -1)
