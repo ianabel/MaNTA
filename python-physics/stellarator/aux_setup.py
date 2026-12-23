@@ -135,16 +135,36 @@ def yancc_settings(cfg):
     return y.pop("ntheta"), y.pop("nzeta"), y
 
 
+def rotating_ellipse(aspect_ratio, elongation, axis_excursion, NFP):
+    """An ellipse making half a turn per field period on a helical axis, at
+    unit major radius; axis_excursion > 0 winds the axis with the ellipse.
+
+    from_shape_parameters cannot make it: it refuses twist = 1/2, and with
+    twist = 1 its poloidal angle turns with the ellipse, which adds a multiple
+    of NFP to iota."""
+    p = np.sqrt(elongation) / aspect_ratio  # semi-axes; sqrt(p q) = 1 / A
+    q = 1 / (np.sqrt(elongation) * aspect_ratio)
+    c, d = (p + q) / 2, (p - q) / 2
+    return FourierRZToroidalSurface(
+        R_lmn=[1, c, d, d, axis_excursion],
+        Z_lmn=[-c, d, -d, -axis_excursion],
+        modes_R=[[0, 0], [1, 0], [1, 1], [-1, -1], [0, 1]],
+        modes_Z=[[-1, 0], [-1, 1], [1, -1], [0, -1]],
+        NFP=NFP,
+    )
+
+
+SURFACE_MODELS = {
+    "rotating_ellipse": rotating_ellipse,
+    "fourier": FourierRZToroidalSurface,
+    "qp": FourierRZToroidalSurface.from_qp_model,
+}
+
+
 def default_equilibrium(cfg, pressure):
     """The equilibrium on cfg["surface"], rescaled and solved."""
     s = cfg["surface"]
-    surf = FourierRZToroidalSurface(
-        R_lmn=s["R_lmn"],
-        Z_lmn=s["Z_lmn"],
-        modes_R=s["modes_R"],
-        modes_Z=s["modes_Z"],
-        NFP=s["NFP"],
-    )
+    surf = SURFACE_MODELS[s["model"]](**s[s["model"]])
     eq = Equilibrium(M=s["M"], N=s["N"], Psi=s["Psi"], surface=surf, pressure=pressure)
     eq = desc.compat.rescale(
         eq,

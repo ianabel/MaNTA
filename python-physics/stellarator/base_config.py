@@ -194,13 +194,47 @@ BASE = {
         # the equilibrium sub-solves; the initial re-solve uses maxiter 500
         "tight_solve": dict(ftol=1e-8, xtol=1e-8, gtol=1e-8, maxiter=100),
     },
-    # the starting boundary when neither eq_in nor append gives one
+    # the starting boundary when neither eq_in nor append gives one. "model"
+    # picks the shape, which reads its own parameters below; M, N, Psi, a and B
+    # apply to them all
     "surface": {
-        "R_lmn": [1, 0.125, 0.1],
-        "Z_lmn": [-0.125, -0.1],
-        "modes_R": [[0, 0], [1, 0], [0, 1]],
-        "modes_Z": [[-1, 0], [0, -1]],
-        "NFP": 4,
+        # "rotating_ellipse", "fourier" or "qp"
+        "model": "rotating_ellipse",
+        # an ellipse making half a turn per field period, on a helical axis.
+        # The edge mirror ratio is about sqrt(elongation) / aspect_ratio, less
+        # what a counter-wound axis takes off: 0.14 here, to leave room under
+        # mirror_ratio_bounds, with iota ~0.4
+        "rotating_ellipse": {
+            "aspect_ratio": 8,
+            "elongation": 2,
+            # the axis's helical excursion over the major radius: negative
+            # winds it against the ellipse, 0 is a circular axis (0.16),
+            # positive winds it with the ellipse (0.23 at 0.03)
+            "axis_excursion": -0.03,
+            "NFP": 4,
+        },
+        # the boundary's coefficients as given: a circular cross-section on a
+        # helical axis, the default before rotating_ellipse. Its mirror ratio
+        # is 0.24 at the edge, over mirror_ratio_bounds from the start
+        "fourier": {
+            "R_lmn": [1, 0.125, 0.1],
+            "Z_lmn": [-0.125, -0.1],
+            "modes_R": [[0, 0], [1, 0], [0, 1]],
+            "modes_Z": [[-1, 0], [0, -1]],
+            "NFP": 4,
+        },
+        # DESC's near-axis model of a quasi-poloidal boundary, the arguments
+        # of FourierRZToroidalSurface.from_qp_model. mirror_ratio is only what
+        # the varying cross-section makes, which is the axis's: toroidal
+        # curvature adds to it outwards, so these reach 0.18 at the edge (0.1
+        # reaches 0.21), and more with NFP, torsion or a smaller aspect ratio
+        "qp": {
+            "aspect_ratio": 10,
+            "elongation": 2,
+            "mirror_ratio": 0.05,
+            "torsion": 0,
+            "NFP": 3,
+        },
         "M": 4,
         "N": 4,
         "Psi": 0.1,
@@ -539,6 +573,23 @@ def _check(cfg):
         raise ValueError(
             "stored_energy with source_scalars holds the content it would "
             "maximise fixed"
+        )
+    surface = cfg["surface"]
+    models = ("rotating_ellipse", "fourier", "qp")
+    if surface["model"] not in models:
+        raise ValueError(
+            f"surface.model {surface['model']!r}: one of {', '.join(models)}"
+        )
+    for model in ("rotating_ellipse", "qp"):
+        for key in ("aspect_ratio", "elongation"):
+            if not surface[model][key] > 0:
+                raise ValueError(
+                    f"surface.{model}.{key} {surface[model][key]!r}: positive"
+                )
+    # the model divides by it, so 0 would give a surface of NaNs
+    if not 0 < surface["qp"]["mirror_ratio"] <= 1:
+        raise ValueError(
+            f"surface.qp.mirror_ratio {surface['qp']['mirror_ratio']!r}: in (0, 1]"
         )
     ib = cfg["objective"]["iota_bounds"]
     if ib is not None and (len(ib) != 2 or all(b is None for b in ib)):
