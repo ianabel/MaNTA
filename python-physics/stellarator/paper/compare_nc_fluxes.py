@@ -40,6 +40,12 @@ rescale it, and a MaNTA run on it with its n0 [m^-3]. One figure per run.
     python compare_nc_fluxes.py
     python compare_nc_fluxes.py --quantity Qi,Qe,Gi,Vi --decades 2,2
 
+The results go to --out before anything is plotted, and --from plots them again
+without a solve. Several files, a radius or a run in each say, are joined by
+the names of their cases and runs into one figure per run:
+
+    python compare_nc_fluxes.py --from nc_fluxes_*.npz --quantity Qi,Qe,Gi
+
 Real drift-kinetic solves: one point per device at a time, forward only. With
 TEST_STELLARATOR set they are replaced by dke_sol's mock fluxes, to try the
 script without a solve; the numbers then mean nothing, and the plot says so.
@@ -132,9 +138,24 @@ def main():
     p.add_argument("--raw", action="store_true", help="plot the fluxes themselves")
     p.add_argument("--out", default="nc_fluxes.npz")
     p.add_argument(
+        "--from",
+        dest="files",
+        nargs="+",
+        metavar="NPZ",
+        help="plot these --out files, joined, instead of solving",
+    )
+    p.add_argument(
         "--plot", default="figs/nc_fluxes.pdf", help="the run's name is added to it"
     )
     args = p.parse_args()
+    quantities = args.quantity.split(",")
+    if not set(quantities) <= set(QUANTITIES):
+        raise SystemExit("quantities are " + ", ".join(QUANTITIES))
+    if args.files:
+        if args.case:
+            raise SystemExit("--from takes its cases from the files, not --case")
+        show(load(args.files), quantities, args.raw, args.plot)
+        return
 
     cases = [parse_case(c) for c in (args.case or DEFAULT_CASES)]
     names = [c[0] for c in cases]
@@ -143,9 +164,6 @@ def main():
     runs = [c for c, (*_, run) in enumerate(cases) if run]
     if not runs:
         raise SystemExit("no case has a run: name=equilibrium@run.nc,n0")
-    quantities = args.quantity.split(",")
-    if not set(quantities) <= set(QUANTITIES):
-        raise SystemExit("quantities are " + ", ".join(QUANTITIES))
     below, above = (int(d) for d in args.decades.split(","))
     # the run's own density is one of the points
     steps = np.arange(-below * args.per_decade, above * args.per_decade + 1)
@@ -271,6 +289,114 @@ def main():
                     flush=True,
                 )
 
+    results = dict(
+        cases=np.array(names),
+        equilibria=np.array([eq for _, eq, _ in cases]),
+        runs=np.array([names[c] for c in runs]),
+        rho=np.array(rhos),
+        density_factor=factors,
+        states=states,
+        state_columns=np.array("n Te Ti Erho dlnn dlnTe dlnTi".split()),
+        nustar_i=nustar,
+        quantities=np.array(list(QUANTITIES)),
+        fluxes=F,
+        residual=residual,
+        converged=ok,
+        resolution=args.resolution,
+        mock=MOCK,
+    )
+    if args.out:
+        np.savez(args.out, **results)
+        print(f"\nwrote {args.out}")
+    show(results, quantities, args.raw, args.plot)
+
+
+def load(paths):
+    """The results in `paths`, joined: every run, case and rho that any of them
+    has. What no file has is NaN."""
+    files = []
+    for path in paths:
+        with np.load(path) as f:
+            if not {"fluxes", "nustar_i", "density_factor"} <= set(f.files):
+                print(f"skipping {path}: not from this script")
+                continue
+            files.append((path, {k: f[k] for k in f.files}))
+    if not files:
+        raise SystemExit("none of the files is from this script")
+
+    first, factors = files[0][0], files[0][1]["density_factor"]
+    names, runs, equilibria = [], [], {}
+    for path, d in files:
+        f = d["density_factor"]
+        if f.shape != factors.shape or not np.allclose(f, factors):
+            raise SystemExit(f"{path} and {first} scan different densities")
+        if list(d["quantities"]) != list(QUANTITIES):
+            raise SystemExit(f"{path} has other quantities than this script")
+        for name, eq in zip(d["cases"].tolist(), d["equilibria"].tolist()):
+            if equilibria.setdefault(name, eq) != eq:
+                raise SystemExit(f"{name} is {eq} in {path}, but {equilibria[name]}")
+            names += [name] * (name not in names)
+        runs += [r for r in d["runs"].tolist() if r not in runs]
+    # one radius, however it was rounded on its way here
+    rhos = np.unique(np.concatenate([d["rho"] for _, d in files]).round(9))
+    resolutions = sorted({str(d["resolution"]) for _, d in files})
+    if len(resolutions) > 1:
+        print("the files differ in resolution: " + "; ".join(resolutions))
+
+    shape = (len(runs), len(names), len(rhos), len(factors))
+    states = np.full((len(runs), len(rhos), 7), np.nan)
+    F = np.full(shape + (len(QUANTITIES),), np.nan)
+    nustar, ok = np.full(shape, np.nan), np.zeros(shape, bool)
+    source = {}
+    for path, d in files:
+        for r0, run in enumerate(d["runs"].tolist()):
+            for b0, rho in enumerate(d["rho"].round(9)):
+                r, b = runs.index(run), int(np.searchsorted(rhos, rho))
+                state = d["states"][r0, b0]
+                if np.isfinite(states[r, b]).all() and not np.allclose(
+                    states[r, b], state, rtol=1e-6
+                ):
+                    raise SystemExit(
+                        f"{path} has another plasma for {run} at rho = {rho} "
+                        "than the files before it"
+                    )
+                states[r, b] = state
+                for c0, name in enumerate(d["cases"].tolist()):
+                    c = names.index(name)
+                    other = source.setdefault((r, c, b), path)
+                    if other != path:
+                        raise SystemExit(
+                            f"{other} and {path} both have {name} in {run}'s "
+                            f"plasma at rho = {rho}: leave one out"
+                        )
+                    F[r, c, b] = d["fluxes"][r0, c0, b0]
+                    nustar[r, c, b] = d["nustar_i"][r0, c0, b0]
+                    ok[r, c, b] = d["converged"][r0, c0, b0]
+    if len(names) > len(COLORS):
+        raise SystemExit(f"up to {len(COLORS)} cases, not " + ", ".join(names))
+    print(f"{len(files)} file(s): cases {', '.join(names)}; runs {', '.join(runs)}")
+    return dict(
+        cases=np.array(names),
+        runs=np.array(runs),
+        rho=rhos,
+        density_factor=factors,
+        states=states,
+        nustar_i=nustar,
+        fluxes=F,
+        converged=ok,
+        mock=any(bool(d["mock"]) for _, d in files),
+    )
+
+
+def show(results, quantities, raw, path):
+    """The table of heat fluxes at the runs' own densities, and a figure per run
+    if there is a `path` for it."""
+    names, runs = results["cases"].tolist(), results["runs"].tolist()
+    rhos, factors = results["rho"].tolist(), results["density_factor"]
+    states, nustar = results["states"], results["nustar_i"]
+    F, ok = results["fluxes"], results["converged"]
+    here = int(np.argmin(np.abs(np.log(factors))))
+
     print(
         "\nHeat fluxes <Q . grad rho> [kW m^-3] of each equilibrium (row) holding\n"
         "each run's plasma (column); * the smallest of its column"
@@ -279,7 +405,7 @@ def main():
         for b, rho in enumerate(rhos):
             table = F[:, :, b, here, list(QUANTITIES).index(q)] / 1e3
             print(f"\n  {q}, rho = {rho}")
-            print(" " * 12 + "".join(f"{names[c] + ' plasma':>16s}" for c in runs))
+            print(" " * 12 + "".join(f"{run + ' plasma':>16s}" for run in runs))
             for c, name in enumerate(names):
                 row = ""
                 for column in table:
@@ -288,41 +414,35 @@ def main():
                     row += f"{column[c]:15.4g}" + ("*" if best else " ")
                 print(f"{name:>12s}{row}")
 
-    if args.out:
-        np.savez(
-            args.out,
-            cases=np.array(names),
-            equilibria=np.array([eq for _, eq, _ in cases]),
-            runs=np.array([names[c] for c in runs]),
-            rho=np.array(rhos),
-            density_factor=factors,
-            states=states,
-            state_columns=np.array("n Te Ti Erho dlnn dlnTe dlnTi".split()),
-            nustar_i=nustar,
-            quantities=np.array(list(QUANTITIES)),
-            fluxes=F,
-            residual=residual,
-            converged=ok,
-            resolution=args.resolution,
-            mock=MOCK,
+    if not path:
+        return
+    if os.path.dirname(path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    stem, ext = os.path.splitext(path)
+    labels = {q: QUANTITIES[q][0 if raw else 1] for q in quantities}
+    for r, run in enumerate(runs):
+        y = F[r]
+        if not raw:
+            n = states[r, :, 0, None] * factors  # [rho, density]
+            Te, Ti = states[r, :, 1:3].T[..., None] * ELEMENTARY_CHARGE
+            y = y / np.stack([n, n, n * Ti, n * Te, np.ones_like(n)], axis=-1)
+        c = names.index(run)
+        b = np.isfinite(nustar[r, c]).all(axis=-1)  # joined files: the radii it has
+        plot(
+            f"{stem}_{run}{ext}",
+            names,
+            c,
+            [rho for rho, has in zip(rhos, b) if has],
+            nustar[r, c, b],
+            here,
+            labels,
+            y[:, b],
+            ok[r][:, b],
+            results["mock"],
         )
-        print(f"\nwrote {args.out}")
-    if args.plot:
-        if os.path.dirname(args.plot):
-            os.makedirs(os.path.dirname(args.plot), exist_ok=True)
-        stem, ext = os.path.splitext(args.plot)
-        for r, c in enumerate(runs):
-            path = f"{stem}_{names[c]}{ext}"
-            y = F[r]
-            if not args.raw:
-                n = states[r, :, 0, None] * factors  # [rho, density]
-                Te, Ti = states[r, :, 1:3].T[..., None] * ELEMENTARY_CHARGE
-                y = y / np.stack([n, n, n * Ti, n * Te, np.ones_like(n)], axis=-1)
-            labels = {q: QUANTITIES[q][0 if args.raw else 1] for q in quantities}
-            plot(path, names, c, rhos, nustar[r, c], here, labels, y, ok[r])
 
 
-def plot(path, names, own, rhos, nustar, here, quantities, F, ok):
+def plot(path, names, own, rhos, nustar, here, quantities, F, ok, mock):
     """One run's plasma: a row per quantity and a column per rho, or a column per
     quantity for a single rho. `quantities` maps each to its label, `nustar` is
     [rho, density], F [case, rho, density, quantity]."""
@@ -351,25 +471,22 @@ def plot(path, names, own, rhos, nustar, here, quantities, F, ok):
             ax.set_box_aspect(1)
             x = nustar[b]
             for c, name in enumerate(names):
+                if np.isnan(F[c]).all():
+                    continue  # joined files: not solved in this plasma
                 y, bad = F[c, b, :, k], ~ok[c, b]
                 line = dict(color=COLORS[c], lw=1.8, label=name)
                 ax.loglog(x, np.abs(y), **line)
                 # on a log axis a flux that changes sign has to say so
-                top.plot(
+                ax.plot(
                     x[y < 0], np.abs(y[y < 0]), "o", color=COLORS[c], mfc="w", ms=5
                 )
-                top.plot(x[bad], np.abs(y[bad]), "x", color=COLORS[c], ms=7)
-                ratio = y / F[0, b, :, k]
-                bottom.loglog(x, np.where(ratio > 0, ratio, np.nan), **line)
-                bottom.plot(x[bad], np.abs(ratio[bad]), "x", color=COLORS[c], ms=7)
-            for a in (top, bottom):
-                a.axvline(x[here], color="0.3", ls=":", lw=1.3, zorder=0)
-            if e == 0:
-                top.set_title(rf"$\rho={rho}$", fontsize=10)
-            if e == len(quantities) - 1:
-                bottom.set_xlabel(rf"$\nu^*_i$ (in {names[own]})")
-        axs[2 * e, 0].set_ylabel(quantities[q])
-        axs[2 * e + 1, 0].set_ylabel(f"ratio to {names[0]}")
+                ax.plot(x[bad], np.abs(y[bad]), "x", color=COLORS[c], ms=7)
+            ax.axvline(x[here], color="0.3", ls=":", lw=1.3, zorder=0)
+            if single or e == 0:
+                ax.set_title(rf"$\rho={rho}$", fontsize=10)
+            if single or e == len(quantities) - 1:
+                ax.set_xlabel(rf"$\nu^*_i$ (in {names[own]})")
+        axs[e, 0].set_ylabel(quantities[q])
     handles, labels = axs[0, 0].get_legend_handles_labels()
     handles.append(plt.Line2D([], [], color="0.3", ls=":", lw=1.3))
     labels.append(f"{names[own]}'s plasma")
@@ -382,11 +499,11 @@ def plot(path, names, own, rhos, nustar, here, quantities, F, ok):
         handles,
         labels,
         loc="outside upper center",
-        ncols=len(labels),
+        ncols=min(len(labels), 3 * cols),
         frameon=False,
         fontsize=9,
     )
-    if MOCK:
+    if mock:
         fig.text(
             0.5,
             0.5,
