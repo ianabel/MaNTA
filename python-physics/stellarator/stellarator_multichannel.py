@@ -150,7 +150,6 @@ from manta.jax import State, Physics_Decorator, vmap_batched
 from sources import compute_sources as _compute_sources
 from sources import (
     SourceScalar,
-    heated_channel,
     scalar_index,
     scalar_kinds,
     source_shape,
