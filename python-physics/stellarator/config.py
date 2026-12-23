@@ -74,8 +74,10 @@ class StellaratorConfig(eqx.Module):
     # channel's content at that of the initial profile (n0, T0 on the axis,
     # EdgeDensity / EdgeTemperature at rhoUpper, exponent alpha). With
     # evolveDensity there are two: the particle source height, holding the
-    # particle content, and one heating height, holding the heated channel's
-    # energy content. Without it the density is that fixed profile, and the
+    # particle content, and one heating height, holding the *total* energy
+    # content W_i + W_e (so N and the density-weighted <T> are both fixed,
+    # and with them the average collisionality; the ion/electron split
+    # floats with the collisional coupling). Without it the density is that fixed profile, and the
     # heating height (ions only) is the one unknown. The axis values
     # themselves cannot be constrained: the variables are V' times a density
     # and V'(0) = 0. HeatingChannel says which heating height is the unknown:

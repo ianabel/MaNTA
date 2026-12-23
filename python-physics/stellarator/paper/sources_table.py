@@ -33,7 +33,7 @@ Where the values come from:
   takes them;
 * the set content: the target profile the scalar constraint holds (the
   scalar's target, StellaratorTransport.scalar_target) integrated over the
-  start's volume: W = int (3/2) n T dV for the heated channel, in MJ, and
+  start's volume: W = int (3/2) n T dV summed over ions and electrons, in MJ, and
   N = int n dV, the particle content.
 
 Prints every number as well, so the table can be checked against the logs.

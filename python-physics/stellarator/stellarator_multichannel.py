@@ -1305,26 +1305,38 @@ class StellaratorTransport(MaNTA.TransportSystem):
     #
     #     G_s = sum_j w_j (u_c(x_j) - u_c,init(x_j)) = 0,
     #
-    # c the density for the first and the heated channel's energy for the
-    # second, u_init the initial profile (InitialValue). The variables are V'
-    # times a density, so sum_j w_j u_c is the channel's content -- particles,
-    # or energy in units of n0 T0 -- and the solve finds the source heights
-    # that hold the content of the initial profile. Neither constraint reads
+    # c the density for the first and, for the second, the *total* energy
+    # u_i + u_e summed over both energy channels (the ion energy alone
+    # without evolveDensity), u_init the target profile. The variables are V'
+    # times a density, so sum_j w_j u_c is the content -- particles, or energy
+    # in units of n0 T0 -- and the solve finds the source heights that hold
+    # it. Holding N and W = W_i + W_e fixes the volume-averaged density and
+    # the density-weighted temperature <T> = W / (3/2 N), so the average
+    # collisionality stays put while the split between W_i and W_e floats
+    # with the collisional coupling. Constraining only the heated channel
+    # left the other free, so W itself moved. Neither constraint reads
     # the scalars themselves: they act through the sources alone, and the
     # scalar block of the bordered Newton system is zero.
 
     @staticmethod
-    def scalar_channel(s, params):
-        """The solver's variable index scalar s constrains: the density for
-        the particle source height, the heated channel for the heating."""
+    def scalar_channels(s, params):
+        """The solver's variable indices scalar s constrains the summed
+        content of: the density for the particle source height, both energy
+        channels for the heating (only the ion energy without evolveDensity)
+        -- whichever channel the heating actually heats."""
         kind = scalar_kinds(params)[s]
         if kind == SourceScalar.ParticleSourceHeight:
-            return variable_index(Channel.Density, params)
-        return variable_index(heated_channel(params), params)
+            return (variable_index(Channel.Density, params),)
+        if not params.config.evolveDensity:
+            return (variable_index(Channel.IonEnergy, params),)
+        return (
+            variable_index(Channel.IonEnergy, params),
+            variable_index(Channel.ElectronEnergy, params),
+        )
 
     @staticmethod
     def scalar_target(params, s, x, vp_interp):
-        """u_init of scalar s's channel at x under the targets: params with the
+        """u_init of scalar s's channels at x, summed, under the targets: params with the
         initial profile's n0, T0 replaced by nTarget, TTarget. The one
         definition of G_s's target -- _scalar_target evaluates it, and
         dScalarG_dp differentiates it in V' with jax.grad."""
@@ -1333,9 +1345,12 @@ class StellaratorTransport(MaNTA.TransportSystem):
             params,
             (params.config.nTarget, params.config.TTarget),
         )
-        channel = StellaratorTransport.scalar_channel(s, params)
-        return StellaratorTransport._initial_value(
-            params, jnp.asarray(int(channel)), jnp.asarray(x, dtype=float), vp_interp
+        x = jnp.asarray(x, dtype=float)
+        return sum(
+            StellaratorTransport._initial_value(
+                params, jnp.asarray(int(c)), x, vp_interp
+            )
+            for c in StellaratorTransport.scalar_channels(s, params)
         )
 
     def _scalar_target(self, s, abscissae):
@@ -1359,13 +1374,13 @@ class StellaratorTransport(MaNTA.TransportSystem):
         return 0.0
 
     def ScalarG(self, s, states, states_dot, abscissae, weights, phi_boundary, t):
-        c = self.scalar_channel(s, self.params)
-        u = np.asarray(states["Variable"])[:, c]
+        c = list(self.scalar_channels(s, self.params))
+        u = np.asarray(states["Variable"])[:, c].sum(axis=1)
         w = np.asarray(weights).ravel()
         return float(w @ (u - self._scalar_target(s, abscissae)))
 
     def ScalarGPrime(self, states, states_dot, abscissae, weights, phi_boundary, t):
-        """dG_s/d(state): the weights in the channel's Variable column, nothing
+        """dG_s/d(state): the weights in each constrained Variable column, nothing
         else; no time derivative anywhere. Each dict carries every key of the
         state's, as the caster reads them all."""
         w = np.asarray(weights).ravel()
@@ -1376,7 +1391,8 @@ class StellaratorTransport(MaNTA.TransportSystem):
         dG, dGdot = [], []
         for s in range(self.nScalars):
             d = zero()
-            d["Variable"][:, self.scalar_channel(s, self.params)] = w
+            for c in self.scalar_channels(s, self.params):
+                d["Variable"][:, c] = w
             dG.append(d)
             dGdot.append(zero())
         return [dG, dGdot]
