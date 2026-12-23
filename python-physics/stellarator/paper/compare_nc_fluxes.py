@@ -26,9 +26,8 @@ else, so it has no minimum to look for. With the scale lengths held, dividing
 by n T leaves the shape the diffusivities give, Er drive and off-diagonal terms
 included -- which is still not D11's, nor need its minimum be at the run's nu*:
 the optimiser lowers the flux at the plasma it has, and does not move the
-plasma to a minimum. So under each flux is its ratio to the first case's, the
-same raw or not: an optimum tailored to its own plasma is lowest there at the
-dotted line. A table gives the same at the line, for every run's plasma.
+plasma to a minimum. An optimum tailored to its own plasma is the lowest curve
+at the dotted line. A table gives the fluxes there, for every run's plasma.
 
 Er is held at the run's value, so away from the run's own equilibrium and
 density the plasma is not ambipolar: this is the response of the geometry to a
@@ -103,7 +102,7 @@ def main():
         "--case",
         action="append",
         help="name=equilibrium[@run.nc,n0]; repeat for more (up to "
-        f"{len(COLORS)}), the first being the ratios' reference. Default: "
+        f"{len(COLORS)}). Default: "
         + " ".join(DEFAULT_CASES),
     )
     p.add_argument("--T0", type=float, default=1000.0, help="the runs' T0 [eV]")
@@ -316,8 +315,8 @@ def main():
 
 
 def plot(path, names, own, rhos, nustar, here, quantities, F, ok):
-    """One run's plasma: a flux and its ratio to the first case's per quantity,
-    a column per rho. `quantities` maps each to its label, `nustar` is
+    """One run's plasma: a row per quantity and a column per rho, or a column per
+    quantity for a single rho. `quantities` maps each to its label, `nustar` is
     [rho, density], F [case, rho, density, quantity]."""
     import matplotlib
 
@@ -325,46 +324,45 @@ def plot(path, names, own, rhos, nustar, here, quantities, F, ok):
     import matplotlib.pyplot as plt
 
     plt.rcParams.update({"font.family": "serif", "font.size": 10})
+    single = len(rhos) == 1
+    rows, cols = (1, len(quantities)) if single else (len(quantities), len(rhos))
     fig, axs = plt.subplots(
-        2 * len(quantities),
-        len(rhos),
-        figsize=(3.1 * len(rhos) + 0.5, 3.6 * len(quantities) + 0.6),
+        rows,
+        cols,
+        figsize=(3.2 * cols + 0.4, 2.8 * rows + 0.7),
         sharex="col",
         squeeze=False,
         layout="constrained",
-        gridspec_kw={"height_ratios": [1.6, 1] * len(quantities)},
     )
+    if single:
+        axs = axs.T  # [quantity, rho] either way
     for e, q in enumerate(quantities):
         k = list(QUANTITIES).index(q)
         for b, rho in enumerate(rhos):
-            top, bottom = axs[2 * e, b], axs[2 * e + 1, b]
+            ax = axs[e, b]
+            ax.set_box_aspect(1)
             x = nustar[b]
             for c, name in enumerate(names):
                 y, bad = F[c, b, :, k], ~ok[c, b]
                 line = dict(color=COLORS[c], lw=1.8, label=name)
-                top.loglog(x, np.abs(y), **line)
+                ax.loglog(x, np.abs(y), **line)
                 # on a log axis a flux that changes sign has to say so
-                top.plot(x[y < 0], np.abs(y[y < 0]), "o", color=COLORS[c], mfc="w", ms=5)
-                top.plot(x[bad], np.abs(y[bad]), "x", color=COLORS[c], ms=7)
-                ratio = y / F[0, b, :, k]
-                bottom.loglog(x, np.where(ratio > 0, ratio, np.nan), **line)
-                bottom.plot(x[bad], np.abs(ratio[bad]), "x", color=COLORS[c], ms=7)
-            for a in (top, bottom):
-                a.axvline(x[here], color="0.3", ls=":", lw=1.3, zorder=0)
-            if e == 0:
-                top.set_title(rf"$\rho={rho}$", fontsize=10)
-            if e == len(quantities) - 1:
-                bottom.set_xlabel(rf"$\nu^*_i$ (in {names[own]})")
-        axs[2 * e, 0].set_ylabel(quantities[q])
-        axs[2 * e + 1, 0].set_ylabel(f"ratio to {names[0]}")
+                ax.plot(x[y < 0], np.abs(y[y < 0]), "o", color=COLORS[c], mfc="w", ms=5)
+                ax.plot(x[bad], np.abs(y[bad]), "x", color=COLORS[c], ms=7)
+            ax.axvline(x[here], color="0.3", ls=":", lw=1.3, zorder=0)
+            if single or e == 0:
+                ax.set_title(rf"$\rho={rho}$", fontsize=10)
+            if single or e == len(quantities) - 1:
+                ax.set_xlabel(rf"$\nu^*_i$ (in {names[own]})")
+        axs[e, 0].set_ylabel(quantities[q])
     handles, labels = axs[0, 0].get_legend_handles_labels()
     handles.append(plt.Line2D([], [], color="0.3", ls=":", lw=1.3))
     labels.append(f"{names[own]}'s plasma")
     if (F[..., [list(QUANTITIES).index(q) for q in quantities]] < 0).any():
         handles.append(plt.Line2D([], [], color="0.3", ls="", marker="o", mfc="w", ms=5))
         labels.append("negative")
-    fig.legend(handles, labels, loc="outside upper center", ncols=len(labels),
-               frameon=False, fontsize=9)
+    fig.legend(handles, labels, loc="outside upper center",
+               ncols=min(len(labels), 3 * cols), frameon=False, fontsize=9)
     if MOCK:
         fig.text(0.5, 0.5, "MOCK FLUXES", color="0.8", fontsize=40, rotation=30,
                  ha="center", va="center", zorder=0)
