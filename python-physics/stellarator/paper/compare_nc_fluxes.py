@@ -62,14 +62,22 @@ MOCK = "TEST_STELLARATOR" in os.environ
 
 # in the order `solve` returns them: labels raw, and per particle
 QUANTITIES = {
-    "Gi": (r"$\langle \Gamma_i \rangle$ [m$^{-3}$ s$^{-1}$]",
-           r"$\langle \Gamma_i \rangle / n$ [s$^{-1}$]"),
-    "Ge": (r"$\langle \Gamma_e \rangle$ [m$^{-3}$ s$^{-1}$]",
-           r"$\langle \Gamma_e \rangle / n$ [s$^{-1}$]"),
-    "Qi": (r"$\langle Q_i \rangle$ [W m$^{-3}$]",
-           r"$\langle Q_i \rangle / n T_i$ [s$^{-1}$]"),
-    "Qe": (r"$\langle Q_e \rangle$ [W m$^{-3}$]",
-           r"$\langle Q_e \rangle / n T_e$ [s$^{-1}$]"),
+    "Gi": (
+        r"$\langle \Gamma_i \rangle$ [m$^{-3}$ s$^{-1}$]",
+        r"$\langle \Gamma_i \rangle / n$ [s$^{-1}$]",
+    ),
+    "Ge": (
+        r"$\langle \Gamma_e \rangle$ [m$^{-3}$ s$^{-1}$]",
+        r"$\langle \Gamma_e \rangle / n$ [s$^{-1}$]",
+    ),
+    "Qi": (
+        r"$\langle Q_i \rangle$ [W m$^{-3}$]",
+        r"$\langle Q_i \rangle / n T_i$ [s$^{-1}$]",
+    ),
+    "Qe": (
+        r"$\langle Q_e \rangle$ [W m$^{-3}$]",
+        r"$\langle Q_e \rangle / n T_e$ [s$^{-1}$]",
+    ),
     "Vi": (r"$\langle V_{\parallel,i} B \rangle$ [T m s$^{-1}$]",) * 2,
 }
 ELEMENTARY_CHARGE = 1.602176634e-19
@@ -114,7 +122,7 @@ def main():
     p.add_argument("--per-decade", type=int, default=5, help="points")
     p.add_argument(
         "--resolution",
-        default="45g,7,33,53",
+        default="85g,7,43,77",
         help="na,nx,ntheta,nzeta; g is the adaptive pitch grid (pitch_grids.py)",
     )
     p.add_argument("--rtol", type=float, default=1e-5)
@@ -344,7 +352,9 @@ def plot(path, names, own, rhos, nustar, here, quantities, F, ok):
                 line = dict(color=COLORS[c], lw=1.8, label=name)
                 top.loglog(x, np.abs(y), **line)
                 # on a log axis a flux that changes sign has to say so
-                top.plot(x[y < 0], np.abs(y[y < 0]), "o", color=COLORS[c], mfc="w", ms=5)
+                top.plot(
+                    x[y < 0], np.abs(y[y < 0]), "o", color=COLORS[c], mfc="w", ms=5
+                )
                 top.plot(x[bad], np.abs(y[bad]), "x", color=COLORS[c], ms=7)
                 ratio = y / F[0, b, :, k]
                 bottom.loglog(x, np.where(ratio > 0, ratio, np.nan), **line)
@@ -361,13 +371,30 @@ def plot(path, names, own, rhos, nustar, here, quantities, F, ok):
     handles.append(plt.Line2D([], [], color="0.3", ls=":", lw=1.3))
     labels.append(f"{names[own]}'s plasma")
     if (F[..., [list(QUANTITIES).index(q) for q in quantities]] < 0).any():
-        handles.append(plt.Line2D([], [], color="0.3", ls="", marker="o", mfc="w", ms=5))
+        handles.append(
+            plt.Line2D([], [], color="0.3", ls="", marker="o", mfc="w", ms=5)
+        )
         labels.append("negative")
-    fig.legend(handles, labels, loc="outside upper center", ncols=len(labels),
-               frameon=False, fontsize=9)
+    fig.legend(
+        handles,
+        labels,
+        loc="outside upper center",
+        ncols=len(labels),
+        frameon=False,
+        fontsize=9,
+    )
     if MOCK:
-        fig.text(0.5, 0.5, "MOCK FLUXES", color="0.8", fontsize=40, rotation=30,
-                 ha="center", va="center", zorder=0)
+        fig.text(
+            0.5,
+            0.5,
+            "MOCK FLUXES",
+            color="0.8",
+            fontsize=40,
+            rotation=30,
+            ha="center",
+            va="center",
+            zorder=0,
+        )
     fig.savefig(path, dpi=300)
     print(f"wrote {path}")
 

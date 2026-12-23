@@ -229,6 +229,18 @@ CONFIGS = {
             "yancc": {"ntheta": 41, "nzeta": 109},
         },
     ],
+    "eq_aux_itg_mdke2": [
+        {
+            "inherits": "eq_aux_itg:0",
+            "description": "eq_aux_itg with the monoenergetic flux (useMDKE)",
+            "stellarator": {"batch_size": 24, "nchunks": 2, "useMDKE": True},
+            "yancc": {"ntheta": 33, "nzeta": 33, "na": 53, "nx": 5},
+            "desc": {"free_modes": 8, "max_it": 30},
+        },
+        {
+            "yancc": {"ntheta": 41, "nzeta": 109},
+        },
+    ],
     "eq_aux_itg_test": {
         "description": "ITG on, density fixed, T = 10 keV; under the test flux",
         "test_flux": True,
