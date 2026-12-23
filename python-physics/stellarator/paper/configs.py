@@ -221,8 +221,8 @@ CONFIGS = {
         {
             "inherits": "eq_aux_itg:0",
             "description": "eq_aux_itg with the monoenergetic flux (useMDKE)",
-            "stellarator": {"useMDKE": True},
-            "yancc": {"ntheta": 33, "nzeta": 54, "na": 83},
+            "stellarator": {"batch_size": 24, "nchunks": 2, "useMDKE": True},
+            "yancc": {"ntheta": 33, "nzeta": 55, "na": 83, "nx": 5},
             "desc": {"free_modes": 8, "max_it": 10},
         },
         {

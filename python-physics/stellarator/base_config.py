@@ -299,7 +299,7 @@ BASE = {
         # solved directly with one dense matrix per speed. Speed and memory,
         # not the answer: 4000 is meant for a GPU, 1000 was fastest on CPU
         # (README.md)
-        "coarse_N": 4000,
+        "coarse_N": 8000,
     },
     # density unit (m^-3); field and length come from the initial equilibrium
     "n0_norm": 1e20,
@@ -547,7 +547,9 @@ def _check(cfg):
         )
     if cfg["objective"]["bmax_enabled"] and not cfg["objective"]["bmax_ratio"] > 0:
         raise ValueError(
-            f"objective.bmax_ratio {cfg['objective']['bmax_ratio']!r}: positive, a multiple of B0"
+            f"objective.bmax_ratio {
+                cfg['objective']['bmax_ratio']!r
+            }: positive, a multiple of B0"
         )
     rb = cfg["objective"]["ripple_bounds"]
     if rb is not None and (len(rb) != 2 or all(b is None for b in rb)):
