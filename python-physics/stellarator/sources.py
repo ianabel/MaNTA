@@ -101,14 +101,6 @@ def variable_index(channel: Channel, params: StellaratorParams):
     return 0
 
 
-def heated_channel(params: StellaratorParams):
-    """The channel SourceScalar.HeatingPower heats: ions by NBI, electrons by
-    ECH."""
-    if params.config.HeatingChannel == "Ion":
-        return Channel.IonEnergy
-    return Channel.ElectronEnergy
-
-
 def _height(state, params, scalar: SourceScalar, value):
     """A source height: the scalar unknown under SourceScalars, else `value`.
     Python branches: SourceScalars and HeatingChannel are static."""

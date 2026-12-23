@@ -31,94 +31,10 @@ this repository is tested in; see the README.
 import itertools
 import os
 
-# These two used to be set by FFIRunner at import. They moved here when that
-# module became library code inside the package: process-wide policy set as a
-# side effect of importing a library applies to every caller, including ones
-# that wanted the opposite.
-# os.environ["XLA_FLAGS"] = "--xla_gpu_autotune_level=0"
-os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
-# os.environ["XLA_PYTHON_CLIENT_ALLOCATOR"] = "platform"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
-os.environ["EQX_ON_ERROR"] = "off"
-
-# Several nodes: no GPU autotuning. XLA splits the tuning between processes,
-# and its scratch buffers -- largest for the jacrev through yancc -- stay with
-# the allocator afterwards, so the processes that tuned the big kernels sit
-# 4-12 GB above the rest (measured on 2 x 4 A100: 34 and 25.8 GB against
-# 21.9; with the flag, 21.5 on every card). --xla_gpu_shard_autotuning=false
-# is no help: every process then tunes everything, and every card goes to the
-# higher figure. Appended, so flags already set
-# survive, and skipped if XLA_FLAGS already names an autotune level.
-# XLA reads XLA_FLAGS when a backend starts, so this only takes effect if
-# nothing has touched a device yet -- true when a driver imports this module
-# first, as they all do.
-# if int(os.environ.get("SLURM_NNODES", "1")) > 1:
-_xla_flags = os.environ.get("XLA_FLAGS", "")
-#     if "xla_gpu_autotune_level" not in _xla_flags:
-os.environ["XLA_FLAGS"] = (_xla_flags + " --xla_gpu_autotune_level=0").strip()
-
-import jax
-
-if int(os.environ.get("SLURM_NNODES", "1")) > 1:
-    try:
-        from jax._src.xla_bridge import backends_are_initialized
-
-        if backends_are_initialized():
-            print(
-                "WARNING: a JAX backend started before stellarator_multichannel "
-                "was imported, so XLA_FLAGS set here (no GPU autotuning on "
-                "several nodes) is ignored. Import this module before anything "
-                "that touches a device.",
-                flush=True,
-            )
-    except ImportError:  # a private helper; not worth failing over
-        pass
-
-# check if we're running on multiple nodes
-if "SLURM_NNODES" in os.environ:
-    if int(os.environ["SLURM_NNODES"]) > 1:
-        multinode = True
-        # On Slurm, JAX assumes one process per GPU and gives each process
-        # only the GPU numbered by its SLURM_LOCALID: with one task per node,
-        # GPU 0 alone. Hand each task all of its node's GPUs instead.
-        n_gpus = os.environ.get("SLURM_GPUS_ON_NODE")
-        jax.distributed.initialize(
-            local_device_ids=list(range(int(n_gpus))) if n_gpus else None
-        )
-        # Every process runs its own copy of MaNTA, and they must make the same
-        # decisions step for step: one that takes an extra Newton iteration
-        # makes a collective call the others never make, and the job hangs
-        # without an error. A threaded MKL moves the last bits of the C++
-        # solve from run to run, so pin it -- before manta, and MKL with it,
-        # is imported below. setdefault, so a deterministic threaded setup
-        # (MKL_CBWR) can still be asked for.
-        os.environ.setdefault("MKL_NUM_THREADS", "1")
-        os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-
-        # Always print this to verify correct setup
-        print(
-            f"[{jax.process_index()}/{jax.process_count()}] devices:",
-            jax.devices(),
-            flush=True,
-        )
-        print(
-            f"[{jax.process_index()}/{jax.process_count()}] local devices:",
-            jax.local_devices(),
-            flush=True,
-        )
-        print(
-            f"I will be running a calculation among {jax.process_count()} tasks, "
-            f"using a total of {len(jax.devices())} devices "
-            f"({len(jax.local_devices())} per slurm task). "
-            f"If this does not match your expected number of total devices, "
-            f"something is misconfigured",
-            flush=True,
-        )
-    else:
-        multinode = False
-else:
-    multinode = False
+# First, before manta, desc or yancc: the XLA environment, jax.distributed on
+# several nodes, the JAX configuration and the device mesh. The order matters;
+# see jax_setup.
+from jax_setup import data_sharding, static_sharding
 
 from functools import partial
 from typing import Callable
@@ -150,7 +66,6 @@ from manta.jax import State, Physics_Decorator, vmap_batched
 from sources import compute_sources as _compute_sources
 from sources import (
     SourceScalar,
-    heated_channel,
     scalar_index,
     scalar_kinds,
     source_shape,
@@ -163,46 +78,11 @@ from stellarator_state import (
 from config import StellaratorParams, StellaratorConfig, normalization_args
 from desc.backend import tree_unstack
 import interpax
-from jax.sharding import PartitionSpec, NamedSharding
 from jax.experimental import multihost_utils
+import jax
 import jax.numpy as jnp
 import numpy as np
 import equinox as eqx
-
-# os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = ".4"
-# os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
-# jax.config.update("jax_enable_compilation_cache", False)
-jax.config.update("jax_cpu_enable_async_dispatch", False)
-# jax.config.update("jax_log_compiles" ,True)
-if "JAX_COMPILATION_CACHE_DIR" in os.environ:
-    print("Using cache directory: " + os.environ["JAX_COMPILATION_CACHE_DIR"])
-    jax.config.update("jax_persistent_cache_min_entry_size_bytes", -1)
-    jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
-    jax.config.update(
-        "jax_persistent_cache_enable_xla_caches",
-        "xla_gpu_per_fusion_autotune_cache_dir",
-    )
-# explain cache misses
-
-
-P = PartitionSpec
-devices = jax.devices()
-print(devices)
-# A 1-D mesh over every device, built directly rather than with jax.make_mesh:
-# some jax versions refuse make_mesh when the devices span several slices,
-# which is what GPUs on several nodes under jax.distributed look like, and its
-# topology-aware ordering buys nothing on a single axis. jax.devices() is in
-# the same global order on every process, as a mesh spanning them requires.
-mesh = jax.sharding.Mesh(
-    np.array(jax.devices()), ("axis",), axis_types=(jax.sharding.AxisType.Auto,)
-)
-data_sharding = NamedSharding(
-    mesh,
-    P(
-        "axis",
-    ),
-)
-static_sharding = NamedSharding(mesh, P())
 
 
 def MaNTA_Decorator(func):
@@ -1314,26 +1194,38 @@ class StellaratorTransport(MaNTA.TransportSystem):
     #
     #     G_s = sum_j w_j (u_c(x_j) - u_c,init(x_j)) = 0,
     #
-    # c the density for the first and the heated channel's energy for the
-    # second, u_init the initial profile (InitialValue). The variables are V'
-    # times a density, so sum_j w_j u_c is the channel's content -- particles,
-    # or energy in units of n0 T0 -- and the solve finds the source heights
-    # that hold the content of the initial profile. Neither constraint reads
+    # c the density for the first and, for the second, the *total* energy
+    # u_i + u_e summed over both energy channels (the ion energy alone
+    # without evolveDensity), u_init the target profile. The variables are V'
+    # times a density, so sum_j w_j u_c is the content -- particles, or energy
+    # in units of n0 T0 -- and the solve finds the source heights that hold
+    # it. Holding N and W = W_i + W_e fixes the volume-averaged density and
+    # the density-weighted temperature <T> = W / (3/2 N), so the average
+    # collisionality stays put while the split between W_i and W_e floats
+    # with the collisional coupling. Constraining only the heated channel
+    # left the other free, so W itself moved. Neither constraint reads
     # the scalars themselves: they act through the sources alone, and the
     # scalar block of the bordered Newton system is zero.
 
     @staticmethod
-    def scalar_channel(s, params):
-        """The solver's variable index scalar s constrains: the density for
-        the particle source height, the heated channel for the heating."""
+    def scalar_channels(s, params):
+        """The solver's variable indices scalar s constrains the summed
+        content of: the density for the particle source height, both energy
+        channels for the heating (only the ion energy without evolveDensity)
+        -- whichever channel the heating actually heats."""
         kind = scalar_kinds(params)[s]
         if kind == SourceScalar.ParticleSourceHeight:
-            return variable_index(Channel.Density, params)
-        return variable_index(heated_channel(params), params)
+            return (variable_index(Channel.Density, params),)
+        if not params.config.evolveDensity:
+            return (variable_index(Channel.IonEnergy, params),)
+        return (
+            variable_index(Channel.IonEnergy, params),
+            variable_index(Channel.ElectronEnergy, params),
+        )
 
     @staticmethod
     def scalar_target(params, s, x, vp_interp):
-        """u_init of scalar s's channel at x under the targets: params with the
+        """u_init of scalar s's channels at x, summed, under the targets: params with the
         initial profile's n0, T0 replaced by nTarget, TTarget. The one
         definition of G_s's target -- _scalar_target evaluates it, and
         dScalarG_dp differentiates it in V' with jax.grad."""
@@ -1342,9 +1234,12 @@ class StellaratorTransport(MaNTA.TransportSystem):
             params,
             (params.config.nTarget, params.config.TTarget),
         )
-        channel = StellaratorTransport.scalar_channel(s, params)
-        return StellaratorTransport._initial_value(
-            params, jnp.asarray(int(channel)), jnp.asarray(x, dtype=float), vp_interp
+        x = jnp.asarray(x, dtype=float)
+        return sum(
+            StellaratorTransport._initial_value(
+                params, jnp.asarray(int(c)), x, vp_interp
+            )
+            for c in StellaratorTransport.scalar_channels(s, params)
         )
 
     def _scalar_target(self, s, abscissae):
@@ -1368,13 +1263,13 @@ class StellaratorTransport(MaNTA.TransportSystem):
         return 0.0
 
     def ScalarG(self, s, states, states_dot, abscissae, weights, phi_boundary, t):
-        c = self.scalar_channel(s, self.params)
-        u = np.asarray(states["Variable"])[:, c]
+        c = list(self.scalar_channels(s, self.params))
+        u = np.asarray(states["Variable"])[:, c].sum(axis=1)
         w = np.asarray(weights).ravel()
         return float(w @ (u - self._scalar_target(s, abscissae)))
 
     def ScalarGPrime(self, states, states_dot, abscissae, weights, phi_boundary, t):
-        """dG_s/d(state): the weights in the channel's Variable column, nothing
+        """dG_s/d(state): the weights in each constrained Variable column, nothing
         else; no time derivative anywhere. Each dict carries every key of the
         state's, as the caster reads them all."""
         w = np.asarray(weights).ravel()
@@ -1385,7 +1280,8 @@ class StellaratorTransport(MaNTA.TransportSystem):
         dG, dGdot = [], []
         for s in range(self.nScalars):
             d = zero()
-            d["Variable"][:, self.scalar_channel(s, self.params)] = w
+            for c in self.scalar_channels(s, self.params):
+                d["Variable"][:, c] = w
             dG.append(d)
             dGdot.append(zero())
         return [dG, dGdot]
