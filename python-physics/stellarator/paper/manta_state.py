@@ -54,3 +54,28 @@ def manta_local_state(nc_file, eq, rho, normalization):
     Ti = 2.0 / 3.0 * Vui / Vn * normalization["T0"]
     Erho = (Er / Vp if Er_has_Vp else Er) * normalization["T0"]
     return n, Te, Ti, Erho
+
+
+def manta_local_gradients(nc_file, eq, rho):
+    """(n'/n, Te'/Te, Ti'/Ti) per unit rho at rho, last time slice: the
+    gradients that go with `manta_local_state`.
+
+    Of the run's own q = d(V' u)/drho. V' cancels from the temperatures; the
+    density keeps V''/V', taken from `eq`.
+    """
+    with netCDF4.Dataset(nc_file) as d:
+        x = d["x"][:]
+        dln = {
+            name: np.interp(rho, x, d[name + "/q"][-1, :])
+            / np.interp(rho, x, d[name + "/u"][-1, :])
+            for name in ("Density", "ElectronEnergy", "IonEnergy")
+        }
+    grid = LinearGrid(rho=np.array([rho]), M=eq.M_grid, N=eq.N_grid, NFP=eq.NFP)
+    data = eq.compute(["V_r(r)", "V_rr(r)"], grid=grid)
+    Vp, Vpp = (float(grid.compress(data[k])[0]) for k in ("V_r(r)", "V_rr(r)"))
+    n = dln["Density"]
+    return (
+        float(n - Vpp / Vp),
+        float(dln["ElectronEnergy"] - n),
+        float(dln["IonEnergy"] - n),
+    )
