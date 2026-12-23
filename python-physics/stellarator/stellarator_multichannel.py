@@ -31,94 +31,10 @@ this repository is tested in; see the README.
 import itertools
 import os
 
-# These two used to be set by FFIRunner at import. They moved here when that
-# module became library code inside the package: process-wide policy set as a
-# side effect of importing a library applies to every caller, including ones
-# that wanted the opposite.
-# os.environ["XLA_FLAGS"] = "--xla_gpu_autotune_level=0"
-os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
-# os.environ["XLA_PYTHON_CLIENT_ALLOCATOR"] = "platform"
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
-os.environ["EQX_ON_ERROR"] = "off"
-
-# Several nodes: no GPU autotuning. XLA splits the tuning between processes,
-# and its scratch buffers -- largest for the jacrev through yancc -- stay with
-# the allocator afterwards, so the processes that tuned the big kernels sit
-# 4-12 GB above the rest (measured on 2 x 4 A100: 34 and 25.8 GB against
-# 21.9; with the flag, 21.5 on every card). --xla_gpu_shard_autotuning=false
-# is no help: every process then tunes everything, and every card goes to the
-# higher figure. Appended, so flags already set
-# survive, and skipped if XLA_FLAGS already names an autotune level.
-# XLA reads XLA_FLAGS when a backend starts, so this only takes effect if
-# nothing has touched a device yet -- true when a driver imports this module
-# first, as they all do.
-# if int(os.environ.get("SLURM_NNODES", "1")) > 1:
-_xla_flags = os.environ.get("XLA_FLAGS", "")
-#     if "xla_gpu_autotune_level" not in _xla_flags:
-os.environ["XLA_FLAGS"] = (_xla_flags + " --xla_gpu_autotune_level=0").strip()
-
-import jax
-
-if int(os.environ.get("SLURM_NNODES", "1")) > 1:
-    try:
-        from jax._src.xla_bridge import backends_are_initialized
-
-        if backends_are_initialized():
-            print(
-                "WARNING: a JAX backend started before stellarator_multichannel "
-                "was imported, so XLA_FLAGS set here (no GPU autotuning on "
-                "several nodes) is ignored. Import this module before anything "
-                "that touches a device.",
-                flush=True,
-            )
-    except ImportError:  # a private helper; not worth failing over
-        pass
-
-# check if we're running on multiple nodes
-if "SLURM_NNODES" in os.environ:
-    if int(os.environ["SLURM_NNODES"]) > 1:
-        multinode = True
-        # On Slurm, JAX assumes one process per GPU and gives each process
-        # only the GPU numbered by its SLURM_LOCALID: with one task per node,
-        # GPU 0 alone. Hand each task all of its node's GPUs instead.
-        n_gpus = os.environ.get("SLURM_GPUS_ON_NODE")
-        jax.distributed.initialize(
-            local_device_ids=list(range(int(n_gpus))) if n_gpus else None
-        )
-        # Every process runs its own copy of MaNTA, and they must make the same
-        # decisions step for step: one that takes an extra Newton iteration
-        # makes a collective call the others never make, and the job hangs
-        # without an error. A threaded MKL moves the last bits of the C++
-        # solve from run to run, so pin it -- before manta, and MKL with it,
-        # is imported below. setdefault, so a deterministic threaded setup
-        # (MKL_CBWR) can still be asked for.
-        os.environ.setdefault("MKL_NUM_THREADS", "1")
-        os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-
-        # Always print this to verify correct setup
-        print(
-            f"[{jax.process_index()}/{jax.process_count()}] devices:",
-            jax.devices(),
-            flush=True,
-        )
-        print(
-            f"[{jax.process_index()}/{jax.process_count()}] local devices:",
-            jax.local_devices(),
-            flush=True,
-        )
-        print(
-            f"I will be running a calculation among {jax.process_count()} tasks, "
-            f"using a total of {len(jax.devices())} devices "
-            f"({len(jax.local_devices())} per slurm task). "
-            f"If this does not match your expected number of total devices, "
-            f"something is misconfigured",
-            flush=True,
-        )
-    else:
-        multinode = False
-else:
-    multinode = False
+# First, before manta, desc or yancc: the XLA environment, jax.distributed on
+# several nodes, the JAX configuration and the device mesh. The order matters;
+# see jax_setup.
+from jax_setup import data_sharding, static_sharding
 
 from functools import partial
 from typing import Callable
@@ -162,46 +78,11 @@ from stellarator_state import (
 from config import StellaratorParams, StellaratorConfig, normalization_args
 from desc.backend import tree_unstack
 import interpax
-from jax.sharding import PartitionSpec, NamedSharding
 from jax.experimental import multihost_utils
+import jax
 import jax.numpy as jnp
 import numpy as np
 import equinox as eqx
-
-# os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = ".4"
-# os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
-# jax.config.update("jax_enable_compilation_cache", False)
-jax.config.update("jax_cpu_enable_async_dispatch", False)
-# jax.config.update("jax_log_compiles" ,True)
-if "JAX_COMPILATION_CACHE_DIR" in os.environ:
-    print("Using cache directory: " + os.environ["JAX_COMPILATION_CACHE_DIR"])
-    jax.config.update("jax_persistent_cache_min_entry_size_bytes", -1)
-    jax.config.update("jax_persistent_cache_min_compile_time_secs", 0)
-    jax.config.update(
-        "jax_persistent_cache_enable_xla_caches",
-        "xla_gpu_per_fusion_autotune_cache_dir",
-    )
-# explain cache misses
-
-
-P = PartitionSpec
-devices = jax.devices()
-print(devices)
-# A 1-D mesh over every device, built directly rather than with jax.make_mesh:
-# some jax versions refuse make_mesh when the devices span several slices,
-# which is what GPUs on several nodes under jax.distributed look like, and its
-# topology-aware ordering buys nothing on a single axis. jax.devices() is in
-# the same global order on every process, as a mesh spanning them requires.
-mesh = jax.sharding.Mesh(
-    np.array(jax.devices()), ("axis",), axis_types=(jax.sharding.AxisType.Auto,)
-)
-data_sharding = NamedSharding(
-    mesh,
-    P(
-        "axis",
-    ),
-)
-static_sharding = NamedSharding(mesh, P())
 
 
 def MaNTA_Decorator(func):
