@@ -61,10 +61,12 @@ exactly. The table therefore measures cost alone:
 
 | cells | k | points | flux calls | deriv pts | visits/point | error |
 |---|---|---|---|---|---|---|
-| 4 | 2 | 12 | 1740 | 456 | 183 | 3.0e-16 |
-| 4 | 3 | 16 | 2416 | 592 | 188 | 3.7e-16 |
-| 10 | 3 | 40 | 5840 | 1480 | 183 | 3.8e-16 |
-| 10 | 5 | 60 | 9480 | 2400 | 198 | 5.5e-16 |
+| 4 | 2 | 12 | 1728 | 468 | 183 | 2.4e-16 |
+| 4 | 3 | 16 | 2240 | 608 | 178 | 3.4e-16 |
+| 4 | 5 | 24 | 4032 | 912 | 206 | 4.0e-16 |
+| 6 | 3 | 24 | 3984 | 864 | 202 | 4.4e-16 |
+| 10 | 3 | 40 | 6480 | 1640 | 203 | 1.1e-15 |
+| 10 | 5 | 60 | 9180 | 2400 | 193 | 8.7e-16 |
 
 For comparison, on a problem of this kind:
 
@@ -85,9 +87,9 @@ all**. Supply that hook from `autodiff` or `jax.grad` and it stays free.
 
 **Where it loses is the same place as the other benchmark** — the `visits`
 column — and `SteadyStateSolver` closes it. At 10 cells, `k = 3`, time marching
-needs 183 visits per point; pseudo-transient continuation needs **15** and
+needs 203 visits per point; pseudo-transient continuation needs **15** and
 Newton **11** (`../paper-figures/steady_modes.py`), within 2e-8 of the same
-answer: a factor of twelve to seventeen, against Park's 120 → 5. See
+answer: a factor of thirteen to eighteen, against Park's 131 → 5. See
 `docs/running.rst`.
 
 ## The trap: a Neumann boundary fixes q, not the flux
@@ -112,8 +114,9 @@ What that looked like, before the cause was known, and what the case does now:
 
 | cells | k | `q(0) = 0` | `q(0) = -g` | `sigma(0) = 0` |
 |---|---|---|---|---|
-| 4 | 2 | 5.78e-3 | 3.0e-16 | 2.97e-16 |
-| 10 | 3 | 7.49e-4 | 6.0e-16 | 3.81e-16 |
+| 4 | 2 | 5.78e-3 | — | 2.4e-16 |
+| 10 | 3 | 7.49e-4 | 9.7e-16 | 1.1e-15 |
+| 10 | 5 | — | 4.9e-16 | 8.7e-16 |
 | 20 | 3 | 3.33e-4 | — | — |
 | 40 | 3 | 1.58e-4 | — | — |
 
@@ -123,7 +126,7 @@ second — both are at round-off, and on this problem nothing could be better.
 form, and a problem that had one would not need MaNTA; a real case would have to
 guess it, and guessing zero is the first column. `sigma(0) = 0` is a statement
 about the equations rather than about the answer, and the run recovers the axis
-gradient itself. It is also slightly cheaper — 183 visits per point against 220
+gradient itself. It is also slightly cheaper — 203 visits per point against 234
 at 10 cells `k = 3` — though that is a side effect rather than the point.
 
 Exactly first order in `h` and **independent of `k`** — `k = 5` bought no rate

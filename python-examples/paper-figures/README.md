@@ -12,7 +12,7 @@ the examples' own cases rather than restating them:
 | `degree_loop.py` | Appendix C.2: the degree loop on `AdjointPoster` at six cells for four choices of `tau`, each level's estimate against the error from the closed form -- `tab:degree-loop`, `tab:degree-tau`, and `paper/figures/degree-loop.pdf`. A compiled case, so it runs the executable: `MANTA=$BUILD_DIR/MaNTA python3 degree_loop.py` |
 | `adjoint_checks.py` | the adjoint's accuracy against the closed form and against central differences (Section 6, `sec:adjoint-results`), and `tab:corrected` -- the raw and corrected objective after solves stopped by each test, with their sweeps |
 | `shestakov_wall_zero.py` | `sec:shestakov`'s direct steady solve at `u_b = 0` from the wall-matched start, by Newton and continuation at the five resolutions, over absolute tolerances 1e-3, 1e-7, 1e-9 |
-| `adaptivity.py` | the adaptivity section: a Dirichlet wall layer with a closed-form steady state, uniform against `MeshAdaptation` with and without the degree loop and with `tauScaling = "Diffusive"`; then the three benchmarks at `tab:steady`'s resolutions as the controls for the decision to grade |
+| `adaptivity.py` | the adaptivity section: a Dirichlet wall layer with a closed-form steady state, uniform against `MeshAdaptation` with and without the degree loop and with `tauScaling = "Diffusive"`; then the three benchmarks at `tab:steady`'s resolutions as the controls for the decision to grade; then Shestakov's sensitivity to the initial guess on the graded mesh and to a source `S0 (x/d)^m` |
 
 Run them against a build's package directory:
 
