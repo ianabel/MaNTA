@@ -36,7 +36,7 @@
 //    study passes and only a closed-form comparison catches it.
 //
 // The matrices compared here are the ones the trace system is built from:
-// SystemSolver.cpp:1027 forms K_cell from CG_cellwise (Csigma, Cq, G) and
+// solveHDGJac forms K_cell from CG_cellwise (Csigma, Cq, G) and
 // H_cellwise, and the adjoint transposes the same six containers, so an
 // equivalence at this level is an equivalence of both operators.
 
@@ -719,21 +719,25 @@ BOOST_AUTO_TEST_CASE(a_restart_recovers_c_from_the_mixed_row)
     DGSoln shape(nVars, grid, order);
     std::vector<double> Ydata(shape.getDoF(), 0.0), dYdata(shape.getDoF(), 0.0);
 
-    // u = 2 + 3x, q = 7, sigma = -11: three numbers no two of which could be
-    // confused, so the assertion below says which of them each coefficient got.
+    // u = 2 + 3x, q = 7, sigma = -11, and a lower trace of 2.5 rather than
+    // u_h(0) = 2: four numbers no two of which could be confused, so the
+    // assertion below says which of them each coefficient got. The trace is
+    // set apart from u_h because the row's `a` multiplies lambda, and a
+    // recovery reading u_h(0) instead is indistinguishable while the two agree.
     {
         DGSoln tmp(nVars, grid, order, Ydata.data());
         tmp.AssignU([](Index, double x) { return 2.0 + 3.0 * x; });
         tmp.AssignQ([](Index, double) { return 7.0; });
         tmp.AssignSigma([](Index, const State &, Position, Time) -> Value { return -11.0; });
         tmp.EvaluateLambda();
+        tmp.lambda(0)[0] = 2.5;
     }
 
     sys.setRestartValues(Ydata, dYdata, grid, order);
 
-    // Lower is Mixed(a=2, b=3, d=5) at x = 0, where u = 2:
-    //     2(2) + 3(7) + 5(-11) = 4 + 21 - 55 = -30
-    BOOST_TEST(sys.LowerBoundary(0, 0.0) == -30.0, boost::test_tools::tolerance(1e-12));
+    // Lower is Mixed(a=2, b=3, d=5) at x = 0, where lambda = 2.5:
+    //     2(2.5) + 3(7) + 5(-11) = 5 + 21 - 55 = -29
+    BOOST_TEST(sys.LowerBoundary(0, 0.0) == -29.0, boost::test_tools::tolerance(1e-12));
     // Upper is Neumann, so still q and only q.
     BOOST_TEST(sys.UpperBoundary(0, 0.0) == 7.0, boost::test_tools::tolerance(1e-12));
 }

@@ -54,6 +54,7 @@ std::string name(EvaluationEntry e)
     case EvaluationEntry::ScalarGPrime: return "ScalarGPrime";
     case EvaluationEntry::InitialScalarDerivative: return "InitialScalarDerivative";
     case EvaluationEntry::Pointwise: return "Pointwise";
+    case EvaluationEntry::BoundaryRows: return "BoundaryRows";
     }
     return "?";
 }

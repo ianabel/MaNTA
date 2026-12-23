@@ -8,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 /*
@@ -31,6 +32,15 @@ enum class BoundaryKind
     Dirichlet, // fixes u
     Neumann,   // fixes q, the gradient -- *not* the flux; see docs/physics_interface.rst
     Mixed,     // a u + b q + d sigma = c, with the coefficients below
+    TraceRow,  // a row on the traces alone, Psi(lambda, t) = 0, imposed strongly
+    FluxRow,   // a row on the flux, n Phi(lambda, q, sigma, aux, t) + tau (u - lambda) = 0
+};
+
+/// Which end of the domain.
+enum class BoundarySide
+{
+    Lower,
+    Upper,
 };
 
 /*
@@ -58,11 +68,41 @@ enum class BoundaryKind
     assignments in PhysicsCases/, compiling unchanged. Its cost is that
     BoundaryCondition is not an aggregate, so designated initialisers do not work
     on it -- hence `mixed()`.
+
+    **General rows.** TraceRow and FluxRow make variable i's condition at an end
+    one row of a system that may couple every variable there. A trace row is
+
+        Psi_i(lambda, t) = 0,
+
+    a constraint on the traces alone, imposed strongly: it replaces the trace
+    row outright and carries no tau. A flux row is
+
+        n Phi_i(lambda, q, sigma, aux, t) + tau_i (u_i - lambda_i) = 0,
+
+    with n the outward normal, so that Phi_i = a lambda_i + b q_i + d sigma_i - c
+    is the Mixed row exactly. Both read the traces of every variable, and a flux
+    row the face values of every variable's q, sigma and aux; neither reads u_h,
+    which enters a flux row through tau alone.
+
+    A row is either linear, given here as coefficient vectors over the
+    variables, or supplied by the case's TransportSystem::BoundaryRows hook,
+    when the vectors are empty. A linear trace row is
+
+        sum_j rowA[j] lambda_j = c_i(t),
+
+    and a linear flux row has Phi_i = sum_j (rowA[j] lambda_j + rowB[j] q_j +
+    rowD[j] sigma_j) - c_i(t), the datum c_i coming from LowerBoundary /
+    UpperBoundary as a Mixed one does. rowD multiplies the stored sigma, as `d`
+    does, so a diagonal linear flux row is a Mixed condition.
  */
 struct BoundaryCondition
 {
     BoundaryKind kind = BoundaryKind::Dirichlet;
     double a = 0.0, b = 0.0, d = 0.0; // read only when kind == Mixed
+    // Read only when kind is TraceRow or FluxRow: a linear row's coefficients,
+    // one per variable, or all empty for a row the BoundaryRows hook supplies.
+    // A trace row has only rowA.
+    std::vector<double> rowA, rowB, rowD;
 
     constexpr BoundaryCondition() = default;
     constexpr BoundaryCondition(BoundaryKind k) : kind(k) {} // implicit, deliberately
@@ -76,6 +116,33 @@ struct BoundaryCondition
         bc.d = d;
         return bc;
     }
+
+    /// A linear trace row, sum_j a[j] lambda_j = c.
+    static BoundaryCondition traceRow(std::vector<double> a)
+    {
+        BoundaryCondition bc(BoundaryKind::TraceRow);
+        bc.rowA = std::move(a);
+        return bc;
+    }
+
+    /// A linear flux row, sum_j (a[j] lambda_j + b[j] q_j + d[j] sigma_j) = c.
+    static BoundaryCondition fluxRow(std::vector<double> a, std::vector<double> b, std::vector<double> d)
+    {
+        BoundaryCondition bc(BoundaryKind::FluxRow);
+        bc.rowA = std::move(a);
+        bc.rowB = std::move(b);
+        bc.rowD = std::move(d);
+        return bc;
+    }
+
+    /// A row of either kind that the case's BoundaryRows hook supplies.
+    static BoundaryCondition traceRow() { return BoundaryCondition(BoundaryKind::TraceRow); }
+    static BoundaryCondition fluxRow() { return BoundaryCondition(BoundaryKind::FluxRow); }
+
+    /// TraceRow or FluxRow: one row of an end's general system.
+    constexpr bool isGeneral() const { return kind == BoundaryKind::TraceRow || kind == BoundaryKind::FluxRow; }
+    /// A general row given by coefficients rather than by the hook.
+    bool isLinearRow() const { return isGeneral() && !rowA.empty(); }
 };
 
 /// Compare an end against a kind, ignoring the coefficients.
@@ -358,10 +425,66 @@ struct SystemSpec
                                             " or give b or d a nonzero coefficient");
         };
 
+        // A linear row has one coefficient per variable, and must constrain
+        // something of the kind it declares: a trace row a trace, a flux row a
+        // derivative quantity. A flux row with b = d = 0 everywhere is a trace
+        // row penalised through tau, the weakly imposed Dirichlet checkMixed
+        // refuses, spelt across variables. Whether the rows of an end determine
+        // its traces between them is a property of the whole end, and of the
+        // hook's rows at a state; the solver checks it at initialisation.
+        const std::size_t nv = variables.size();
+        auto checkRow = [nv](BoundaryCondition const &bc, std::string const &name, char const *end)
+        {
+            if (!bc.isGeneral())
+            {
+                if (!bc.rowA.empty() || !bc.rowB.empty() || !bc.rowD.empty())
+                    throw std::invalid_argument("Variable '" + name + "' gives row coefficients on its " + end +
+                                                " boundary, which is not a TraceRow or FluxRow");
+                return;
+            }
+            auto allZero = [](std::vector<double> const &c)
+            {
+                for (double x : c)
+                    if (x != 0.0)
+                        return false;
+                return true;
+            };
+            const char *kind = bc.kind == BoundaryKind::TraceRow ? "trace row" : "flux row";
+            if (bc.rowA.empty() && bc.rowB.empty() && bc.rowD.empty())
+                return; // the hook's
+            if (bc.kind == BoundaryKind::TraceRow && (!bc.rowB.empty() || !bc.rowD.empty()))
+                throw std::invalid_argument("Variable '" + name + "' declares a " + end +
+                                            " trace row with q or sigma coefficients; a trace row reads only the traces");
+            auto checkLength = [&](std::vector<double> const &c, char const *which)
+            {
+                if (c.size() != nv)
+                    throw std::invalid_argument("Variable '" + name + "' declares a " + end + " " + kind +
+                                                " whose " + which + " coefficients number " +
+                                                std::to_string(c.size()) + ", not one per variable (" +
+                                                std::to_string(nv) + ")");
+            };
+            checkLength(bc.rowA, "a");
+            if (bc.kind == BoundaryKind::FluxRow)
+            {
+                checkLength(bc.rowB, "b");
+                checkLength(bc.rowD, "d");
+                if (allZero(bc.rowB) && allZero(bc.rowD))
+                    throw std::invalid_argument("Variable '" + name + "' declares a " + end +
+                                                " flux row with every b and d zero, so it constrains only traces."
+                                                " That is a weakly imposed trace condition; declare a trace row"
+                                                " if that is what you meant");
+            }
+            else if (allZero(bc.rowA))
+                throw std::invalid_argument("Variable '" + name + "' declares a " + end +
+                                            " trace row with every coefficient zero, which constrains nothing");
+        };
+
         for (auto const &v : variables)
         {
             checkMixed(v.lower, v.name, "lower");
             checkMixed(v.upper, v.name, "upper");
+            checkRow(v.lower, v.name, "lower");
+            checkRow(v.upper, v.name, "upper");
 
             // A margin is a distance, and a margin on an unbounded variable
             // bounds nothing: both are refused rather than read some other way.

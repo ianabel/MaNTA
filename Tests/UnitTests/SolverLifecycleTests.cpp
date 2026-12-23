@@ -918,7 +918,11 @@ BOOST_AUTO_TEST_CASE(algebraic_derivatives_do_not_depend_on_alpha_where_an_algeb
     N_VScale(1.0, sys.dYdt, start);
     std::vector<std::vector<double>> answers;
     const double defaultAlpha = sys.consistentDerivativeAlpha;
-    for (double alpha0 : {1e6, 1e7, 1e8})
+    const double alphaStarts[] = {1e6, 1e7, 1e8};
+    double alphaMax = 0.0;
+    for (double a : alphaStarts)
+        alphaMax = std::max(alphaMax, a);
+    for (double alpha0 : alphaStarts)
     {
         N_Vector dY = N_VClone(sys.dYdt);
         N_VScale(1.0, start, dY);
@@ -943,8 +947,19 @@ BOOST_AUTO_TEST_CASE(algebraic_derivatives_do_not_depend_on_alpha_where_an_algeb
         size = std::max(size, std::abs(answers[1][i]));
         gap = std::max({gap, std::abs(answers[0][i] - answers[1][i]), std::abs(answers[2][i] - answers[1][i])});
     }
-    BOOST_TEST_MESSAGE("y' spread over the three starts: " << gap << " against " << size);
-    BOOST_TEST(gap <= 1e-8 * size);
+    // The bound is the cancellation the comment above names, not a round
+    // figure: agreement is limited by alpha eps, and alpha reaches 1e8 here, so
+    // eps alphaMax is already 2.2e-8. The fixed 1e-8 this once asserted was
+    // therefore tighter than its own justification allows, and held only
+    // because -march=native happened to resolve to AVX2. On a host where it
+    // reaches AVX-512 the extra fused multiply-adds take the spread to 1.1e-8
+    // relative and the test failed with nothing wrong. The factor of four is
+    // headroom over the constant in front of alpha eps, which is not 1; an
+    // actual dependence on alpha is O(1) relative, seven orders above this.
+    const double tol = 4.0 * alphaMax * std::numeric_limits<double>::epsilon();
+    BOOST_TEST_MESSAGE("y' spread over the three starts: " << gap << " against " << size
+                                                           << ", tolerance " << tol * size);
+    BOOST_TEST(gap <= tol * size);
 
     {
         CapturedOutput quiet;

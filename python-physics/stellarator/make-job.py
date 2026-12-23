@@ -18,7 +18,7 @@ for the paper's). --configs is passed on to every stage.
 By default a single node, one task with all its GPUs, as
 paper/run_desc_opt.sh runs. --multinode N runs on N nodes with one task per
 node, which is how the drivers expect a multi-node run
-(stellarator_multichannel.py initialises jax.distributed when
+(jax_setup.py initialises jax.distributed when
 SLURM_NNODES > 1). The environment is run_desc_opt.sh's (module load python,
 the desc-env conda environment) unless --setup gives other lines.
 """

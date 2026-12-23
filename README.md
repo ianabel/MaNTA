@@ -216,7 +216,8 @@ the headers under `include/manta/`, the Python package under
 the HTML under `share/doc/MaNTA/html/`. The installed `manta` command finds its
 package relative to itself, so nothing needs to be on `PYTHONPATH`. A
 distribution Python that searches somewhere else — Debian's reads
-`/usr/local/lib/python3/dist-packages` — takes `-DMANTA_INSTALL_PYTHONDIR=...`.
+`/usr/local/lib/python3.X/dist-packages` — takes
+`-DMANTA_INSTALL_PYTHONDIR=lib/python3.X/dist-packages`, with its own `X`.
 `--component runtime|devel|python|docs` installs one part.
 
 ### Testing
