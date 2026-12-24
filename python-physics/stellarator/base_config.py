@@ -363,6 +363,9 @@ BASE = {
         # the monoenergetic equation for the neoclassical ion heat flux in
         # place of the full drift-kinetic one; needs evolve_density False
         "useMDKE": False,
+        # print a warning wherever a yancc solve does not converge. For
+        # diagnosis: the flux kernels are then compiled afresh every run
+        "warnUnconverged": False,
         "alpha": 4.0,
         "ITGScale": 1.0,
         "useBatching": True,

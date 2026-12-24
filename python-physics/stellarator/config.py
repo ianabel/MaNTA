@@ -60,6 +60,14 @@ class StellaratorConfig(eqx.Module):
     # is factorised densely: 8 MDKECoarseN^2 bytes per speed. It changes the
     # iteration count and the memory, not the converged flux.
     MDKECoarseN: int = eqx.field(static=True)
+    # Print a line, with the radius, nu* and residual, wherever a yancc solve
+    # stops short of its tolerance; its flux is used as it stands with or
+    # without this. The flux's own solves only: the transposed solves behind
+    # its derivatives do not report. Off by default because JAX does not write
+    # a program that calls back to the host to the persistent cache, so with it
+    # every run compiles the flux kernels again. Static: it changes what is
+    # traced.
+    warnUnconverged: bool = eqx.field(static=True)
     # Run each round of a batched evaluation under jax.shard_map, so every
     # device vmaps its own slice of the batch. Without it the round is one
     # program over the sharded batch, and the drift-kinetic solve's while
@@ -144,6 +152,7 @@ class StellaratorConfig(eqx.Module):
         ScalarsMaxNewtonStep=None,
         useMDKE=False,
         MDKECoarseN=4000,
+        warnUnconverged=False,
     ):
         self.ParticleSourceCenter = ParticleSourceCenter
         self.ParticleSourceWidth = ParticleSourceWidth
@@ -195,6 +204,7 @@ class StellaratorConfig(eqx.Module):
             )
         self.useMDKE = bool(useMDKE)
         self.MDKECoarseN = int(MDKECoarseN)
+        self.warnUnconverged = bool(warnUnconverged)
 
         if ErModel not in ("Algebraic", "Diffusive"):
             raise ValueError(
