@@ -2,15 +2,45 @@ import os
 from functools import partial
 from typing import Callable
 import jax.numpy as jnp
+import numpy as np
 import equinox as eqx
 from stellarator_state import StellaratorParams, StellaratorState
 from yancc.velocity_grids import MaxwellSpeedGrid, UniformPitchAngleGrid
-from yancc.species import LocalMaxwellian, Electron
+from yancc.species import LocalMaxwellian, Electron, _nustar
 from yancc.solve import solve_dke
 import jax
 from pitch_grids import resolve_mdke_pitchgrid, resolve_pitchgrid
 
 _JOULE_PER_EV = 1.602176634e-19
+
+
+def _print_unconverged(model, rho, T, nustar, residual, converged):
+    """The host side of `_warn_unconverged`, for one point."""
+    bad = ~np.atleast_1d(converged)
+    if not bad.any():
+        return
+    # one entry per solve: several for the monoenergetic model, one per speed
+    solves = ", ".join(
+        f"nu* = {nu:.1e} (residual {r:.1e})"
+        for nu, r in zip(np.atleast_1d(nustar)[bad], np.atleast_1d(residual)[bad])
+    )
+    print(
+        f"WARNING: {model} solve NOT CONVERGED at rho = {float(rho):.4f}, "
+        f"T_i = {float(T):.4g} eV: {solves}",
+        flush=True,
+    )
+
+
+def _warn_unconverged(model, field, ions, nustar, residual, converged):
+    """Print a line from inside the compiled flux where a yancc solve stopped
+    short of its tolerance (config.StellaratorConfig.warnUnconverged). The flux
+    is returned as it stands either way."""
+    jax.debug.callback(
+        partial(_print_unconverged, model),
+        *jax.lax.stop_gradient(
+            (field.rho, ions.temperature, nustar, residual, converged)
+        ),
+    )
 
 
 def _species(state: StellaratorState, params: StellaratorParams, evolveDensity):
@@ -36,7 +66,9 @@ def _species(state: StellaratorState, params: StellaratorParams, evolveDensity):
     return [ions, electrons]
 
 
-def yancc_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=None):
+def yancc_moments(
+    species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=None, warn=False
+):
     """Fluxes from the drift-kinetic solve, in yancc's (SI) units.
 
     Returns per-species `<particle_flux>` [m^-3 s^-1] and `<heat_flux>`
@@ -49,6 +81,8 @@ def yancc_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=
     and the new solution is returned as a fifth element. Same equation, same
     tolerance; only where inside the tolerance the solve stops depends on the
     starting point (see config.StellaratorConfig.reuseF1).
+
+    `warn` prints a line if the solve does not converge (`_warn_unconverged`).
     """
     if evolveDensity:
         rtol, max_grids = 1e-4, 3
@@ -71,6 +105,16 @@ def yancc_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=
         multigrid_options={"smooth_solver": "dense", "max_grids": max_grids},
         f1=f1,
     )
+    if warn:
+        ions, *others = species
+        _warn_unconverged(
+            "drift-kinetic",
+            field,
+            ions,
+            _nustar(ions, field, 1.0, *others),
+            info["res"],
+            info["success"],
+        )
     moments = (
         sol.get("<particle_flux>"),
         sol.get("<heat_flux>"),
@@ -87,7 +131,8 @@ def yancc_moments(species, Erho, field, pitchgrid, speedgrid, evolveDensity, f1=
 def _solve_mdke_radial(
     field, pitchgrid, erhohat, nuhat, rtol, x0=None, coarse_N=4000
 ):
-    """(D11, solution) of yancc's monoenergetic equation for the radial drive.
+    """(D11, solution, (relative residual, converged)) of yancc's monoenergetic
+    equation for the radial drive.
 
     yancc.solve_mdke less its second solve, for the parallel drive: only D11 is
     wanted here, and the two cost about the same. Built from the parts
@@ -118,7 +163,7 @@ def _solve_mdke_radial(
         field, pitchgrid, erhohat, nuhat, p1=DEFAULT_P1A, p2=DEFAULT_P2A, gauge=True
     )
     rhs = mdke_rhs(field, pitchgrid)[:, 0]
-    g, *_ = gcrotmk(
+    g, _, _, res, success, *_ = gcrotmk(
         A,
         rhs,
         x0=jnp.zeros_like(rhs) if x0 is None else x0,
@@ -134,7 +179,7 @@ def _solve_mdke_radial(
     D11 = jnp.sum(
         field.flux_surface_average(rhs.reshape(shape) * g) * pitchgrid.wxi, axis=-1
     )
-    return D11, g
+    return D11, g, (res / jnp.linalg.norm(rhs), success)
 
 
 def mdke_moments(
@@ -146,6 +191,7 @@ def mdke_moments(
     evolveDensity,
     f1=None,
     coarse_N=4000,
+    warn=False,
 ):
     """`yancc_moments` from the monoenergetic equation instead of the full one.
 
@@ -165,7 +211,8 @@ def mdke_moments(
     current is None: without momentum conservation it would be wrong, and the
     constant-density case this is for does not carry one. `f1` warm-starts the
     solves in the same shape, (1, nx, nalpha, ntheta, nzeta), but holds g
-    rather than the distribution. `coarse_N` is `_solve_mdke_radial`'s.
+    rather than the distribution. `coarse_N` is `_solve_mdke_radial`'s. `warn`
+    prints a line if any of the solves does not converge (`_warn_unconverged`).
     """
     if evolveDensity:
         raise ValueError("the monoenergetic model is for evolveDensity = False only")
@@ -185,7 +232,7 @@ def mdke_moments(
     def solve(v, g0):
         nuhat, erhohat = _collisionality(ions, v) / v, Erho / v
         grid = resolve_mdke_pitchgrid(pitchgrid, field, nuhat, erhohat)
-        D11, g = _solve_mdke_radial(
+        D11, g, status = _solve_mdke_radial(
             field,
             grid,
             erhohat,
@@ -194,13 +241,18 @@ def mdke_moments(
             None if g0 is None else g0.ravel(),
             coarse_N,
         )
-        return D11, jax.lax.stop_gradient(g)
+        return D11, jax.lax.stop_gradient(g), (nuhat, *status)
 
     x = speedgrid.x
     v = x * ions.v_thermal
-    D11, g = jax.vmap(solve, in_axes=(0, None if f1 is None else 0))(
-        v, None if f1 is None else f1[0]
-    )
+    D11, g, (nuhat, residual, converged) = jax.vmap(
+        solve, in_axes=(0, None if f1 is None else 0)
+    )(v, None if f1 is None else f1[0])
+    if warn:
+        nustar = field.R_major * nuhat / jnp.abs(field.iota)
+        _warn_unconverged(
+            "monoenergetic", field, ions, nustar, residual, converged
+        )
 
     # v_d . grad(rho) = -(m v^2 / q) s1, and d^3v = 2 pi v_th^3 x^2 dx dxi
     d3v = 2 * jnp.pi * ions.v_thermal**3 * x**2 * speedgrid.wx
@@ -339,6 +391,8 @@ def compute_dke_sol(
         moments = partial(mdke_moments, coarse_N=params.config.MDKECoarseN)
     else:
         moments = yancc_moments
+    if params.config.warnUnconverged:
+        moments = partial(moments, warn=True)
     return _normalized_fluxes(
         moments,
         _state,
