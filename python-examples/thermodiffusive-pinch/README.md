@@ -40,7 +40,7 @@ What it exercises that a single channel cannot:
 `H` is set by the analytic radius rather than by the physics. The profiles have
 a branch point where `4 - 3x^2 = 0`, at `x = 1.155`, i.e. 0.155 outside the
 wall. At `H = 16` the profile becomes `(13 - 12x^2)^(1/3)`, whose branch point
-is only 0.042 outside the wall; the error there is still pre-asymptotic at 32
+is only 0.041 outside the wall; the error there is still pre-asymptotic at 32
 cells.
 
 ## Running it

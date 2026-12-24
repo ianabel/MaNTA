@@ -1,3 +1,37 @@
+Report the residual of the accepted state under SteadyStateTest = "NewtonStep".
+Raised 2026-12-12, from the log-variable Shestakov runs (ACCUMULATION-PLAN.md §3.4).
+
+  steadyStats()["residual_norm"] (SteadyStats::residualNorm) is documented as
+  the steady residual the solve ended on. Under NewtonStep it is ||F|| at the
+  start of the last Newton solve (nlsStartNorm, set by nlsSys on its first
+  call), because the loop never evaluates F at the state it accepts. A
+  Converged run therefore reports a residual from several iterations back --
+  1.3e26 on a run whose accepted state sits at round-off -- and the number
+  reads as a false acceptance. Either evaluate F once at acceptance (a flux
+  sweep, which the box-call budget of an expensive case will notice) or
+  document the field as the start-of-solve norm under NewtonStep.
+
+
+Finish the general boundary ends: the autodiff and manta.jax layers.
+Raised 2026-12-11, when TraceRow and FluxRow were built (BOUNDARY-CONDITIONS-PLAN.md).
+Narrowed 2026-12-20: the adjoint is done and merged (PR #113).
+
+  AutodiffTransportSystem and manta.jax have no BoundaryRows of their own, so
+  a case written in either writes a general row's derivatives by hand -- both
+  dBoundaryRows and, if a row's datum is a parameter, dBoundaryRows_dp. The
+  plan's step 4 is what is left of it.
+
+  Two things the adjoint work left behind, neither blocking. boundaryRowDp
+  calls dBoundaryRows_dp once per (var, pIndex) pair and allocates an
+  nVars x np block each time, so a hook row's derivative is recomputed
+  O(nVars*np) times per gradient; correct, wasteful, cacheable per side. And
+  section 8's Q1 is resolved in favour of projecting tau onto the complement
+  of the subspace the trace rows fix, which is NOT what is built -- the code
+  pairs it with e_r. A diagonal row has l = e_r, so only a coupled flux row
+  changes and the Mixed-equivalence tests are unaffected; the projector itself
+  still needs defining. That change belongs in the plan's D1, not step 3.
+
+
 Move the built documentation out of this repository.
 Raised 2026-09-30, when the build stopped writing into the source tree.
 
@@ -264,6 +298,31 @@ Raised 2026-11-16, from a steady solve of a rotating-mirror case (mirror-physics
     first, so the wrapper is tested only directly. A run where it matters --
     first-iteration convergence onto a breaching state -- would be worth
     finding, to measure what it costs IDA.
+
+
+MEQ adapts its mesh inside a coupled run (AS-4): built, and what is left.
+Raised 2026-12-15 by MEQ, built 2026-12-20.
+
+  EquilibriumModel::Adapt and ::WriteRestart exist, AdaptEquilibrium offers the
+  two safe points, and the fix-up after an adapt is in adaptEquilibrium. What
+  this does not do:
+
+  - The adapts are logged and counted, not written to the netCDF file. MEQ's
+    item 3 asks for time, generation and the error estimate before and after,
+    per slice. That waits on the output rework (GEOMETRY-IO-PLAN.md steps 3
+    and 4), as MaNTA's 2026-12-15 reply told MEQ; until then the record is the
+    model's own, meq.manta's coupling.adapts.
+  - equilibriumSolves and outputEquilibriumSolves are counted and reachable
+    through getEquilibriumSolves(), but never printed. MEQ's acceptance for
+    AS-4 asks for the equilibrium-solve counts beside IDA's, so the run summary
+    should carry them before the GF1 acceptance run. Left out here because it
+    changes what every coupled run prints, which was not what this change was
+    for.
+  - No coupled run has exercised any of it. The acceptance -- a GF1 transient
+    at [accuracy] Target 1e-4 reaching the same steady state as a run on its
+    final mesh held fixed -- is MEQ's, and needs both halves running together.
+  - A FieldModel cannot adapt. Tier 2 carries its unknowns in the DAE vector
+    and has no equivalent; nothing asks for one.
 
 
 Field-model loose ends.

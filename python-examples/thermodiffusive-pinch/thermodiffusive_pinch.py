@@ -38,7 +38,7 @@ system.
 **H is set by the analytic radius, not by the physics.** Both profiles have a
 branch point where 4 - 3x^2 vanishes, at x = 1.155 -- 0.155 outside the wall.
 A larger H peaks the profiles more and moves it in: H = 16 gives
-(13 - 12x^2)^(1/3), whose branch point is 0.042 from the wall, and there the
+(13 - 12x^2)^(1/3), whose branch point is 0.041 from the wall, and there the
 maximum error is still pre-asymptotic at 32 cells, converging at k = 3 at a
 rate under 3. At H = 4 the L1 rate at k = 3 is 3.6 at 8 cells and 3.98 at 64.
 

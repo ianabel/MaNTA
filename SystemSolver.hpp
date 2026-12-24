@@ -1531,6 +1531,18 @@ class SystemSolver
         // state the solve itself had not reached: output, diagnostics.
         long getOutputEquilibriumSolves() const { return outputEquilibriumSolves; };
 
+        // MEQ's AS-4. Whether the solver offers the equilibrium model a safe
+        // point to move its own mesh at (EquilibriumModel::Adapt). Off by
+        // default, and deliberately not inferred from the model: a model whose
+        // own configuration is not adaptive is entitled to throw when asked, so
+        // a solver that asked unbidden would break every non-adaptive coupled
+        // run. initialize() refuses it with no equilibrium model attached.
+        void setAdaptEquilibrium(bool on) { adaptEquilibriumAtSafePoints = on; };
+        bool getAdaptEquilibrium() const { return adaptEquilibriumAtSafePoints; };
+        // Adapts this run that moved the mesh. A call that returned null -- the
+        // model kept its mesh -- is not one of these.
+        long getEquilibriumAdapts() const { return equilibriumAdapts; };
+
         // Why no adjoint is solved for a system with global scalars and a
         // source of geometry. geometrySourceFor refuses a configured run with
         // it, initialize() a solver configured through the API, and
@@ -1840,6 +1852,12 @@ class SystemSolver
         // Adjoint vectors
         std::vector<Matrix> adjoint_CEBlocks;
         std::vector<Matrix> adjoint_CGBlocks;
+        // H with a general end's rows added, for factoriseAdjointTrace. The
+        // static H_cellwise holds only those rows' tau terms, so transposing it
+        // would drop the rows' lambda derivatives. Left empty when no end is
+        // general, and the trace factorisation then reads H_cellwise as before,
+        // so nothing changes for a case without one.
+        std::vector<Matrix> adjoint_H_cellwise;
         std::vector<Vector> G_y;
         Vector adjoint_lambdas;
         std::vector<Vector> adjoint_squ;
@@ -2839,29 +2857,6 @@ class SystemSolver
         void allocateScalarWorkVectors();
         void freeScalarWorkVectors();
 
-        // The whole Jacobian, densely, in the solution vector's own ordering:
-
-        // The central-difference step: cbrt(eps) scaled by |t|. That is the
-        // exponent that balances a *central* difference's truncation against its
-        // round-off; sqrt(eps) is the one-sided choice and costs 2.5 decimal
-        // places here. See the note on the definition.
-        static double timeDifferenceStep(Time tEval);
-
-        // dF/dt at fixed state, by central difference of residual() in t alone.
-        // This is the whole right-hand side of the algebraic-derivative solve, and
-        // it is the only place the explicit time dependence of the boundary data,
-        // the flux, the sources and the aux constraint enters -- none of which has
-        // an analytic derivative anywhere in the tree.
-        //
-        // Exactly zero, bit for bit, for an autonomous case: residual() is a
-        // function of t only through those, so the two evaluations return
-        // identical vectors rather than nearly identical ones.
-        //
-        // Puts RF_cellwise and L_global back at tEval however it returns -- both
-        // residual() calls leave them at tEval - h, and they are what the forward
-        // residual reads.
-        Vector differenceResidualInTime(Time tEval, double h);
-
         void NLqMat(Matrix &, DGSoln const &, Index);
         void NLuMat(Matrix &, DGSoln const &, Index);
         void NLphiMat(Matrix &, DGSoln const &, Index);
@@ -3042,6 +3037,57 @@ class SystemSolver
                 return effectiveBoundaryCondition(problem->upperBoundaryCondition(var));
         }
 
+        // A general end: one whose rows are TraceRow or FluxRow
+        // (SystemSpec.hpp). The static matrices hold only the rows' tau terms
+        // there -- a general row has a = b = d = 0, so initialiseMatrices and
+        // assembleTauBlocks assemble exactly `tau (u - lambda)` in its trace row,
+        // and L_global nothing -- and the rest is assembled from the state:
+        //
+        //   * residual: addBoundaryRows adds n Phi to a flux row, and replaces a
+        //     trace row with Psi;
+        //   * Jacobian: applyBoundaryRowJacobian adds n dPhi to the boundary
+        //     cell's CG_cellwise and H_jac_cellwise rows for that face, and
+        //     replaces a trace row's with dPsi/dlambda;
+        //   * dF/dt: addBoundaryRows with timeDerivative, from dc/dt or the hook.
+        //
+        // The cell rows see lambda through C and E as at any non-Dirichlet end.
+        struct BoundaryFace
+        {
+                Index cell;     // the boundary cell
+                Index face;     // index of the face's trace, 0 or nCells
+                Index side;     // the face's side of that cell: 0 lower, 1 upper
+                Position x;     // where it is
+                double normal;  // outward: -1 lower, +1 upper
+        };
+        BoundaryFace boundaryFace(BoundarySide side) const;
+        // The face State the rows are evaluated at (TransportSystem::BoundaryRows).
+        State boundaryFaceState(DGSoln const &Y, BoundarySide side, Time t) const;
+        // Every row at the end, from the coefficients or the hook: entries for
+        // variables whose row is not general are zero.
+        Vector boundaryRows(State const &face, BoundarySide side, Time t, bool timeDerivative) const;
+        BoundaryRowJacobian boundaryRowJacobian(State const &face, BoundarySide side, Time t) const;
+        void addBoundaryRows(DGSoln const &Y, Time t, DGSoln &res, bool timeDerivative = false) const;
+        void applyBoundaryRowJacobian(DGSoln const &Y, Time t);
+        // One end's rows written into one boundary cell's trace blocks, which
+        // are indexed as CG_cellwise and H_jac_cellwise are. Split out of
+        // applyBoundaryRowJacobian so the adjoint can apply the same rows to
+        // copies of its own: assembleAdjointOperator builds from a fresh
+        // evaluation and never runs updateMatricesForJacSolve, so the forward
+        // Jacobian's copies can hold another state's derivatives -- which for a
+        // row whose derivative depends on the state is a wrong gradient beside
+        // a correct G, the failure the "both or neither" rule exists to stop.
+        void addBoundaryRowJacobian(DGSoln const &Y, Time t, BoundarySide side,
+                                    Matrix &CG, Matrix &H) const;
+        // d(trace row)/dp for one variable's boundary datum, the factor that
+        // pairs with z_lambda in accumulateAdjointGradients. A Neumann or Mixed
+        // datum enters through L_global, a general end's through its own row;
+        // a Dirichlet one does not come here at all, it goes through F_p.
+        double boundaryRowDp(BoundarySide side, Index var, Index pIndex, Time t) const;
+        // Refuses an end whose rows leave a combination of traces undetermined,
+        // and warns of a linear one that is anti-dissipative. At the state the
+        // run starts from, since a hook row's derivative depends on it.
+        void checkBoundaryRows(DGSoln const &Y, Time t) const;
+
         // Text output is opt-in; netCDF is what a run produces by default.
         bool writeOutput = true;
         bool writeGeometry = true;
@@ -3121,6 +3167,24 @@ class SystemSolver
         Equilibrium const &outputEquilibriumAt(DGSoln const &Y, Time t);
         EquilibriumCache outputEquilibriumCache;
         long outputEquilibriumSolves = 0;
+
+        // MEQ's AS-4: offer the model a safe point to move its own mesh at.
+        //
+        // **Only from a safe point** -- an accepted step at an output time
+        // (Solver.cpp's march loop), or the start of a resumed steady slice
+        // (SteadyState.cpp). Never from a residual, a Jacobian build,
+        // IDACalcIC or KINSOL, so an adapt can never fall between a residual
+        // and the Jacobian that linearises it.
+        //
+        // Returns true when the mesh moved, and then the caller must also
+        // discard what *it* built on the old equilibrium: in a time march
+        // IDA's factorisation, through consistentAlgebraicDerivatives and
+        // IDAReInit; in a steady solve the kept Newton factorisation. What
+        // this function itself discards is everything the solver holds -- see
+        // its definition for why the cache is replaced rather than dropped.
+        bool adaptEquilibrium(DGSoln const &Y, Time t);
+        bool adaptEquilibriumAtSafePoints = false;
+        long equilibriumAdapts = 0;
 
         // The refusals setFieldModel and setEquilibriumModel share: a case that
         // reads no geometry, an output group colliding with a name the file
@@ -3339,6 +3403,10 @@ class SystemSolver
         // slice is stamped STEADY_STATE_TIME and whose physics is at t0.
         void WriteTimeslice(double tLabel, Time tEval);
         void WriteRestartFile(std::string const &fname, N_Vector const &Y, N_Vector const &dYdt, size_t nOut);
+        // The equilibrium model's own restart data, beside the file above:
+        // <base>.restart.<model name lowercased>.nc. Nothing without a model,
+        // and nothing from a model that has never solved. See its definition.
+        void writeModelRestart(std::string const &baseName);
         void WriteAdjoints();
 
         // The field model's own netCDF group: one time series per FieldDOF, one
@@ -3369,12 +3437,24 @@ class SystemSolver
         bool restartWasProjected = false;
         double initial_residual_norm = std::numeric_limits<double>::quiet_NaN();
         bool calcICRan = false;
-        // What IDA had counted when initialize() handed it the consistent
-        // algebraic derivatives: IDAReInit clears IDA's counters, so without
-        // these the run's totals -- and anything asking whether IDACalcIC did
-        // any work -- would leave out the IDACalcIC that ran before it.
+        // What IDA had counted before each IDAReInit: IDAReInit clears IDA's
+        // counters, so without these the run's totals -- and anything asking
+        // whether IDACalcIC did any work -- would leave out the IDACalcIC that
+        // ran before the first one, and every segment before the last.
+        //
+        // There used to be exactly one reinit in a run, at t0, and these were
+        // assigned rather than added, which is the same thing from zero. An
+        // equilibrium that adapts reinitialises at every output time it moves
+        // the mesh at, so they are accumulated now, through
+        // accumulateCountersForReinit(), and the step count is carried too --
+        // it never was, so a second reinit would have reported only the steps
+        // since the last one as the run's total.
+        long idaStepsBeforeReinit = 0;
         long idaResidualEvalsBeforeReinit = 0;
         long idaJacobianSetupsBeforeReinit = 0;
+        // Add what IDA has counted so far to the three above. Call immediately
+        // before IDAReInit, never after: IDAReInit is what zeroes them.
+        void accumulateCountersForReinit();
         double steady_state_tol = 1e-3;
 
 #ifdef PHYSICS_DEBUG

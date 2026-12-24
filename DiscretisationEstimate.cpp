@@ -151,6 +151,7 @@ SystemSolver::estimateDiscretisationError(AdjointProblem &objective, DGSoln cons
     DGSoln zeroDot(nVars, grid, ke, zeroDotMem.data(), 0, nAux, 0);
     e.updateBoundaryConditions(tEval);
     e.assembleTransportResidual(lifted, zeroDot, richValues, richRes);
+    e.addBoundaryRows(lifted, tEval, richRes);
 
     // ---- The improved adjoint's ingredients, shared by every objective.
     if (discretisationAdjoint == DiscretisationAdjoint::Enriched)

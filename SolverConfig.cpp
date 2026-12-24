@@ -328,6 +328,7 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
     READ(EstimateDiscretisationError, bool);
     READ(MaxContinuationSteps, unsigned);
     READ(NewtonMaxIterations, unsigned);
+    READ(AdaptEquilibrium, bool);
     READ(NewtonJacobianReuse, unsigned);
     READ(NewtonStepTolerance, double);
     READ(NewtonScaling, std::string);
@@ -1205,6 +1206,7 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
         system.setEstimateObjectiveOnFinish(config.EstimateObjectiveOnFinish);
         system.setMaxContinuationSteps(config.MaxContinuationSteps);
         system.setNewtonMaxIterations(config.NewtonMaxIterations);
+        system.setAdaptEquilibrium(config.AdaptEquilibrium);
         system.setNewtonJacobianReuse(config.NewtonJacobianReuse);
         system.setNewtonStepTolerance(config.NewtonStepTolerance);
         system.setSteadyStateStepTolerance(config.SteadyStateStepTolerance);

@@ -15,6 +15,11 @@ Two parts.
    negative (Park, Jardin) and positive (Shestakov) controls for the decision to
    grade.
 
+3. The footnote on Shestakov's sensitivity: cold solves on the graded mesh from
+   two initial guesses, one whose gradient vanishes like x on the axis and one
+   like x^(1/3), as the solution's does; then the source S0 (x/d)^m in place of
+   the constant, graded against uniform, at m = 0, 1, 2.
+
 Cost is physics point-evaluations -- flux plus derivative -- per collocation point
 of the final discretisation, the unit of PERFORMANCE.md; every solve the adaptive
 driver makes is in it. Run against a build's package directory:
@@ -276,6 +281,75 @@ def part2():
     print()
 
 
+# ------------------------------------------------- Shestakov's sensitivity --
+
+def shestakov_sensitivity():
+    name, ncells, k, mkcase, extra, sample, exact = shestakov()
+    from shestakov_nonlinear import ShestakovNonlinear, SOURCE_WIDTH, S0
+
+    # The graded mesh MeshAdaptation settles on, recovered from its run.
+    case = mkcase()
+    runner = manta.Runner(case)
+    cfg = {"OutputFilename": "adaptivity_bench", "PolynomialDegree": k, "GridSize": ncells,
+           "LowerBoundary": 0.0, "Relative_tolerance": 1.0e-6, "Absolute_tolerance": 1.0e-3,
+           "SteadyStateTolerance": 1.0e-11, "SteadyStateSolver": "PseudoTransient",
+           "WriteOutput": False, "Superconvergent": True,
+           "MeshAdaptation": True, "MaxPolynomialDegree": k}
+    cfg.update(extra)
+    runner.configure(cfg)
+    captured(runner.run_ss)
+    faces = [float(f) for f in runner.getCellBoundaries()]
+
+    class RootGuess(ShestakovNonlinear):
+        """u_b + (1 - u_b) [1 - (x/L_x)^(4/3)]^3: gradient ~ x^(1/3) on the axis."""
+        def _initial(self, x):
+            return self.n_b + (1.0 - self.n_b) * (1.0 - x ** (4.0 / 3.0)) ** 3
+
+        def InitialDerivative(self, index, x):
+            return -4.0 * (1.0 - self.n_b) * (1.0 - x ** (4.0 / 3.0)) ** 2 * x ** (1.0 / 3.0)
+
+    print("Shestakov, cold on the graded mesh, by initial guess: steps (PseudoTransient)")
+    print("or iterations (Newton) to the stopping test, and relative L1 error")
+    print(f"  {'guess':<46} {'solver':<16} {'steps':>5} {'error':>10}")
+    for label, cls in (("u_b + (1-u_b)(L_x-x)^3(1+3x), q ~ x", ShestakovNonlinear),
+                       ("u_b + (1-u_b)[1-(x/L_x)^(4/3)]^3, q ~ x^(1/3)", RootGuess)):
+        for solver in ("PseudoTransient", "Newton"):
+            c = cls(n_b=0.05)
+            r = manta.Runner(c)
+            r.configure({"OutputFilename": "adaptivity_bench", "PolynomialDegree": k,
+                         "GridPoints": faces, "Relative_tolerance": 1.0e-6,
+                         "Absolute_tolerance": 1.0e-3, "SteadyStateTolerance": 1.0e-11,
+                         "SteadyStateSolver": solver, "WriteOutput": False,
+                         "Superconvergent": True, "delta_t": extra["delta_t"]})
+            _, error, log = captured(r.run_ss)
+            if error:
+                print(f"  {label:<46} {solver:<16} FAILED {error}")
+                continue
+            steps = re.findall(r"after (\d+) steps", log)
+            u = np.asarray(r.getSolution(0, list(sample))).reshape(-1)
+            err = np.sum(np.abs(u - exact)) / np.sum(np.abs(exact))
+            print(f"  {label:<46} {solver:<16} {steps[-1] if steps else '-':>5} {err:10.3e}")
+    print()
+
+    print("Shestakov with the source S0 (x/d)^m: graded against uniform")
+    print(f"  {'m':>2} {'roughness lo / hi':<20} {'decision':<8} {'cost':>6}")
+    for m in (0, 1, 2):
+        class PowerSource(ShestakovNonlinear):
+            def Sources(self, i, s, x, t, m=m):
+                return S0 * (x / SOURCE_WIDTH) ** m if x < SOURCE_WIDTH else 0.0
+
+        mk = lambda: PowerSource(n_b=0.05)  # noqa: E731
+        ones = np.ones_like(sample)        # no closed form for m > 0; cost only
+        base = benchmark(mk, ncells, k, extra, sample, ones, {})
+        graded = benchmark(mk, ncells, k, extra, sample, ones,
+                           {"MeshAdaptation": True, "MaxPolynomialDegree": k})
+        lo, hi = graded["ratios"]
+        print(f"  {m:2d} {lo:.2f} / {hi:.2f}{'':<8} {graded['verdict']:<8} "
+              f"{graded['evals'] / base['evals']:5.2f}x")
+    print()
+
+
 if __name__ == "__main__":
     part1()
     part2()
+    shestakov_sensitivity()
