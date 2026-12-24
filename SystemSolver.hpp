@@ -2197,6 +2197,13 @@ class SystemSolver
         // SuppressAlgebraicError was set explicitly.
         double errorWeightedNorm(N_Vector v, N_Vector ewt) const;
 
+        // A Newton correction expressed in the error weights `ewt`, and the
+        // cosine of the angle between two such corrections. The reversal
+        // safeguard in steadyNewtonSolve compares successive corrections this
+        // way, so which way round the weights go is the whole content of it.
+        static void stepInErrorWeights(N_Vector ycor, N_Vector ewt, N_Vector out);
+        static double cosineBetween(N_Vector a, N_Vector b);
+
         SUNNonlinearSolver steadyNLS = nullptr;
         N_Vector nlsYcor = nullptr; // the correction SUNNonlinSol iterates on
         N_Vector nlsU = nullptr;    // uPrev + ycor: the state Sys last evaluated
