@@ -217,13 +217,20 @@ CONFIGS = {
     # cannot afford. On eq_aux_itg's result, at the speed that carries most of the
     # heat flux, D11 is 5% below 69 x 109 at 41 x 109, and 33% below at 41 x 67;
     # more pitch points gain little (README.md)
+    #
     "eq_aux_itg_mdke": [
         {
             "inherits": "eq_aux_itg:0",
             "description": "eq_aux_itg with the monoenergetic flux (useMDKE)",
             "stellarator": {"batch_size": 24, "nchunks": 2, "useMDKE": True},
-            "yancc": {"ntheta": 33, "nzeta": 55, "na": 83, "nx": 5},
-            "desc": {"free_modes": 8, "max_it": 10},
+            "yancc": {
+                "ntheta": 33,
+                "nzeta": 55,
+                "na": 83,
+                "nx": 5,
+                "pitch_grid": "uniform",
+            },
+            "desc": {"free_modes": 8, "max_it": 5},
         },
         {
             "yancc": {"ntheta": 41, "nzeta": 109},
@@ -234,8 +241,28 @@ CONFIGS = {
             "inherits": "eq_aux_itg:0",
             "description": "eq_aux_itg with the monoenergetic flux (useMDKE)",
             "stellarator": {"batch_size": 24, "nchunks": 2, "useMDKE": True},
+            "yancc": {
+                "ntheta": 33,
+                "nzeta": 33,
+                "na": 53,
+                "nx": 5,
+                "pitch_grid": "uniform",
+            },
+            # "surface": {"model": "qp"},
+            "desc": {"free_modes": 8, "max_it": 10},
+        },
+        {
+            "yancc": {"ntheta": 41, "nzeta": 109},
+        },
+    ],
+    "eq_aux_mdke": [
+        {
+            "inherits": "eq_aux_itg:0",
+            "description": "eq_aux_itg with the monoenergetic flux (useMDKE)",
+            "stellarator": {"batch_size": 16, "nchunks": 3, "useMDKE": True},
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 53, "nx": 5},
-            "desc": {"free_modes": 8, "max_it": 30},
+            "desc": {"free_modes": 8, "max_it": 10},
+            "use_itg": True,
         },
         {
             "yancc": {"ntheta": 41, "nzeta": 109},
