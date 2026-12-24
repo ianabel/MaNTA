@@ -308,9 +308,10 @@ def shestakov_sensitivity():
         def InitialDerivative(self, index, x):
             return -4.0 * (1.0 - self.n_b) * (1.0 - x ** (4.0 / 3.0)) ** 2 * x ** (1.0 / 3.0)
 
-    print("Shestakov, cold on the graded mesh, by initial guess: steps (PseudoTransient)")
-    print("or iterations (Newton) to the stopping test, and relative L1 error")
-    print(f"  {'guess':<46} {'solver':<16} {'steps':>5} {'error':>10}")
+    print("Shestakov, cold on the graded mesh, by initial guess: continuation steps and")
+    print("Newton iterations to the stopping test, and relative L1 error. Under Newton the")
+    print("iterations are what counts; its step count is that of its damped steps.")
+    print(f"  {'guess':<46} {'solver':<16} {'steps':>5} {'iters':>5} {'error':>10}")
     for label, cls in (("u_b + (1-u_b)(L_x-x)^3(1+3x), q ~ x", ShestakovNonlinear),
                        ("u_b + (1-u_b)[1-(x/L_x)^(4/3)]^3, q ~ x^(1/3)", RootGuess)):
         for solver in ("PseudoTransient", "Newton"):
@@ -325,10 +326,11 @@ def shestakov_sensitivity():
             if error:
                 print(f"  {label:<46} {solver:<16} FAILED {error}")
                 continue
-            steps = re.findall(r"after (\d+) steps", log)
+            stats = r.steadyStats()
             u = np.asarray(r.getSolution(0, list(sample))).reshape(-1)
             err = np.sum(np.abs(u - exact)) / np.sum(np.abs(exact))
-            print(f"  {label:<46} {solver:<16} {steps[-1] if steps else '-':>5} {err:10.3e}")
+            print(f"  {label:<46} {solver:<16} {stats['steps']:5d} "
+                  f"{stats['newton_iterations']:5d} {err:10.3e}")
     print()
 
     print("Shestakov with the source S0 (x/d)^m: graded against uniform")

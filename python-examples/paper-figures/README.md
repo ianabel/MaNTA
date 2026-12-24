@@ -13,6 +13,7 @@ the examples' own cases rather than restating them:
 | `adjoint_checks.py` | the adjoint's accuracy against the closed form and against central differences (Section 6, `sec:adjoint-results`), and `tab:corrected` -- the raw and corrected objective after solves stopped by each test, with their sweeps |
 | `shestakov_wall_zero.py` | `sec:shestakov`'s direct steady solve at `u_b = 0` from the wall-matched start, by Newton and continuation at the five resolutions, over absolute tolerances 1e-3, 1e-7, 1e-9 |
 | `adaptivity.py` | the adaptivity section: a Dirichlet wall layer with a closed-form steady state, uniform against `MeshAdaptation` with and without the degree loop and with `tauScaling = "Diffusive"`; then the three benchmarks at `tab:steady`'s resolutions as the controls for the decision to grade; then Shestakov's sensitivity to the initial guess on the graded mesh and to a source `S0 (x/d)^m` |
+| `sc_and_tau.py` | `tab:sc-cost`: the superconvergent option at degree `k` against the plain scheme at `k + 1`, which calls the model at the same `k + 2` points per cell, on Park and the pinch, and at equal degree on Shestakov and the wall layer; `tab:tau`: constant `tau` against `tauScaling = "Diffusive"` under each `tauUpdate`, on all five benchmarks, by `PseudoTransient` and by `Newton` |
 
 Run them against a build's package directory:
 
