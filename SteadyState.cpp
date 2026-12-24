@@ -545,6 +545,25 @@ void SystemSolver::estimateObjectiveError(N_Vector correction)
     nlsObjectiveTest = worst;
 }
 
+void SystemSolver::stepInErrorWeights(N_Vector ycor, N_Vector ewt, N_Vector out)
+{
+    // MULTIPLY. getErrorWeights returns w = 1/(rtol|y| + atol), the weights
+    // N_VWrmsNorm multiplies by, so the correction in those weights is
+    // delta * w. Dividing measures it in the tolerance scale instead, which is
+    // the opposite weighting: the components with the loosest tolerances
+    // dominate and the tightest barely count. A uniform rescaling cancels in a
+    // cosine, so that only shows where the weights vary across components --
+    // which they do, across u, q, sigma, lambda and aux, and the scalar and
+    // field rows carry a sqrt(localDOF * nCells) of their own.
+    N_VProd(ycor, ewt, out);
+}
+
+double SystemSolver::cosineBetween(N_Vector a, N_Vector b)
+{
+    const double norms = std::sqrt(N_VDotProd(a, a) * N_VDotProd(b, b));
+    return norms > 0.0 ? N_VDotProd(a, b) / norms : 0.0;
+}
+
 int SystemSolver::steadyNewtonSolve(SteadyStepStats &rec)
 {
     // The error weights at the step's starting state, fixed for the solve, as
@@ -593,11 +612,10 @@ int SystemSolver::steadyNewtonSolve(SteadyStepStats &rec)
     if (nlsSingleIteration)
     {
         // REVERSAL_COSINE: halve on a reversal, recover by doubling.
-        N_VDiv(nlsYcor, nlsEwt, nlsTmp);
+        stepInErrorWeights(nlsYcor, nlsEwt, nlsTmp);
         if (nsHaveDprev)
         {
-            const double norms = std::sqrt(N_VDotProd(nlsTmp, nlsTmp) * N_VDotProd(nlsDprev, nlsDprev));
-            const double cosine = norms > 0.0 ? N_VDotProd(nlsTmp, nlsDprev) / norms : 0.0;
+            const double cosine = cosineBetween(nlsTmp, nlsDprev);
             // Recovery waits for two steps without a reversal: doubling after
             // one let a bounce of period four replace the period-two one.
             if (cosine < REVERSAL_COSINE)
