@@ -1,8 +1,13 @@
 # Geometry in the initial, boundary and output hooks — design
 
-A plan, not a description of the code: nothing here is built. Written
-2026-12-01 against `main` at b3f4ba8 (PR #102, scalars beside geometry, just
-merged), from reading the code only. No build, test or run was made for it, so
+A plan, not a description of the code: **step 0 is built, steps 1-8 are not.**
+Written 2026-12-01 against `main` at b3f4ba8 (PR #102, scalars beside geometry,
+just merged), from reading the code only. Step 0 was built the next day, in
+PR #103 (b3fb22d, "Evaluate a steady slice at t0; keep a failed run's own
+error"), before this plan reached `main`; §5 records what it took and where its
+tests are. Nothing else here has been built since, which was checked against
+`main` at 89c6a0d on 2026-12-25: `GeometryPlan`, `geometryPlan()`,
+`prepareGeometry`, `OutputGeometry` and declared case outputs are all absent. No build, test or run was made for it, so
 **nothing below is measured**. Every "costs N calls" is arithmetic from the
 code. Every claim that something changes or does not change a run is a
 prediction that its step's tests must confirm before it is trusted.
@@ -27,7 +32,7 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 
 | step | what | state |
 |---|---|---|
-| 0 | steady-state output time; output failures masking solver failures | design |
+| 0 | steady-state output time; output failures masking solver failures | **built**, PR #103 |
 | 1 | the geometry plan: every point set announced to the source in advance | design |
 | 2 | geometry output: one batched call per write, off the run's cache, slots selectable | design |
 | 3 | a geometry source's own output group | design |
@@ -854,6 +859,18 @@ code before the fix and green after. Each step says what its tests do **not**
 cover.
 
 ### Step 0. Steady output at `t0`; failure paths keep their own error
+
+**Built in PR #103** (b3fb22d, 2026-12-02), the day after this was written.
+`WriteTimeslice(double tLabel, Time tEval)` takes the stamp and the evaluation
+time separately, the steady path passing `(STEADY_STATE_TIME, t0)`; the guard
+is `SystemSolver::writeBeforeFailing`, which runs the write, logs and drops any
+throw from it and always closes the files, used by the steady catch, the
+IDASolve failure path and `PyRunner`'s sliced solve. The tests landed in
+`Tests/UnitTests/SolverLifecycleTests.cpp` under two names rather than the
+three proposed below: `a_steady_slice_is_evaluated_at_t_initial_not_at_its_stamp`
+covers the geometry and the diagnostics together, and
+`a_failure_writing_the_output_does_not_hide_the_solve_failure` is the third.
+What follows is the proposal as written.
 
 * `WriteTimeslice(label, tPhysical)`. Steady calls pass `(STEADY_STATE_TIME,
   t0)`; geometry and `writeDiagnostics` take `tPhysical`.
