@@ -24,13 +24,13 @@ their names, descriptions, units, per-end `BoundaryCondition` and the differenti
 flag. `nVars`/`nScalars`/`nAux` are `const` and derived from it; the spec is
 validated in the constructor, so a part-built case cannot exist.
 
-**There are three boundary kinds, and the solver only has two booleans.**
-`BoundaryKind` is `Dirichlet | Neumann | Mixed`, and a `BoundaryCondition` carries
-the coefficients of `a u + b q + d sigma = c` for the last of them (`c` is what
+**There are five boundary kinds, and the solver mostly asks two booleans.**
+`BoundaryKind` is `Dirichlet | Neumann | Mixed | TraceRow | FluxRow`, and a
+`BoundaryCondition` carries the coefficients of `a u + b q + d sigma = c` for Mixed (`c` is what
 `LowerBoundary`/`UpperBoundary` returns, so the coefficients are data and only the
-datum depends on `t`). But `isLower/isUpperBoundaryDirichlet` are the only
-interface `SystemSolver` uses, so **every `!isLowerBoundaryDirichlet(var)` means
-"Neumann *or* Mixed"** — ask `lowerBoundaryKind` / `isLowerBoundaryMixed` /
+datum depends on `t`). But `isLower/isUpperBoundaryDirichlet` are what most
+of `SystemSolver` asks, so **every `!isLowerBoundaryDirichlet(var)`
+means "Neumann, Mixed or general"** — ask `lowerBoundaryKind` / `isLowerBoundaryMixed` /
 `lowerBoundaryCondition` where the difference matters. In the assembly it usually
 does not: `effectiveBoundaryCondition` turns a Neumann end into `b = 1` (or
 `d = 1` under `zeroFlux`, which is now the flag's only reader), so both kinds go
@@ -49,6 +49,26 @@ through one path. Three properties are load-bearing and easy to lose:
   (`refs/HDG-Helmholtz-Robin.pdf` eq. 2.3), not the interior `u`. A sign error
   here converges at the right rate to the wrong function, so it is pinned by
   closed-form tests at each end separately rather than by an order study.
+
+**`TraceRow` and `FluxRow` make an end general** (`isLowerBoundaryGeneral`):
+variable `i`'s condition there is one row of a system that may couple the
+variables and be nonlinear, linear rows as coefficient vectors in the spec and
+the rest from the `BoundaryRows` hook. A general row has `a = b = d = 0`, so the
+static path (`initialiseMatrices`, `assembleTauBlocks`) needs no branch for it
+and assembles only its `tau (u - lambda)`; `assembleBoundaryData` skips it, so a
+hook row is never asked for a datum. The rest is the state's:
+`addBoundaryRows` in `residual` and `explicitTimeDerivative` (and the enriched
+estimate), `applyBoundaryRowJacobian` after the tau pass of every build. That
+last one adds to `CG_cellwise` and `H_jac_cellwise`, which only
+`applyJacobianTau` resets, so a build that holds tau applies it again first
+when an end is general: drop that and a Constant-tau run accumulates one row
+derivative per build (`general_rows_appear_in_the_finite_differenced_jacobian`
+builds twice for this). The residual reads only the *diagonal* per-variable
+blocks of `Csigma`/`Cq`/`H`, which is why coupled rows cannot live in the static
+matrices: the off-diagonal entries would reach the Jacobian and not the
+residual. `checkBoundaryRows` refuses an end whose trace system is singular in
+the `tau -> infinity` limit. The adjoint refuses a general end
+(`assembleAdjointOperator`) until it transposes the rows.
 
 `docs/physics_interface.rst` has the stability constraint on the signs of `a` and
 `b`, which is a real restriction rather than advice: the wrong pairing is

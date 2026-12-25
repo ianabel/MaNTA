@@ -69,6 +69,9 @@ enum class EvaluationKind
     DiscretisationEstimate, // estimateDiscretisationError(): fluxes, sources and their
                             // derivatives at the enriched nodes, the k + increment + 1
                             // nodes of the degree-(k + increment) basis
+    BoundaryRows,      // addBoundaryRows() and applyBoundaryRowJacobian(): the rows of a
+                       // general end that the case supplies, and their derivatives, at
+                       // that end's face
 };
 
 /// Which TransportSystem entry point receives the points.
@@ -82,6 +85,9 @@ enum class EvaluationEntry
     InitialScalarDerivative,      // once per differential scalar; a Python case is
                                   // handed the solution on these points
     Pointwise,                    // a pointwise hook, called at each point of `points`
+    BoundaryRows,                 // BoundaryRows, dBoundaryRows or dBoundaryRows_dt: one
+                                  // call per end, at each point of `points`, which are
+                                  // boundary faces; not batched
 };
 
 /// When the evaluation happens. A cadence, not a count.
@@ -126,7 +132,7 @@ struct EvaluationSite
     // The batch shape a batched entry is handed: the GlobalState's point count.
     Index batchSize() const { return static_cast<Index>(points.size()); }
 
-    bool isBatched() const { return entry != EvaluationEntry::Pointwise; }
+    bool isBatched() const { return entry != EvaluationEntry::Pointwise && entry != EvaluationEntry::BoundaryRows; }
 
     bool operator==(EvaluationSite const &) const = default;
 };
@@ -272,6 +278,7 @@ inline char const *toString(EvaluationKind kind)
     case EvaluationKind::InitialProjection: return "InitialProjection";
     case EvaluationKind::MassMatrix: return "MassMatrix";
     case EvaluationKind::DiscretisationEstimate: return "DiscretisationEstimate";
+    case EvaluationKind::BoundaryRows: return "BoundaryRows";
     }
     return "?";
 }

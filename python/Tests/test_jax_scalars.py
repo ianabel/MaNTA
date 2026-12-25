@@ -263,7 +263,8 @@ class ParameterCoupled(VectorizedScalars):
 def parameter_coupled_G(points, S, tmp_path):
     system = ParameterCoupled(points, True)
     system.params = system.params._replace(S=jnp.asarray(S))
-    system.adjoint.setParams(system.params)
+    # parameters are fixed when the adjoint is built: new ones, a new adjoint
+    system.adjoint = JAXAdjointProblem(system, system.g, spatialParameters=True)
     G, gradients = run(system, tmp_path, False).getAdjointGradients()
     return float(np.asarray(G)[0]), np.asarray(gradients["G_p"])
 

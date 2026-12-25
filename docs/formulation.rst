@@ -369,3 +369,13 @@ output and the restart file agree with the boundary condition at that time.
 Nothing downstream reads it: the interior sees the Dirichlet datum through the
 cell rows, which are assembled from the boundary functions at the residual's own
 time.
+
+A :ref:`general end <general-boundaries>` is the opposite case: ``residual``
+writes every one of its trace rows, so it leaves the finite-differenced Jacobian
+nothing undefined. Its static trace blocks hold only each row's
+:math:`\tau(u_h - \lambda)`. The rest of each row is assembled from the state
+on every residual and every Jacobian build: a flux row adds
+:math:`n\Phi_i` to its trace row, and a trace row replaces its trace row with
+:math:`\Psi_i`. The derivatives go into the boundary cell's trace blocks, which
+are already dense across variables, so a row coupling the variables changes
+neither the structure nor the bandwidth of the condensed trace matrix.

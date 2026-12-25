@@ -55,6 +55,7 @@ struct SolverConfig
     double                   tauFloor;
     std::string              TauKappa;
     std::string              BoundCheck;
+    double                   BoundStepFraction;
     double                   delta_t;
     double                   t_initial;
     double                   RelativeTolerance;
@@ -82,6 +83,7 @@ struct SolverConfig
     bool                     EstimateDiscretisationError;
     unsigned int             MaxContinuationSteps;
     unsigned int             NewtonMaxIterations;
+    bool                     AdaptEquilibrium;
     unsigned int             NewtonJacobianReuse;
     double                   NewtonStepTolerance;
     std::string              NewtonScaling;
