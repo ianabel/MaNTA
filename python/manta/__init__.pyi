@@ -29,6 +29,7 @@ from ._manta import (
     Bound as Bound,
     BoundaryCondition as BoundaryCondition,
     BoundaryKind as BoundaryKind,
+    BoundarySide as BoundarySide,
     EvaluationCadence as EvaluationCadence,
     EvaluationEntry as EvaluationEntry,
     EvaluationKind as EvaluationKind,
@@ -37,6 +38,7 @@ from ._manta import (
     EquilibriumResponse as EquilibriumResponse,
     EquilibriumSpec as EquilibriumSpec,
     Field as Field,
+    FluxRow as FluxRow,
     GeometryDerivatives as GeometryDerivatives,
     GeometrySlot as GeometrySlot,
     Grid as Grid,
@@ -49,6 +51,7 @@ from ._manta import (
     StateField as StateField,
     SystemSpec as SystemSpec,
     TomlValue as TomlValue,
+    TraceRow as TraceRow,
     getNodes as getNodes,
     getPhysicsNodes as getPhysicsNodes,
     getPhysicsWeights as getPhysicsWeights,
@@ -167,6 +170,11 @@ class TransportSystem(_TransportSystem):
     def UpperBoundary(self, i: int, t: float) -> float: ...  # type: ignore[override]
     def dLowerBoundary_dt(self, i: int, t: float) -> float: ...  # type: ignore[override]
     def dUpperBoundary_dt(self, i: int, t: float) -> float: ...  # type: ignore[override]
+    # A general end's hook rows: the rows as one array of nVars, and their
+    # derivatives as a dict of "lambda", "q", "sigma" and "aux" blocks.
+    def BoundaryRows(self, side: BoundarySide, face: State, t: float) -> Any: ...  # type: ignore[override]
+    def dBoundaryRows(self, side: BoundarySide, face: State, t: float) -> Any: ...  # type: ignore[override]
+    def dBoundaryRows_dt(self, side: BoundarySide, face: State, t: float) -> Any: ...  # type: ignore[override]
     def InitialValue(self, i: int, x: float) -> float: ...  # type: ignore[override]
     def InitialDerivative(self, i: int, x: float) -> float: ...  # type: ignore[override]
 

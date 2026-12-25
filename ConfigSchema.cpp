@@ -137,6 +137,12 @@ const std::vector<Entry> &table()
          "(KINSOL's own default is 200; 20 is deliberate, because an inner solve only has to "
          "make progress). Under NewtonStep it caps the undamped solves only: a damped step is "
          "one iteration. Minimum 1."},
+        {"AdaptEquilibrium", {}, Type::Bool, Category::FieldSelection, false, false, false,
+         "Offer the equilibrium model a safe point to move its own mesh at, through its Adapt "
+         "method: an accepted step at an output time, and the start of a resumed steady slice. "
+         "Never inside a residual, a Jacobian build, IDACalcIC or KINSOL. Off by default and "
+         "never inferred from the model, because a model whose own configuration is not adaptive "
+         "is entitled to refuse when asked. Needs an EquilibriumModel."},
         {"NewtonJacobianReuse", {}, Type::UInt, Category::Solver, false, false, 1u,
          "Newton iterations that may share one Jacobian factorisation (KINSOL's msbset). "
          "1 (the default) is full Newton. Raising it trades assemblies for iterations, which "
@@ -198,6 +204,11 @@ const std::vector<Entry> &table()
          "the values the physics reads (u* at the star nodes under Superconvergent), or "
          "WholeCell, also over the whole of each cell's interpolant of them, by its exact "
          "minimum. WholeCell costs a small eigenproblem per bounded variable per cell per check."},
+        {"BoundStepFraction", {}, Type::Double, Category::Solver, false, false, 0.9,
+         "Under SteadyStateTest = NewtonStep, the largest fraction of the distance to a variable's "
+         "bound that one Newton correction may cover, at every value the bound is checked at; a "
+         "longer correction is scaled down as a whole, and the test does not converge on it. "
+         "1 turns the rule off, leaving only the refusal of a breaching step. In (0, 1]."},
         {"MaxRejectedSteps", {}, Type::UInt, Category::Solver, false, false, 100u,
          "Rejected continuation steps a steady solve may take before it stops. It returns "
          "the last accepted state, with outcome OutOfSteps -- a spent budget, not a "

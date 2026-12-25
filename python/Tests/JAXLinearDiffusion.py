@@ -22,8 +22,12 @@ class LinearDiffusionParams(NamedTuple):
         )
     
 class JAXLinearDiffusion(JAXTransportSystem):
-    def __init__(self, config: MaNTA.TomlValue, grid: MaNTA.Grid):
-        super().__init__(MaNTA.numbered_spec(1))
+    def __init__(self, config: MaNTA.TomlValue, grid: MaNTA.Grid,
+                 lower: MaNTA.BoundaryCondition = MaNTA.Dirichlet,
+                 upper: MaNTA.BoundaryCondition = MaNTA.Dirichlet):
+        # lower/upper default to Dirichlet, which is what numbered_spec(1) gave
+        # before they existed, so every existing caller is unaffected.
+        super().__init__(MaNTA.numbered_spec(1, lower=lower, upper=upper))
 
         self.params = LinearDiffusionParams.make(config)
 

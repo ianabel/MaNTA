@@ -17,12 +17,16 @@
 //    case says so in its residual, by throwing, or only in its Jacobian;
 //  * that maxNewtonStep keeps a damped step from overshooting at all, and is
 //    laid out on u and its trace and nothing else.
+//  * that the reversal safeguard's cosine is taken IN the error weights and
+//    not in their reciprocal.
 
 #include <boost/test/unit_test.hpp>
 
 #include "CapturedOutput.hpp"
 #include "SystemSolver.hpp"
 #include "Types.hpp"
+
+#include <nvector/nvector_serial.h>
 
 #include <cmath>
 #include <exception>
@@ -727,6 +731,52 @@ BOOST_AUTO_TEST_CASE(a_newton_step_limit_must_be_positive)
     for (double bad : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN()})
         BOOST_CHECK_THROW(OvershootingSource(false, false, bad), std::invalid_argument);
     BOOST_CHECK_NO_THROW(OvershootingSource(false, false, std::numeric_limits<double>::infinity()));
+}
+
+
+// The damped step halves its relaxation when a correction reverses the last
+// one, and "reverses" is measured by a cosine. getErrorWeights returns
+// w = 1/(rtol|y| + atol), so a TIGHTLY toleranced component carries a LARGE
+// weight and the error-weighted correction is delta * w -- the same scaling
+// N_VWrmsNorm applies. Dividing by w instead measures the pair in the tolerance
+// scale, where the loosely toleranced components dominate: the opposite
+// weighting, and a uniform rescaling cancels in a cosine, so it only shows up
+// where the weights vary across components. They do, across u, q, sigma, lambda
+// and aux, and the scalar and field rows carry a sqrt(N) of their own.
+BOOST_AUTO_TEST_CASE(the_reversal_cosine_is_taken_in_the_error_weights)
+{
+    SUNContext ctx = nullptr;
+    BOOST_REQUIRE_EQUAL(SUNContext_Create(SUN_COMM_NULL, &ctx), 0);
+
+    N_Vector ewt = N_VNew_Serial(2, ctx);
+    N_VGetArrayPointer(ewt)[0] = 10.0;  // tight tolerance, large weight
+    N_VGetArrayPointer(ewt)[1] = 0.1;   // loose
+
+    // Opposed on the tight component, agreed on the loose one.
+    N_Vector prev = N_VNew_Serial(2, ctx), curr = N_VNew_Serial(2, ctx);
+    N_VGetArrayPointer(prev)[0] = -1.0;
+    N_VGetArrayPointer(prev)[1] = 1.0;
+    N_VGetArrayPointer(curr)[0] = 1.0;
+    N_VGetArrayPointer(curr)[1] = 1.0;
+
+    N_Vector a = N_VNew_Serial(2, ctx), b = N_VNew_Serial(2, ctx);
+    SystemSolver::stepInErrorWeights(prev, ewt, a);
+    SystemSolver::stepInErrorWeights(curr, ewt, b);
+    const double cosine = SystemSolver::cosineBetween(a, b);
+
+    // What the other weighting would have said, so the test records the bug it
+    // guards rather than only the answer.
+    N_VDiv(prev, ewt, a);
+    N_VDiv(curr, ewt, b);
+    const double reciprocal = SystemSolver::cosineBetween(a, b);
+
+    BOOST_TEST_MESSAGE("in the weights " << cosine << ", in their reciprocal " << reciprocal);
+    BOOST_CHECK_LT(cosine, -0.5);       // REVERSAL_COSINE: the safeguard fires
+    BOOST_CHECK_GT(reciprocal, 0.0);    // ...and would not have, weighted the other way
+
+    for (N_Vector v : {ewt, prev, curr, a, b})
+        N_VDestroy(v);
+    SUNContext_Free(&ctx);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

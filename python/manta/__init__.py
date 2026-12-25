@@ -51,6 +51,7 @@ from ._manta import (  # noqa: F401
     Bound,
     BoundaryCondition,
     BoundaryKind,
+    BoundarySide,
     Dirichlet,
     EvaluationCadence,
     EvaluationEntry,
@@ -60,6 +61,7 @@ from ._manta import (  # noqa: F401
     EquilibriumResponse,
     EquilibriumSpec,
     Field,
+    FluxRow,
     GeometryDerivatives,
     GeometrySlot,
     Grid,
@@ -71,6 +73,7 @@ from ._manta import (  # noqa: F401
     SteadyOutcome,
     SystemSpec,
     TomlValue,
+    TraceRow,
     getNodes,
     getPhysicsNodes,
     getPhysicsWeights,
@@ -88,6 +91,7 @@ __all__ = [
     "Bound",
     "BoundaryCondition",
     "BoundaryKind",
+    "BoundarySide",
     "Dirichlet",
     "EvaluationCadence",
     "EvaluationEntry",
@@ -98,6 +102,7 @@ __all__ = [
     "EquilibriumResponse",
     "EquilibriumSpec",
     "Field",
+    "FluxRow",
     "GeometryDerivatives",
     "GeometrySlot",
     "Grid",
@@ -110,6 +115,7 @@ __all__ = [
     "SteadySolve",
     "SystemSpec",
     "TomlValue",
+    "TraceRow",
     "TransportSystem",
     "getNodes",
     "getPhysicsNodes",
@@ -344,12 +350,28 @@ class EquilibriumModel(_core.EquilibriumModel):
     manta.EquilibriumResponse.Model``; ``responseStep()``, the relative step of
     the differenced response; ``setTolerances(relative, absolute)``;
     ``resetForRun()``. ``docs/field_coupling.rst`` has the contract.
+
+    A model with a mesh of its own may also define ``Adapt(equilibrium,
+    states, points, weights, t)``, returning the equilibrium on its new
+    mesh or ``equilibrium`` itself when nothing moved, and
+    ``WriteRestart(equilibrium, path)``, which writes the model's own
+    state beside MaNTA's restart file. ``Adapt`` is offered only under
+    ``AdaptEquilibrium``, and only at a safe point; raise from it if this
+    model's own configuration is not adaptive. ``WriteRestart`` is called
+    only when the spec says ``writesRestart`` -- handing the model the
+    equilibrium at the restart state costs a solve, which a model with
+    nothing to carry must not pay. Setting ``writes_restart = True`` on the
+    class is enough when you let this class build the spec; a model that
+    passes its own must put ``writesRestart=True`` in it, and a class
+    attribute contradicting an explicit spec is refused rather than
+    dropped.
     """
 
     geometry = ()
     label = ""
     name = "Field"
     response = EquilibriumResponse.Differenced
+    writes_restart = False
 
     def __init__(self, spec=None):
         if spec is None:
@@ -365,5 +387,20 @@ class EquilibriumModel(_core.EquilibriumModel):
                 label=cls.label,
                 name=cls.name,
                 response=cls.response,
+                writesRestart=cls.writes_restart,
+            )
+        elif type(self).writes_restart and not spec.writesRestart:
+            # Reported by MEQ. An explicit spec is authoritative, as it is for
+            # geometry, label, name and response -- but those are visible when
+            # dropped (a wrong file name, a missing slot), and this one is not:
+            # its only symptom is WriteRestart never being called, on a model
+            # that plainly meant it to be. Refuse the contradiction rather than
+            # guess which half was meant.
+            raise TypeError(
+                f"{type(self).__name__} sets writes_restart = True, but the "
+                f"EquilibriumSpec it passes to super().__init__() has "
+                f"writesRestart = False, and the spec is what MaNTA reads. "
+                f"WriteRestart would never be called. Pass "
+                f"writesRestart=True in the spec, or drop the class attribute."
             )
         super().__init__(spec)

@@ -424,6 +424,103 @@ homogeneous flux condition is unambiguous, but a nonzero :math:`c` with
    or Neumann datum enters through ``L_global`` in the trace row instead. The run
    throws rather than returning a plausible wrong gradient.
 
+.. _general-boundaries:
+
+General boundary rows
+~~~~~~~~~~~~~~~~~~~~~
+
+A Dirichlet, Neumann or mixed end constrains each variable on its own, with
+fixed coefficients. A **general** end imposes a system of rows that may couple
+the variables there, and may be nonlinear. Each variable declares its row at an
+end as one of two kinds.
+
+A **trace row** constrains the traces alone,
+
+.. math::
+
+   \Psi_i(\lambda, t) = 0,
+
+and is imposed strongly: it replaces variable :math:`i`'s trace row and carries
+no :math:`\tau`. :math:`u_1 + 2 u_2 = c` at a wall is a trace row.
+
+A **flux row** is
+
+.. math::
+
+   n\,\Phi_i(\lambda, q, \sigma, \phi, t) + \tau_i\,(u_i - \lambda_i) = 0,
+
+with :math:`n` the outward normal, so that
+:math:`\Phi_i = a\lambda_i + b q_i + d\sigma_i - c` is the mixed row exactly and
+the case writes no normals. A zero net particle flux of two species,
+:math:`\hat\sigma_1 + \hat\sigma_2 = 0`, is a flux row.
+
+Both read the traces of every variable at that end, and a flux row also reads
+the face values of every variable's :math:`q`, :math:`\sigma` and auxiliary
+variables. Neither reads :math:`u_h` at the face, which enters a flux row only
+through :math:`\tau`.
+
+**A linear row is data.** Its coefficients are one per variable, and its datum
+:math:`c_i` comes from ``LowerBoundary`` / ``UpperBoundary``, as a mixed
+end's does:
+
+.. code-block:: cpp
+
+   // lambda_n + 2 lambda_T = c, and sigma_n + sigma_T = c, at the lower end
+   {"n", "", "", BoundaryCondition::traceRow({1.0, 2.0}), BoundaryKind::Dirichlet},
+   {"T", "", "", BoundaryCondition::fluxRow({0.0, 0.0}, {0.0, 0.0}, {1.0, 1.0}),
+    BoundaryKind::Dirichlet}
+
+The :math:`d` coefficients multiply the stored :math:`\sigma`, as a mixed
+end's :math:`d` does, so a diagonal linear flux row is a mixed condition.
+
+**A nonlinear row comes from a hook.** ``traceRow()`` or ``fluxRow()`` with no
+coefficients asks the case for the row:
+
+.. code-block:: cpp
+
+   void BoundaryRows(BoundarySide side, State const &face, Time t, VectorRef out) override;
+   void dBoundaryRows(BoundarySide side, State const &face, Time t,
+                      BoundaryRowJacobian &out) override;
+   void dBoundaryRows_dt(BoundarySide side, State const &face, Time t, VectorRef out) override;
+
+One call returns every row at an end: ``out[i]`` is variable :math:`i`'s
+:math:`\Psi_i` or :math:`\Phi_i`, read only where that variable's row is the
+hook's. ``face`` is a ``State`` at the face. ``face.u(j)`` holds the trace
+:math:`\lambda_j`, or the datum at a Dirichlet end; ``face.q(j)``,
+``face.sigma(j)`` and ``face.phi(a)`` are the boundary cell's polynomials at the
+face. It carries no scalars, geometry or :math:`\partial_t u`.
+``face.sigma(j)`` is the stored flux and ``face.sigmaHat(j)`` the physical one,
+as in every ``State``, and the ``sigma`` block of ``dBoundaryRows`` is by the
+stored flux, as ``dSources_dsigma`` is. A row in
+:math:`w = \log n` that fixes the gradient of :math:`n`, :math:`e^w w_x = g`,
+is the flux row ``out[0] = exp(face.u(0)) * face.q(0) - g``, with derivatives
+``out.lambda(0, 0) = exp(face.u(0)) * face.q(0)`` and
+``out.q(0, 0) = exp(face.u(0))``.
+
+An error in ``dBoundaryRows`` slows Newton's convergence and does not change
+the answer. ``dBoundaryRows_dt`` is the rows' explicit time derivative at a
+fixed face state; the solver needs it for a consistent initial condition, and
+warns when the residual's own time difference disagrees with it.
+
+**The rows must determine the traces.** Take each trace row's
+:math:`\partial\Psi_i/\partial\lambda` and, for every other variable, the unit
+row :math:`e_i`. That is the trace system as :math:`\tau` grows without bound,
+and the run refuses an end where it is singular. :math:`\lambda_2 = c` as a
+trace row for :math:`u_1`, beside a flux row for :math:`u_2`, fixes
+:math:`\lambda_2` twice and :math:`\lambda_1` not at all.
+
+**The signs matter, as for a mixed end.** For an end whose every row is a
+linear flux row, a mixed or a Neumann one, the run warns when the rows are
+anti-dissipative for a unit diffusion: when the symmetric part of
+:math:`-(B - D)^{-1} A` is not positive semi-definite at the lower end, or not
+negative semi-definite at the upper. With one variable this is the sign rule
+above.
+
+An adjoint can be solved through a general end, and a row's datum can be a
+parameter: see :ref:`adjoint-boundary-parameters`. A hook row needs one more
+derivative than the three above, ``dBoundaryRows_dp``, and only if its datum
+is a parameter.
+
 ``aFn(i, x)`` supplies the coefficient :math:`a_i` multiplying
 :math:`\partial_t u_i`, and defaults to 1.
 
@@ -537,8 +634,10 @@ same way, for the same reason.
 
 It applies to every Newton correction the solver takes: IDA's corrector and its
 initial-condition solve, KINSOL's steps and the ``NewtonStep`` loop's. A clipped
-step is not the Newton step, but the next one starts from where it landed. Near
-a solution no correction is that large, so the answer does not change; a limit
+step is not the Newton step, but the next one starts from where it landed; the
+``NewtonStep`` loop does not converge on a clipped correction, since its size is
+the limit's and not the distance left. Near a solution no correction is that
+large, so the answer does not change; a limit
 much smaller than the unknown's natural variation only slows convergence. The
 steady statistics count the clipped components as ``limited_corrections``,
 and ``SteadyStateStepDiagnostics`` marks each step that clipped any. A limit must be
@@ -592,6 +691,12 @@ source–scalar coupling from that block. A case that overrides
 then a column per point), and then need not implement ``dSources_dScalars`` at
 all; a batched case that leaves it empty is asked for ``dSources_dScalars`` point
 by point instead.
+
+Only the **source's** per-point scalar block is read. The flux and auxiliary-``G``
+records (``dSigma``, ``AuxGPrime``) are the same type and a Python dict may carry
+a per-point ``"Scalars"`` for them, but the solver and the adjoint take no
+:math:`\partial\sigma/\partial\mu` or :math:`\partial G_{\mathrm{aux}}/\partial\mu`
+coupling from it, so whatever is put there is accepted and ignored.
 
 The derivative records come in two kinds, after what they differentiate. A
 ``GlobalDerivativeArray`` holds the derivatives of a pointwise function — a

@@ -129,6 +129,44 @@ public:
 
     void resetForRun() override { PYBIND11_OVERRIDE(void, EquilibriumModel, resetForRun, ); }
 
+    // MEQ's AS-4. Optional, like responseStep: a model that defines no Adapt
+    // keeps the base's "the mesh did not move", rather than being told it must
+    // define one.
+    //
+    // The C++ contract is "null means unchanged", which a Python model has no
+    // way to say -- it has no unique_ptr to return null in place of. So a
+    // Python model keeps MEQ's own contract and returns *the object it was
+    // handed*, and the identity is mapped to null here. Anything else is a new
+    // equilibrium, wrapped as this model's own.
+    std::unique_ptr<Equilibrium> Adapt(Equilibrium const &e, GlobalState const &states,
+                                       std::vector<Position> const &points, Vector const &weights,
+                                       Time t) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "Adapt"))
+        {
+            py::object before = held(e);
+            py::object result = f(before, states, asArray(points), weights, t);
+            if (result.is_none() || result.is(before))
+                return nullptr;
+            return std::make_unique<PyEquilibrium>(std::move(result));
+        }
+        return EquilibriumModel::Adapt(e, states, points, weights, t);
+    }
+
+    // Optional for the same reason. The default writes nothing, and a model
+    // with no state of its own to carry should leave it that way.
+    void WriteRestart(Equilibrium const &e, std::string const &path) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "WriteRestart"))
+        {
+            f(held(e), path);
+            return;
+        }
+        EquilibriumModel::WriteRestart(e, path);
+    }
+
 private:
     py::function required(char const *name)
     {
