@@ -204,6 +204,11 @@ const std::vector<Entry> &table()
          "the values the physics reads (u* at the star nodes under Superconvergent), or "
          "WholeCell, also over the whole of each cell's interpolant of them, by its exact "
          "minimum. WholeCell costs a small eigenproblem per bounded variable per cell per check."},
+        {"BoundStepFraction", {}, Type::Double, Category::Solver, false, false, 0.9,
+         "Under SteadyStateTest = NewtonStep, the largest fraction of the distance to a variable's "
+         "bound that one Newton correction may cover, at every value the bound is checked at; a "
+         "longer correction is scaled down as a whole, and the test does not converge on it. "
+         "1 turns the rule off, leaving only the refusal of a breaching step. In (0, 1]."},
         {"MaxRejectedSteps", {}, Type::UInt, Category::Solver, false, false, 100u,
          "Rejected continuation steps a steady solve may take before it stops. It returns "
          "the last accepted state, with outcome OutOfSteps -- a spent budget, not a "

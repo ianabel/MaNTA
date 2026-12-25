@@ -423,6 +423,25 @@ touching it:
   estimate's `enrichedSolver`, which never initialises, clamps too.
   `NonNegative` is refused with `tauScaling = "Diffusive"` (`resolveBounds`): the
   face kappa and the nodal `d tau / dy` differencing do not see the clamp.
+* **The NewtonStep loop also shortens steps towards a bound**
+  (`boundStepFactor`, applied in `guardNewtonCorrection` after
+  `limitNewtonCorrection`): the whole correction is scaled so that no checked
+  value covers more than `BoundStepFraction` (tau, default 0.9) of its distance
+  to the limit. It is closed-form on the nodal values and on `u*`, both linear in
+  the state; under `WholeCell` the cell minimum is held to the same rule by
+  halving. **The trap is the convergence test**: a shortened correction is the
+  guard's size, not the distance left, so `nlsConvTest` returns *continue* on
+  any iteration the guard modified (`nlsStepModified`), measures the rate afresh
+  from the next whole correction (`nlsRateBase`), and a damped step reports its
+  unguarded norm as `firstCorrection`, the loop's gauge for an undamped attempt.
+  `a_shortened_correction_never_ends_a_steady_solve` pins it: a linear problem
+  whose steady state breaches, where the shortened corrections contract tenfold
+  per iteration and the unflagged test accepts a state that solves nothing.
+  `maxNewtonStep`'s clipped corrections set the same flag. IDA, `IDACalcIC` and
+  KINSOL do not have the rule: shortening IDA's corrector would bias its rate and
+  error estimates, and neither `SunLinSolWrapper::Solve` nor KINSOL sees the
+  iterate a correction is taken from (`NEWTON-GUARDRAIL-PLAN.md` §6 has what a
+  KINSOL step hook would take).
 * **Inert when unused, checked by `cmp`.** Every entry point returns on an
   empty `boundedVars` / `clampedVars`, and no wrapper is attached. Re-run the
   regression-config byte comparison after touching any of it.
@@ -447,6 +466,8 @@ the nodes. `limitNewtonCorrection` clips each component in place.
   everywhere else; scaling the whole step to fit would have stopped the solve.
 * **A NaN component is left NaN** (`abs(NaN) > L` is false), so a correction
   that is not a number still fails the step.
+* **The NewtonStep test does not converge on a clipped correction**: clipping
+  sets `nlsStepModified`, as the bound rule does (see "Bounds" above).
 * **Inert when unused, checked by `cmp`**: the vector is empty unless the case
   declares a limit, and `limitNewtonCorrection` returns at once.
 

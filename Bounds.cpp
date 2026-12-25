@@ -174,6 +174,88 @@ std::optional<SystemSolver::BoundViolation> SystemSolver::boundViolation(DGSoln 
     return worst;
 }
 
+// The fraction-to-the-boundary rule (interior-point methods' standard step
+// rule; IPOPT's tau is max(0.99, 1 - mu)). Declared in SystemSolver.hpp, where
+// the rule is stated; applied by nlsLSolve in SteadyState.cpp.
+double SystemSolver::boundStepFactor(DGSoln const &U, DGSoln const &D) const
+{
+    if (!boundStepRuleActive())
+        return 1.0;
+
+    const bool star = superconvergent;
+    const Index nPer = star ? k + 2 : k + 1;
+    const double tau = boundStepFraction;
+
+    manta::PolynomialMinimum const *minimum = nullptr;
+    if (boundCheck == BoundCheck::WholeCell)
+    {
+        auto &slot = star ? starMinimum : basisMinimum;
+        if (!slot)
+            slot = std::make_unique<manta::PolynomialMinimum>(
+                NodalBasis::getBasis(star ? k + 1 : k).getNodes());
+        minimum = slot.get();
+    }
+
+    // The checked values of variable v in cell i, of the state and of the
+    // correction: the same linear map applied to each.
+    Vector v(nPer), d(nPer);
+    auto values = [&](Index var, Index i)
+    {
+        if (star)
+        {
+            v = postprocessor->B11(i) * U.q(var).getCoeff(i).second +
+                postprocessor->B12(i) * U.u(var).getCoeff(i).second;
+            d = postprocessor->B11(i) * D.q(var).getCoeff(i).second +
+                postprocessor->B12(i) * D.u(var).getCoeff(i).second;
+        }
+        else
+        {
+            v = U.u(var).getCoeff(i).second;
+            d = D.u(var).getCoeff(i).second;
+        }
+    };
+
+    double lambda = 1.0;
+    for (Index var : boundedVars)
+        for (Index i = 0; i < nCells; ++i)
+        {
+            values(var, i);
+            for (Index m = 0; m < nPer; ++m)
+            {
+                const double slack = v(m) - boundLimit[var];
+                // Written so that a NaN in either sets nothing.
+                if (d(m) < 0.0 && slack > 0.0)
+                    lambda = std::min(lambda, tau * slack / -d(m));
+            }
+        }
+
+    if (minimum != nullptr && lambda > 0.0)
+    {
+        // Fifty-two halvings take any lambda in (0, 1] below one ulp of it.
+        constexpr int MAX_HALVINGS = 52;
+        Vector trial(nPer);
+        for (Index var : boundedVars)
+            for (Index i = 0; i < nCells; ++i)
+            {
+                values(var, i);
+                const double slack = minimum->minimum(v).value - boundLimit[var];
+                if (!(slack > 0.0))
+                    continue;
+                int halvings = 0;
+                for (; halvings < MAX_HALVINGS; ++halvings)
+                {
+                    trial = v + lambda * d;
+                    if (minimum->minimum(trial).value - boundLimit[var] >= (1.0 - tau) * slack)
+                        break;
+                    lambda *= 0.5;
+                }
+                if (halvings == MAX_HALVINGS)
+                    return 0.0;
+            }
+    }
+    return lambda;
+}
+
 std::string SystemSolver::describe(BoundViolation const &b) const
 {
     const std::string name = problem->getVariableName(b.var);

@@ -1,9 +1,10 @@
 # A fraction-to-the-boundary step rule for bounded variables, and what KINSOL would need — design
 
-A plan, not a description of the code: nothing here is built. Written
-2026-12-11 against `main` at 45cedbe and SUNDIALS v7.9.0 (312fc0f36,
-`~/projects/sundials/src`), from reading the code only. No build, test or run
-was made for it, so **nothing below is measured**.
+Steps 1-3 are built on `feat/newton-guardrail` (2026-12-12); the rest of this
+file is the design they follow, written 2026-12-11 against `main` at 45cedbe
+and SUNDIALS v7.9.0 (312fc0f36, `~/projects/sundials/src`) from reading the
+code. §8 records what was decided and measured when they were built. Steps 4-5
+are design only.
 
 Ian's direction, 2026-12-11: add the step rule as a final guardrail, and, since
 the Newton solver is being changed anyway, see how big a patch it would be to
@@ -25,9 +26,9 @@ density and needed a Newton step limit of its own.
 
 | step | what | state |
 |---|---|---|
-| 1 | the ratio test, beside `boundViolation` | design |
-| 2 | the rule in the NewtonStep loop, with the convergence test told | design |
-| 3 | statistics, docs, the paper's sentence | design |
+| 1 | the ratio test, beside `boundViolation` | built |
+| 2 | the rule in the NewtonStep loop, with the convergence test told | built |
+| 3 | statistics, docs, the paper's sentence | built; the paper's sentence waits on §8's measurement |
 | 4 | the KINSOL patch: a step hook, beside the convergence-test hook | design; upstream |
 | 5 | the Residual (KINSOL) path on the hook, once a release carries it | design |
 
@@ -310,3 +311,94 @@ then possibly `NewtonStep` itself, onto KINSOL when a release carries them.
 3. **The upstream route**: one issue for both hooks, then two PRs, as
    recommended; or keep MaNTA on `SUNNonlinSol` and drop the KINSOL path for
    NewtonStep permanently.
+
+---
+
+## 8. As built, and measured (2026-12-12)
+
+**Decisions taken** (§7): `BoundStepFraction` defaults to **0.9** and the rule
+is **on** for every bounded variable under the NewtonStep test; 1 turns it off.
+`maxNewtonStep`'s clipped corrections share the convergence-test flag
+(`nlsStepModified`). Nothing was sent upstream (steps 4-5).
+
+**What changed from §3.** The rule and the clip run together in
+`guardNewtonCorrection`. On a guarded iteration `nlsConvTest` returns continue,
+clears the objective history, and the next whole correction becomes the rate's
+new baseline (`nlsRateBase`), tested with `ss = NLS_SS_FIRST` as a first
+iteration is. A damped step reports its unguarded norm as `firstCorrection`,
+which is the loop's gauge for attempting an undamped solve.
+
+**Checks.** Full ctest green (unit, regression, python); `docs` and
+`stubs-check` clean; all 17 regression configs byte-identical to `main` by
+`cmp`. `a_shortened_correction_never_ends_a_steady_solve` fails with the flag
+disabled (the solve reports Converged at a state that solves nothing) and
+passes with it: 56 shortened corrections, smallest factor 3e-38, ending
+`OutOfSteps` with the case never handed a breach.
+
+**The saturating-sink fixture** (`VariableBoundTests.cpp`): rule off, 11
+continuation steps with 3 refused; rule on, 8 steps, 1 shortened, none refused;
+the same answer to 1e-16.
+
+**Shestakov in `n` with a Positive bound** (the measurement of §5), steady,
+rtol 1e-6, atol 1e-3, NewtonStep at 0.33, the paper's five resolutions, wall
+values 5e-2, 1e-2, 1e-3, 1e-6 and 0, from the shipped start (`u(0) = 1`) and
+from the wall-matched one (`ACCUMULATION-PLAN.md` §3.4). Runs whose initial
+condition already breaches (k = 1 at the smallest walls) are left out.
+
+| start, solver | converged, rule off | converged, rule on | rule fixes / breaks | refused steps off / on | visits on/off, median (range) |
+|---|---|---|---|---|---|
+| shipped, PseudoTransient | 21/23 | 23/23 | 2 / 0 | 0 / 0 | 1.00 (1.00-1.10) |
+| shipped, Newton | 21/23 | 23/23 | 2 / 0 | 0 / 0 | 1.00 (1.00-1.22) |
+| matched, PseudoTransient | 13/24 | 16/24 | 7 / 4 | 27 / 0 | 1.00 (0.56-1.12) |
+| matched, Newton | 19/24 | 22/24 | 4 / 1 | 0 / 1 | 1.22 (1.00-2.76) |
+
+* The rule earns its place: 84 of 94 solves converge with it against 74
+  without, and it removes the refusals. The shipped-start solves it rescues are
+  `u_b = 0` at `k = 3`, both resolutions, under both solvers; why those fail
+  without it was not traced.
+* It is not uniformly better: 5 solves converge only without it, 4 of them
+  pseudo-transient from the wall-matched start. Under Newton it costs a median
+  22% more visits from that start, because each shortened iteration restarts
+  the rate estimate.
+* With the bound declared, the wall-matched start converges less often than
+  the shipped one (13-19 of 24 against 21 of 23 with the rule off). Without the
+  bound it converged in every one of these runs. At small walls the discrete
+  solution there undershoots zero slightly (-6e-9 at 10 cells, `k = 3`,
+  `u_b = 0`), which a Positive bound with no margin cannot accept.
+* atol = 1e-3 is a third of the solution's scale at the smallest walls, so two
+  converged runs that differ only in the rule can differ by up to 50% in
+  relative L1 error. They are converged to that tolerance, not to the same
+  discrete solution.
+
+**Why the failures fail** (traced afterwards, on single runs with
+`SteadyStateStepDiagnostics`):
+
+* **The k = 1 entries left out**: the start's projection onto linears
+  undershoots in the wall cell (-2.5e-4 from the shipped start, -2.3e-7 from
+  the matched one), so the initial condition is refused before any solve.
+* **Refusal alone, rule off**: an accepted step can land a node next to the
+  wall within round-off of zero (1e-25 at `u_b = 0`). Every later damped step
+  then breaches whatever `dt` is, and `dt` falls to 1e-28 over the remaining
+  steps. This is the failure the rule exists for, and it rescues these runs.
+* **Pseudo-transient from the matched start is mostly an artefact of the
+  benchmark**: the first pseudo-time step is 1e3 (the configuration's
+  `delta_t`), effectively undamped, and it throws the profile to `n` of order
+  100 and below zero. Without a bound the iteration recovers through negative
+  densities; with one it cannot. With `PseudoTransientInitialStep = 0.1`, six
+  of the eight such failures with the rule on converge in 8-13 steps, and the
+  rule never acts in them. So the matched pseudo-transient row above measures
+  the start more than the rule.
+* **The one Newton solve the rule breaks** (matched start, `u_b = 0.05`, 20
+  cells, `k = 3`): from the matched start the first Newton correction has a
+  norm of 3e9 in the error weights, and the next one undoes it. Without the
+  rule the undamped solve converges in 18 iterations. With it, six shortened
+  iterations slow the return, and the solve stops at the 20-iteration cap
+  (`NewtonMaxIterations`) with the correction at 2.4. The damped fallback then
+  starts at `dt = 1e3` and makes the same excursion.
+* **Not traced**: why the first Newton correction from either start is that
+  large (a candidate is the axis, where `q = 0` makes the flux, and with it the
+  Jacobian, insensitive to both `u` and `q`); and the three solves that fail at
+  20 cells whatever the rule and the initial step (pseudo-transient at
+  `u_b = 1e-6` with `k = 2` and at 0 with `k = 3`; Newton at 0 with `k = 3`).
+
+The paper's sentence (§4) waits until the branch is merged.
