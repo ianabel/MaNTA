@@ -328,11 +328,6 @@ Raised 2026-12-15 by MEQ, built 2026-12-20.
 Field-model loose ends.
 Raised 2026-08-16 in the self-consistent field work, and not rechecked since.
 
-  * FieldResidual receives no states_dot, so a field row cannot read the
-    transport's time derivatives, and FieldResidualPrime's dRdot cannot be
-    filled. Leaving it zero is correct today. The hazard is a model author
-    putting d(row)/d(psi') into dRdot instead of dRddpsidt, where it lands in
-    the A2 row at the wrong DOFs. FieldModel.hpp warns about this.
   * Coverage. Every field-Jacobian fixture has nVars = 1, so the nVars factors
     in the coupling blocks are untested. ManufacturedCoupledDiffusion's twin in
     CoupledResidualTests.cpp has no dSigmaFn_dGeometry, so its A1 is zero; an
