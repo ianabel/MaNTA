@@ -10,11 +10,28 @@ document proposes for `manta.jax` itself.
 | proposal | state | where |
 |---|---|---|
 | 1. whole-vector `physics` | built | `vectorized.py`: `_physics_v`, `_jacobian_v`, `_jacobian` (cached on inputs and `params`) |
-| 2. batched scalar coupling | built | C++ `TransportSystem::ComputeSourceScalarDerivatives`, `EvaluationEntry::ComputeSourceScalarDerivatives`, `evaluateScalarCoupling`; `manta.jax` answers it for both forms |
+| 2. batched scalar coupling | superseded on `main`, see below | `Matrices.cpp`'s `dSources_dScalars_Mat` reads the `Scalars` block of the batched source derivative; `manta.jax` fills it in both forms |
 | 3. scalars as one vector | the vector built; "the physics in hand" not | `scalars.py`: `scalars`, `_scalars_values`, one `jacrev` |
 | 4. jitted initial hooks | built | `hooks.py`, both bases' `__init_subclass__` |
 | 5. one batch shape | not built | |
 | 6. cache; ahead-of-time | the cache built; ahead-of-time not | `cache.py`: `enable_compilation_cache` |
+
+**Proposal 2 was built here and superseded on `main` before this branch
+merged.** This branch added a hook of its own, `ComputeSourceScalarDerivatives`,
+batching dS/dmu at the physics nodes in place of a pointwise
+`dSources_dScalars` per node per variable. `main` reached the same end by a
+shorter route: `evaluateScalarCoupling` passes the batched source derivative
+it already has to `dSources_dScalars_Mat`, which reads dS/dmu from that
+record's per-point `Scalars` block and falls back to the pointwise hook only
+when a case left the block empty. That costs no physics call at all, where this
+branch's hook costs one batched call, and it fixed the same two faults: the
+basis-node branch built its states from `DGSoln::evalOnNode`, so a case reading
+`State::geom` there read past the end of an empty vector, and a Python case
+paid a round trip per node per variable. So the hook, its `EvaluationEntry`,
+its trampoline and its tests were dropped in the merge, and nothing of
+proposal 2 is in the merged branch; `manta.jax` fills the `Scalars` block
+instead, which for the vector form is a slice of the one Jacobian and needs no
+code of its own.
 
 **Two corrections to the proposals as first written.**
 
@@ -22,8 +39,8 @@ document proposes for `manta.jax` itself.
   `sigma`, `source` and `aux` by index would trace a `lax.switch`-based case's
   every branch once per channel, which is worse than today, not "no worse". A
   case that does not define `physics` keeps the per-index path unchanged. Its
-  scalar coupling is still batched, from the `dSources` program it already
-  compiles.
+  scalar coupling is batched too, from the `dSources` program it already
+  compiles, by way of the `Scalars` block above.
 - **"The physics in hand" for the scalar constraints is not built.** Handing
   `scalars` the evaluated sources would spare a case writing them twice. It
   would not spare compiling them twice, because the scalar hooks are separate

@@ -492,7 +492,9 @@ carries no information whatever about the equations.
   order.
 * **`nAux > 0` with a field.** Measured separately: `FieldJacobianTests.cpp`'s
   `GeometricAuxDiffusion` has both, but that is a Jacobian check, not an order
-  study. `nScalars > 0` with a field is refused by `setFieldModel` outright.
+  study. So is `nScalars > 0` with a field: `ScalarGeometryTests.cpp` checks
+  its Jacobian, the geometry each hook sees and a run's scalar against the
+  closed-form geometry, but measures no order.
 * **A geometry that is not a smooth function of `x` within a cell.**
   `ManufacturedFieldVector`'s hat interpolant is only piecewise linear, so `g'`
   jumps at 0, 0.25, 0.5, 0.75, 1 and the manufactured source jumps with it. Every
@@ -884,7 +886,7 @@ residual row.
 
 Several Jacobian builders exist in pairs -- one taking a pointer-to-member and
 evaluating the physics per node, one reading precomputed batched values out of a
-`GlobalStateMatrix`. The batched forms are what the solver calls; the per-node
+`GlobalDerivativeArray`. The batched forms are what the solver calls; the per-node
 forms are the older code, and `dAux_Mat`'s and `dSourcedPhi_Mat`'s now have no
 callers at all. Keep them anyway: they are independent reference implementations
 of the same block, and comparing the two is what the tests below do. Do not
@@ -1084,11 +1086,14 @@ These are deliberate and tracked, not oversights:
   problem, so `setAdjointProblem` being re-applied to each level's solver is
   tested only through the objective target, below, whose every level needs it.
 
-  Two numbers worth keeping. On `AdjointPoster` at 6 cells the loop runs
-  `k` = 2, 5, 8, 10 and takes the estimate 2.1e-3, 8.6e-6, 1.6e-8, 2.0e-10 --
-  four solves under the default `MaxDegreeIncrement = 3`. Without the cap it is
-  three solves, 2, 9, 10, reaching the same place with nothing to read in
-  between.
+  Two numbers worth keeping. On `AdjointPoster` at 6 cells and the default
+  `tau = 1` the loop runs `k` = 2, 5, 8, 11 and takes the estimate 4.2e-2,
+  1.7e-4, 3.2e-7, 6.8e-10 -- four solves under the default
+  `MaxDegreeIncrement = 3`. Without the cap it is three solves, 2, 10, 11,
+  reaching the same place with nothing to read in between. (At `tau = 20`, as
+  `RegressionTests/nonlin_ss.conf` sets it, the sequence is 2, 5, 8, 10 with
+  estimates 2.1e-3 ... 2.0e-10, but the true error is 25-54 times the estimate
+  there; see the `tau` point under degree adaptation in `docs/running.rst`.)
   On `NonlinDiffTest` it climbs to the ceiling and stops, because that case's
   exact solution is `(1 - x/sqrt(t))^(1/n)` — a square-root branch point sitting
   on the upper boundary, inside the last cell — and the estimate falls like
@@ -1628,7 +1633,7 @@ hooks are serial loops whatever `MANTA_OPENMP` says, because a case that supplie
 only pointwise hooks never agreed to be called concurrently, and because a Python
 case's GIL makes it more than 13x *slower* rather than faster. Only the solver's
 own cell loops are parallel. `docs/physics_interface.rst` states the rule and
-`CLAUDE.md` has the measurements.
+`docs/dev/parallelism.md` has the measurements.
 
 `UtilityTests.cpp` carries four `parallel_for` cases. Three of them are near-
 tautologies in an ordinary build — without `MANTA_OPENMP` the helper is a plain

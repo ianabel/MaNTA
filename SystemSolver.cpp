@@ -177,19 +177,6 @@ void SystemSolver::checkGeometrySource(std::string const &modelName, bool otherS
             "geometry. A field model and an equilibrium model are alternatives; detach the "
             "other first.");
 
-    // Not alongside global scalars yet, for want of a fixture. Both schemes now
-    // take dS/dmu at the residual's own physics nodes, geometry included
-    // (evaluateScalarCoupling, through ComputeSourceScalarDerivatives), so the
-    // branch disagreement that first made this a refusal -- the basis-node
-    // branch built states with no geometry rows -- is gone. But no case in the
-    // tree couples a field model to global scalars, so nothing would exercise
-    // either the coupling's geometry or its scalar rows together, and it stays
-    // refused until something does.
-    if (nScalars > 0)
-        throw std::logic_error(
-            "'" + modelName + "' cannot be attached: a field model cannot yet be coupled to a "
-            "system with global scalars, which no test exercises.");
-
     // Not to a case that reads no geometry. The geometry slots are the field's
     // only channel into the transport physics, so attached to such a case the
     // field could not reach the solution: the run would pay for every field
@@ -207,8 +194,8 @@ void SystemSolver::checkGeometrySource(std::string const &modelName, bool otherS
     // it knows nothing about the physics case -- and neither can NetCDFIO,
     // which would find out at the first write and throw NcNameInUse from
     // ncGroup.cpp: a message naming netCDF's own source, hours into a run, for
-    // a mistake that was knowable here. Same reasoning as the nScalars refusal
-    // above, so it goes in the same place.
+    // a mistake that was knowable here. Same reasoning as the refusal above, so
+    // it goes in the same place.
     //
     // Groups and variables share one namespace in netCDF-4 -- both are HDF5
     // links in the same parent -- so the reserved variables are collisions too,
@@ -234,8 +221,6 @@ void SystemSolver::checkGeometrySource(std::string const &modelName, bool otherS
             if (modelName == problem->getAuxVarName(i))
                 refuse("auxiliary variable " + std::to_string(i));
 
-        // Unreachable while the refusal above stands, and here for the day it
-        // lifts rather than as a live check.
         for (Index i = 0; i < nScalars; ++i)
             if (modelName == problem->getScalarName(i))
                 refuse("scalar " + std::to_string(i));
@@ -295,11 +280,6 @@ void SystemSolver::setFieldModel(std::shared_ptr<FieldModel> model)
     // so whatever order a caller chooses, v and w are zeroed after this and
     // before the first updateMatricesForJacSolve fills them. There is no
     // sequence in which this throws data away.
-    //
-    // With the refusal above, the only path that reaches this loop today is
-    // *detaching* a model from a scalar system, where the length is unchanged
-    // and the rebuild is a no-op. It is here for the moment that refusal lifts,
-    // which is the moment it stops being one.
     freeScalarWorkVectors();
     allocateScalarWorkVectors();
 
@@ -347,6 +327,7 @@ void SystemSolver::setEquilibriumModel(std::shared_ptr<EquilibriumModel> model, 
     reducedBlocks = {};
     nGeom = equilibriumModel ? equilibriumModel->nGeometry() : (fieldModel ? fieldModel->nGeometry() : 0);
     equilibriumCache = {};
+    outputEquilibriumCache = {};
 }
 
 // See the declaration. The input is compared byte for byte, not to a tolerance:
@@ -365,13 +346,115 @@ Equilibrium const &SystemSolver::equilibriumAt(DGSoln const &Y, Time t)
 
     ++equilibriumSolves;
     std::shared_ptr<Equilibrium const> next =
-        equilibriumModel->Solve(Y.evalOnNodes(), Y.getPoints(),
+        equilibriumModel->Solve(geometryInputAt(Y), Y.getPoints(),
                                 integrator.integrationWeights(Y.getBasis(), grid), t,
                                 equilibriumCache.eq.get());
     equilibriumCache.input.assign(Y.data(), Y.data() + n);
     equilibriumCache.t = t;
     equilibriumCache.eq = std::move(next);
     return *equilibriumCache.eq;
+}
+
+// See the declaration. Byte for byte, as equilibriumAt is.
+Equilibrium const &SystemSolver::outputEquilibriumAt(DGSoln const &Y, Time t)
+{
+    if (Y.data() == nullptr)
+        throw std::logic_error("outputEquilibriumAt: the state has no memory mapped, so it cannot key the cache");
+
+    const size_t n = static_cast<size_t>(nCells) * static_cast<size_t>((3 * nVars + nAux) * (k + 1));
+    auto at = [&](EquilibriumCache const &c)
+    {
+        return c.eq && c.t == t && c.input.size() == n &&
+               std::memcmp(c.input.data(), Y.data(), n * sizeof(double)) == 0;
+    };
+    if (at(equilibriumCache))
+        return *equilibriumCache.eq;
+    if (at(outputEquilibriumCache))
+        return *outputEquilibriumCache.eq;
+
+    ++outputEquilibriumSolves;
+    // Warm-started from the solve's equilibrium, the nearest the run has to
+    // this state; a solve that has not started yet leaves the last output's.
+    Equilibrium const *warm = equilibriumCache.eq ? equilibriumCache.eq.get() : outputEquilibriumCache.eq.get();
+    std::shared_ptr<Equilibrium const> next = equilibriumModel->Solve(
+        geometryInputAt(Y), Y.getPoints(), integrator.integrationWeights(Y.getBasis(), grid), t, warm);
+    outputEquilibriumCache.input.assign(Y.data(), Y.data() + n);
+    outputEquilibriumCache.t = t;
+    outputEquilibriumCache.eq = std::move(next);
+    return *outputEquilibriumCache.eq;
+}
+
+// MEQ's AS-4 (MANTA-ADAPTIVE-SESSION-REQUESTS-FROM-MEQ.md). See the
+// declaration for where this may be called from.
+//
+// The fix-up is three things, not one, and the first of them is the subtle one.
+//
+// equilibriumCache is *replaced* with (Y, t, the adapted equilibrium), not
+// dropped. The key is the state's bytes and the time; it carries no mesh
+// generation. An adapt moves the mesh at a state that did not move, so after a
+// mere drop the next lookup at the same Y would miss, solve again -- from a
+// null warm start, since the drop took that too -- and charge the run an
+// equilibrium solve for a state it already has the answer to. Replacing it
+// costs nothing and is what the model's return value is for.
+//
+// outputEquilibriumCache is dropped: at an output-time adapt it is the cache
+// most likely to hold the old generation at this very Y, because the adapt was
+// taken from it.
+//
+// reducedBlocks is dropped: it holds a shared_ptr to the equilibrium its blocks
+// were built on, and tier 1's response at an equilibrium of a superseded
+// generation is meaningless (MEQ refuses one by name, which is a backstop this
+// should never reach).
+//
+// Everything is built into locals first, so that a throw out of Adapt -- which
+// is how MEQ reports a session that is not adaptive -- leaves every cache
+// exactly as it was.
+bool SystemSolver::adaptEquilibrium(DGSoln const &Y, Time t)
+{
+    if (!equilibriumModel || !adaptEquilibriumAtSafePoints)
+        return false;
+
+    // The equilibrium at this state, from whichever cache holds it; at a safe
+    // point one of them does, and outputEquilibriumAt is the lookup that tries
+    // both before solving.
+    Equilibrium const &here = outputEquilibriumAt(Y, t);
+
+    std::unique_ptr<Equilibrium> next =
+        equilibriumModel->Adapt(here, geometryInputAt(Y), Y.getPoints(),
+                                integrator.integrationWeights(Y.getBasis(), grid), t);
+    if (!next)
+        return false;
+
+    const size_t n = static_cast<size_t>(nCells) * static_cast<size_t>((3 * nVars + nAux) * (k + 1));
+    EquilibriumCache adapted;
+    adapted.input.assign(Y.data(), Y.data() + n);
+    adapted.t = t;
+    adapted.eq = std::move(next);
+
+    equilibriumCache = std::move(adapted);
+    outputEquilibriumCache = {};
+    reducedBlocks = {};
+    // Every other holder of the equilibrium just superseded, and for the same
+    // reason: each is keyed on the state's bytes with no mesh generation in the
+    // key, so at an unchanged state each would serve what it built on the mesh
+    // that has gone. Today both call paths happen to rewrite the forward record
+    // before anything reads it -- updateMatricesForJacSolve writes
+    // jacobianDerivatives unconditionally, and the steady path's LSetup runs
+    // first -- so no wrong answer is reachable through them. That is an accident
+    // of two call sites, not an invariant, and the adjoint half has no such
+    // accident protecting it: adjointDerivativesAt *does* reuse its record.
+    // CLAUDE.md: a stale block in the forward Jacobian only slows Newton, the
+    // same block in the adjoint is a silently wrong gradient beside a correct G.
+    jacobianDerivatives.reduced = {};
+    adjointDerivatives.reduced = {};
+    adjointReducedBlocks = {};
+    adjointSolutions.clear();
+    adjointSolutionState.clear();
+    ++equilibriumAdapts;
+
+    logmsg<LOG_LEVEL::INFO>("The equilibrium model '{}' adapted its mesh at t = {:g} (adapt {}).",
+                            equilibriumModel->getSpec().name, t, equilibriumAdapts);
+    return true;
 }
 
 void SystemSolver::geometryAt(VectorRef out, DGSoln const &Y, Position x, Time t)
@@ -381,9 +464,28 @@ void SystemSolver::geometryAt(VectorRef out, DGSoln const &Y, Position x, Time t
     else if (equilibriumModel)
     {
         Matrix g = Matrix::Zero(nGeom, 1);
-        equilibriumModel->Geometry(g, equilibriumAt(Y, t), {x});
+        equilibriumModel->Geometry(g, outputEquilibriumAt(Y, t), {x});
         out = g.col(0);
     }
+}
+
+Matrix SystemSolver::geometryAt(DGSoln const &Y, std::vector<Position> const &points, Time t)
+{
+    Matrix g = Matrix::Zero(nGeom, static_cast<Eigen::Index>(points.size()));
+    if (fieldModel)
+    {
+        const Vector psi = Y.getField();
+        Vector col(nGeom);
+        for (size_t j = 0; j < points.size(); ++j)
+        {
+            col.setZero();
+            fieldModel->Geometry(col, psi, points[j], t);
+            g.col(static_cast<Eigen::Index>(j)) = col;
+        }
+    }
+    else if (equilibriumModel)
+        equilibriumModel->Geometry(g, outputEquilibriumAt(Y, t), points);
+    return g;
 }
 
 // See the declaration for why this is once per residual rather than once per
@@ -423,16 +525,20 @@ void SystemSolver::assembleFieldCoupling(DGSoln const &Y, DGSoln const &Ydot,
                                          PhysicsNodes const &nodes, Time tEval,
                                          double alphaValue)
 {
-    applyFieldCoupling(evaluateFieldCoupling(Y, Ydot, nodes, tEval), alphaValue);
+    const ScalarCouplingDerivatives scalar =
+        nScalars > 0 ? evaluateScalarCoupling(Y, Ydot, nodes, tEval, nullptr)
+                     : ScalarCouplingDerivatives{};
+    applyFieldCoupling(evaluateFieldCoupling(Y, Ydot, nodes, tEval, scalar), alphaValue);
 }
 
 SystemSolver::FieldCouplingDerivatives
 SystemSolver::evaluateFieldCoupling(DGSoln const &Y, DGSoln const &Ydot,
-                                    PhysicsNodes const &nodes, Time tEval)
+                                    PhysicsNodes const &nodes, Time tEval,
+                                    ScalarCouplingDerivatives const &scalar)
 {
     FieldCouplingDerivatives d;
-    d.dR = GlobalStateMatrix(nField);
-    d.dRdot = GlobalStateMatrix(nField);
+    d.dR = FunctionalDerivativeArray(nField);
+    d.dRdot = FunctionalDerivativeArray(nField);
     for (Index f = 0; f < nField; ++f)
     {
         d.dR.add(nCells, k, nVars, nScalars, nAux);
@@ -463,6 +569,27 @@ SystemSolver::evaluateFieldCoupling(DGSoln const &Y, DGSoln const &Ydot,
             dPhysics_dField_StarMat(d.A1[i], Y, response, nodes.points, i, tEval);
         else
             dPhysics_dField_Mat(d.A1[i], Y, response, nodes.points, i, tEval);
+    }
+
+    // ---- A1's scalar rows: dG_s/d(geometry) at the basis nodes, where the
+    // scalar constraints read the geometry whatever the scheme, chained through
+    // dGeometry/dpsi there. A scalar row is G_s itself, with no sign of its own.
+    if (nScalars > 0)
+    {
+        d.A1scalar = Matrix::Zero(nScalars, nField);
+        if (scalar.dGdGeometry.size() > 0)
+        {
+            const std::vector<Position> points = Y.getPoints();
+            const Vector psi = Y.getField();
+            Matrix dGdPsi(nGeom, nField);
+            for (size_t p = 0; p < points.size(); ++p)
+            {
+                dGdPsi.setZero();
+                fieldModel->dGeometry_dpsi(dGdPsi, psi, points[p], tEval);
+                d.A1scalar.noalias() +=
+                    scalar.dGdGeometry.middleCols(static_cast<Index>(p) * nGeom, nGeom) * dGdPsi;
+            }
+        }
     }
     return d;
 }
@@ -523,9 +650,10 @@ void SystemSolver::applyFieldCoupling(FieldCouplingDerivatives const &d, double 
     Matrix dRdpsi = d.dRdpsi, dRddpsidt = d.dRddpsidt;
     fieldModel->updateFieldJacobian(dRdpsi, dRddpsidt, alphaValue);
 
-    // ---- A1, as evaluated.
+    // ---- A1, as evaluated, and its scalar rows.
     for (Index i = 0; i < nCells; ++i)
         A1_cellwise[i] = d.A1[i];
+    A1_scalar = d.A1scalar;
 }
 
 // See the declaration: A1's column m as a full-length vector.
@@ -535,6 +663,8 @@ void SystemSolver::scatterA1Column(Index m, N_Vector out) const
     v.setZero();
     for (Index i = 0; i < nCells; ++i)
         v.segment(i * localDOF, localDOF) = A1_cellwise[i].col(m);
+    if (A1_scalar.size() > 0)
+        DGSoln(nVars, grid, k, N_VGetArrayPointer(out), nScalars, nAux, nField).Scalars() = A1_scalar.col(m);
 }
 
 // See the declaration: the A1 dpsi term of the block Gauss-Seidel sweep, applied
@@ -544,6 +674,8 @@ void SystemSolver::subtractA1Times(Vector const &dpsi, N_Vector work) const
     VectorWrapper w(N_VGetArrayPointer(work), N_VGetLength(work));
     for (Index i = 0; i < nCells; ++i)
         w.segment(i * localDOF, localDOF) -= A1_cellwise[i] * dpsi;
+    if (A1_scalar.size() > 0)
+        DGSoln(nVars, grid, k, N_VGetArrayPointer(work), nScalars, nAux, nField).Scalars() -= A1_scalar * dpsi;
 }
 
 // Every site below names the code that makes the evaluation, and has to move
@@ -618,8 +750,8 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     }
     if (nScalars > 0)
     {
-        add(Kind::ScalarCoupling, Entry::ComputeSourceScalarDerivatives, Cadence::PerJacobianBuild,
-            1, physicsPerCell, physicsNodes);
+        add(Kind::ScalarCoupling, Entry::Pointwise, Cadence::PerJacobianBuild, 1,
+            physicsPerCell, physicsNodes);
         add(Kind::ScalarJacobian, Entry::ScalarGPrime, Cadence::PerJacobianBuild, 1,
             basisPerCell, basisNodes);
     }
@@ -634,6 +766,24 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
         else
             add(Kind::FieldCoupling, Entry::Pointwise, Cadence::PerJacobianBuild, 1,
                 physicsPerCell, physicsNodes);
+    }
+
+    // addBoundaryRows() on every residual, applyBoundaryRowJacobian() on every
+    // build, and once a run each checkBoundaryRows() and explicitTimeDerivative():
+    // one call per end whose rows are the case's, at that end's face. Linear
+    // rows ask the case for nothing but their datum.
+    {
+        std::vector<Position> rowFaces;
+        if (problem->boundaryRowsFromHook(BoundarySide::Lower))
+            rowFaces.push_back(grid.lowerBoundary());
+        if (problem->boundaryRowsFromHook(BoundarySide::Upper))
+            rowFaces.push_back(grid.upperBoundary());
+        if (!rowFaces.empty())
+        {
+            add(Kind::BoundaryRows, Entry::BoundaryRows, Cadence::PerResidual, 1, 0, rowFaces);
+            add(Kind::BoundaryRows, Entry::BoundaryRows, Cadence::PerJacobianBuild, 1, 0, rowFaces);
+            add(Kind::BoundaryRows, Entry::BoundaryRows, Cadence::OncePerRun, 2, 0, rowFaces);
+        }
     }
 
     // faceStates(): both faces of every cell, one-sided, so each interior face
@@ -1129,7 +1279,7 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
     {
         if (problem->isScalarDifferential(s))
         {
-            dydt.Scalar(s) = problem->InitialScalarDerivative(s, y, dydt);
+            dydt.Scalar(s) = problem->InitialScalarDerivative(s, y, dydt, t);
         }
     }
 }
@@ -1717,7 +1867,7 @@ Matrix SystemSolver::faceKappaOverH(FaceStates const &faces, Time tEval)
     // One batched call for all 2 nCells faces. It computes the source and aux
     // derivatives too, which are not wanted -- the price of reusing the one
     // derivative interface every case, C++ or Python, already implements.
-    GlobalStateMatrix dSigma_vals(nVars), dSource_vals(nVars), dAux_vals(nAux);
+    GlobalDerivativeArray dSigma_vals(nVars), dSource_vals(nVars), dAux_vals(nAux);
     for (Index v = 0; v < nVars; v++)
     {
         dSigma_vals.add(nCells, 1, nVars, nScalars, nAux);
@@ -1776,13 +1926,13 @@ namespace
 // d sigma_hat / d (everything) at `states`, through the one batched derivative
 // entry point every case implements. The source and aux derivatives come with
 // it and are not wanted.
-GlobalStateMatrix sigmaDerivativesAt(TransportSystem *problem, GlobalState const &states,
+GlobalDerivativeArray sigmaDerivativesAt(TransportSystem *problem, GlobalState const &states,
                                      std::vector<Position> const &points, Index nCells,
                                      Index nVars, Index nScalars, Index nAux, Time tEval)
 {
     // GlobalState's second argument is a per-cell point count minus one.
     const Index perCellK = static_cast<Index>(points.size()) / nCells - 1;
-    GlobalStateMatrix dSigma_vals(nVars), dSource_vals(nVars), dAux_vals(nAux);
+    GlobalDerivativeArray dSigma_vals(nVars), dSource_vals(nVars), dAux_vals(nAux);
     for (Index v = 0; v < nVars; v++)
     {
         dSigma_vals.add(nCells, perCellK, nVars, nScalars, nAux);
@@ -1797,7 +1947,7 @@ GlobalStateMatrix sigmaDerivativesAt(TransportSystem *problem, GlobalState const
 } // namespace
 
 Matrix SystemSolver::nodalKappaOverH(std::vector<Position> const &points,
-                                     GlobalStateMatrix &dSigma_vals, Matrix *dkh) const
+                                     GlobalDerivativeArray &dSigma_vals, Matrix *dkh) const
 {
     const Index perCell = static_cast<Index>(points.size()) / nCells;
     Matrix kh(nVars, 2 * nCells);
@@ -1876,7 +2026,7 @@ Matrix SystemSolver::nodalKappaOverH(std::vector<Position> const &points,
 Matrix SystemSolver::nodalKappaOverHAt(DGSoln const &Y, Time tEval)
 {
     const PhysicsNodes nodes = physicsNodesAt(Y, tEval);
-    GlobalStateMatrix dSigma_vals =
+    GlobalDerivativeArray dSigma_vals =
         sigmaDerivativesAt(problem, nodes.states, nodes.points, nCells, nVars, nScalars, nAux, tEval);
     return nodalKappaOverH(nodes.points, dSigma_vals);
 }
@@ -2011,7 +2161,7 @@ SystemSolver::TauJacobian SystemSolver::faceTauJacobian(DGSoln const &Y, FaceSta
 }
 
 SystemSolver::TauJacobian SystemSolver::nodalTauJacobian(DGSoln const &Y, PhysicsNodes const &nodes,
-                                                         GlobalStateMatrix &dSigma_vals, Matrix &kh,
+                                                         GlobalDerivativeArray &dSigma_vals, Matrix &kh,
                                                          Time tEval)
 {
     const Index perCell = static_cast<Index>(nodes.points.size()) / nCells;
@@ -2056,7 +2206,7 @@ SystemSolver::TauJacobian SystemSolver::nodalTauJacobian(DGSoln const &Y, Physic
             delta(m) = 1e-7 * (1.0 + std::abs((*field)(row, m)));
             (*field)(row, m) += delta(m);
         }
-        GlobalStateMatrix dPerturbed = sigmaDerivativesAt(problem, perturbed, nodes.points, nCells,
+        GlobalDerivativeArray dPerturbed = sigmaDerivativesAt(problem, perturbed, nodes.points, nCells,
                                                           nVars, nScalars, nAux, tEval);
         for (Index v = 0; v < nVars; v++)
             for (Index m = 0; m < nPoints; m++)
@@ -2155,10 +2305,23 @@ void SystemSolver::updateBoundaryConditions(double t) { assembleBoundaryData(t, 
 // boundary terms contribute to dF/dt at fixed state.
 void SystemSolver::assembleBoundaryData(double t, bool timeDerivative)
 {
-    auto lower = [&](Index var)
-    { return timeDerivative ? problem->dLowerBoundary_dt(var, t) : problem->LowerBoundary(var, t); };
-    auto upper = [&](Index var)
-    { return timeDerivative ? problem->dUpperBoundary_dt(var, t) : problem->UpperBoundary(var, t); };
+    // Each variable's boundary value once, not once per basis function and
+    // term below: for a Python case every one is a call into the interpreter,
+    // 2(k + 1) of them per Dirichlet variable and end on every residual.
+    // Every variable reaches one of the two branches at each end, so this asks
+    // for exactly the values the loops read.
+    // A general end's rows are assembled from the state (addBoundaryRows), so
+    // nothing here asks for their data: a row the hook supplies has none.
+    Vector gLower = Vector::Zero(nVars), gUpper = Vector::Zero(nVars);
+    for (Index var = 0; var < nVars; var++)
+    {
+        if (!problem->isLowerBoundaryGeneral(var))
+            gLower(var) = timeDerivative ? problem->dLowerBoundary_dt(var, t) : problem->LowerBoundary(var, t);
+        if (!problem->isUpperBoundaryGeneral(var))
+            gUpper(var) = timeDerivative ? problem->dUpperBoundary_dt(var, t) : problem->UpperBoundary(var, t);
+    }
+    auto lower = [&](Index var) { return gLower(var); };
+    auto upper = [&](Index var) { return gUpper(var); };
 
     L_global.setZero();
     for (unsigned int i = 0; i < nCells; i++)
@@ -2189,11 +2352,313 @@ void SystemSolver::assembleBoundaryData(double t, bool timeDerivative)
                 }
             }
 
-            if (I.x_l == grid.lowerBoundary() && /* is b.d. Neumann at lower boundary */ !problem->isLowerBoundaryDirichlet(var))
+            // Neumann and Mixed: the datum of `a u + b q + d sigma = c`.
+            if (I.x_l == grid.lowerBoundary() && !problem->isLowerBoundaryDirichlet(var) &&
+                !problem->isLowerBoundaryGeneral(var))
                 L_global(var * (nCells + 1) + i) += -lower(var);
-            if (I.x_u == grid.upperBoundary() && /* is b.d. Neumann at upper boundary */ !problem->isUpperBoundaryDirichlet(var))
+            if (I.x_u == grid.upperBoundary() && !problem->isUpperBoundaryDirichlet(var) &&
+                !problem->isUpperBoundaryGeneral(var))
                 L_global(var * (nCells + 1) + i + 1) += upper(var);
         }
+    }
+}
+
+SystemSolver::BoundaryFace SystemSolver::boundaryFace(BoundarySide side) const
+{
+    if (side == BoundarySide::Lower)
+        return {0, 0, 0, grid.lowerBoundary(), -1.0};
+    return {static_cast<Index>(nCells) - 1, static_cast<Index>(nCells), 1, grid.upperBoundary(), +1.0};
+}
+
+State SystemSolver::boundaryFaceState(DGSoln const &Y, BoundarySide side, Time t) const
+{
+    const BoundaryFace f = boundaryFace(side);
+    Interval const &I(grid[f.cell]);
+    Vector phi(k + 1);
+    for (Index j = 0; j < k + 1; j++)
+        phi(j) = y.getBasis().Evaluate(I, j, f.x);
+
+    State face(nVars, 0, nAux);
+    for (Index v = 0; v < nVars; v++)
+    {
+        // A Dirichlet variable's trace is its datum, which the state need not
+        // hold: a cold start's lambda is u_h's trace until ApplyDirichletBCs.
+        face.u(v) = problem->isBoundaryDirichlet(side, v)
+                        ? (side == BoundarySide::Lower ? problem->LowerBoundary(v, t) : problem->UpperBoundary(v, t))
+                        : Y.lambda(v)[f.face];
+        face.q(v) = phi.dot(Y.q(v).getCoeff(f.cell).second);
+        face.sigma(v) = phi.dot(Y.sigma(v).getCoeff(f.cell).second);
+    }
+    for (Index a = 0; a < nAux; a++)
+        face.phi(a) = phi.dot(Y.Aux(a).getCoeff(f.cell).second);
+    return face;
+}
+
+Vector SystemSolver::boundaryRows(State const &face, BoundarySide side, Time t, bool timeDerivative) const
+{
+    Vector rows = Vector::Zero(nVars);
+    if (problem->boundaryRowsFromHook(side))
+    {
+        if (timeDerivative)
+            problem->dBoundaryRows_dt(side, face, t, rows);
+        else
+            problem->BoundaryRows(side, face, t, rows);
+    }
+    for (Index r = 0; r < nVars; r++)
+    {
+        auto const &bc = problem->boundaryCondition(side, r);
+        if (!bc.isGeneral())
+        {
+            rows(r) = 0.0;
+            continue;
+        }
+        if (!bc.isLinearRow())
+            continue;
+        const double c = side == BoundarySide::Lower
+                             ? (timeDerivative ? problem->dLowerBoundary_dt(r, t) : problem->LowerBoundary(r, t))
+                             : (timeDerivative ? problem->dUpperBoundary_dt(r, t) : problem->UpperBoundary(r, t));
+        if (timeDerivative)
+        {
+            // The coefficients are constant: only the datum moves.
+            rows(r) = -c;
+            continue;
+        }
+        double row = -c;
+        for (Index j = 0; j < nVars; j++)
+        {
+            row += bc.rowA[j] * face.u(j);
+            if (bc.kind == BoundaryKind::FluxRow)
+                row += bc.rowB[j] * face.q(j) + bc.rowD[j] * face.sigma(j);
+        }
+        rows(r) = row;
+    }
+    return rows;
+}
+
+BoundaryRowJacobian SystemSolver::boundaryRowJacobian(State const &face, BoundarySide side, Time t) const
+{
+    BoundaryRowJacobian J(nVars, nAux);
+    if (problem->boundaryRowsFromHook(side))
+        problem->dBoundaryRows(side, face, t, J);
+    for (Index r = 0; r < nVars; r++)
+    {
+        auto const &bc = problem->boundaryCondition(side, r);
+        if (bc.isGeneral() && !bc.isLinearRow())
+            continue;
+        J.lambda.row(r).setZero();
+        J.q.row(r).setZero();
+        J.sigma.row(r).setZero();
+        J.aux.row(r).setZero();
+        if (!bc.isGeneral())
+            continue;
+        for (Index j = 0; j < nVars; j++)
+        {
+            J.lambda(r, j) = bc.rowA[j];
+            if (bc.kind == BoundaryKind::FluxRow)
+            {
+                J.q(r, j) = bc.rowB[j];
+                J.sigma(r, j) = bc.rowD[j];
+            }
+        }
+    }
+    return J;
+}
+
+// The residual's share of a general end. The static product in
+// assembleTransportResidual has already put tau (u - lambda) into each of the
+// end's trace rows and nothing else, so a flux row adds n Phi and a trace row
+// is overwritten with Psi. With timeDerivative, `res` holds the zero-state
+// assembly explicitTimeDerivative makes, whose entries here are zero, and the
+// rows' explicit time derivatives are added at Y.
+void SystemSolver::addBoundaryRows(DGSoln const &Y, Time t, DGSoln &res, bool timeDerivative) const
+{
+    for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+    {
+        if (!problem->hasGeneralBoundary(side))
+            continue;
+        const BoundaryFace f = boundaryFace(side);
+        const State face = boundaryFaceState(Y, side, t);
+        const Vector rows = boundaryRows(face, side, t, timeDerivative);
+        for (Index r = 0; r < nVars; r++)
+        {
+            auto const &bc = problem->boundaryCondition(side, r);
+            if (bc.kind == BoundaryKind::FluxRow)
+                res.lambda(r)[f.face] += f.normal * rows(r);
+            else if (bc.kind == BoundaryKind::TraceRow)
+                res.lambda(r)[f.face] = timeDerivative ? res.lambda(r)[f.face] + rows(r) : rows(r);
+        }
+    }
+}
+
+// The Jacobian's share, into the blocks applyJacobianTau has just put back to
+// their tau-only values: a flux row's derivative is added, and a trace row's
+// replaces the row, tau terms and their derivatives included. Columns of a
+// Dirichlet variable's trace are left out: that trace is not an unknown.
+void SystemSolver::applyBoundaryRowJacobian(DGSoln const &Y, Time t)
+{
+    for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+    {
+        if (!problem->hasGeneralBoundary(side))
+            continue;
+        const BoundaryFace f = boundaryFace(side);
+        addBoundaryRowJacobian(Y, t, side, CG_cellwise[f.cell], H_jac_cellwise[f.cell]);
+    }
+}
+
+// See the declaration. The rows of one general end, into trace blocks the
+// caller owns.
+void SystemSolver::addBoundaryRowJacobian(DGSoln const &Y, Time t, BoundarySide side,
+                                          Matrix &CG, Matrix &H) const
+{
+    const Index blk = nVars * (k + 1);
+    const Index sigCol = 0, qCol = blk, auxCol = 3 * blk;
+    const BoundaryFace f = boundaryFace(side);
+    Interval const &I(grid[f.cell]);
+    Eigen::Matrix<double, 1, Eigen::Dynamic> phi(k + 1);
+    for (Index j = 0; j < k + 1; j++)
+        phi(j) = y.getBasis().Evaluate(I, j, f.x);
+
+    const State face = boundaryFaceState(Y, side, t);
+    const BoundaryRowJacobian J = boundaryRowJacobian(face, side, t);
+
+    for (Index r = 0; r < nVars; r++)
+    {
+        auto const &bc = problem->boundaryCondition(side, r);
+        if (!bc.isGeneral())
+            continue;
+        const Index row = 2 * r + f.side;
+        const bool trace = bc.kind == BoundaryKind::TraceRow;
+        const double scale = trace ? 1.0 : f.normal;
+        if (trace)
+        {
+            CG.row(row).setZero();
+            H.row(row).setZero();
+        }
+        for (Index j = 0; j < nVars; j++)
+        {
+            if (!problem->isBoundaryDirichlet(side, j))
+                H(row, 2 * j + f.side) += scale * J.lambda(r, j);
+            if (trace)
+                continue;
+            CG.block(row, qCol + j * (k + 1), 1, k + 1) += scale * J.q(r, j) * phi;
+            CG.block(row, sigCol + j * (k + 1), 1, k + 1) += scale * J.sigma(r, j) * phi;
+        }
+        if (!trace)
+            for (Index a = 0; a < nAux; a++)
+                CG.block(row, auxCol + a * (k + 1), 1, k + 1) += scale * J.aux(r, a) * phi;
+    }
+}
+
+// See the declaration. The sign each kind contributes, derived from where its
+// datum reaches the residual:
+//
+//   Neumann, Mixed: updateBoundaryConditions puts -c in L_global at the lower
+//     end and +c at the upper, and residual subtracts L_global, so dF/dc is
+//     +1 below and -1 above.
+//   TraceRow:  addBoundaryRows assigns the row, so dF/dc_r is d(row)/dc_r = -1.
+//   FluxRow:   it adds n * row, so dF/dc_r is -n.
+//
+// A linear row's parameter is its datum, so d(row)/dp is -1 and the kind
+// supplies the rest. A hook row's comes from the case.
+double SystemSolver::boundaryRowDp(BoundarySide side, Index var, Index pIndex, Time t) const
+{
+    const bool lower = side == BoundarySide::Lower;
+    auto const &bc = problem->boundaryCondition(side, var);
+    if (!bc.isGeneral())
+        return lower ? 1.0 : -1.0;
+
+    double dRow_dp = -1.0; // a linear row's datum is the parameter
+    if (!bc.isLinearRow())
+    {
+        Matrix out = Matrix::Zero(nVars, adjointProblem->getNp());
+        adjointProblem->dBoundaryRows_dp(side, boundaryFaceState(yJac, side, t), t, out);
+        if (out.rows() != nVars || out.cols() != adjointProblem->getNp())
+            throw std::logic_error("dBoundaryRows_dp returned a " + std::to_string(out.rows()) + "x" +
+                                   std::to_string(out.cols()) + " block; nVars x np is " +
+                                   std::to_string(nVars) + "x" + std::to_string(adjointProblem->getNp()) + ".");
+        dRow_dp = out(var, pIndex);
+    }
+    return bc.kind == BoundaryKind::TraceRow ? dRow_dp : (lower ? -1.0 : 1.0) * dRow_dp;
+}
+
+void SystemSolver::checkBoundaryRows(DGSoln const &Y, Time t) const
+{
+    for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+    {
+        if (!problem->hasGeneralBoundary(side))
+            continue;
+        const char *end = side == BoundarySide::Lower ? "lower" : "upper";
+        const State face = boundaryFaceState(Y, side, t);
+        const BoundaryRowJacobian J = boundaryRowJacobian(face, side, t);
+
+        // The traces' system as tau grows without bound: a trace row's
+        // dPsi/dlambda, and lambda_r = u_r for every other row. Singular, and
+        // some combination of the traces is fixed by nothing.
+        Matrix M = Matrix::Identity(nVars, nVars);
+        for (Index r = 0; r < nVars; r++)
+            if (problem->boundaryCondition(side, r).kind == BoundaryKind::TraceRow)
+            {
+                M.row(r) = J.lambda.row(r);
+                for (Index j = 0; j < nVars; j++)
+                    if (problem->isBoundaryDirichlet(side, j))
+                        M(r, j) = 0.0;
+            }
+        Eigen::FullPivLU<Matrix> lu(M);
+        if (lu.rank() < nVars)
+        {
+            std::string rows;
+            for (Index r = 0; r < nVars; r++)
+                if (problem->boundaryCondition(side, r).kind == BoundaryKind::TraceRow)
+                    rows += (rows.empty() ? "" : ", ") + problem->spec().variables[r].name;
+            throw std::invalid_argument(std::format(
+                "The trace rows at the {} boundary (those of {}) leave a combination of the traces there fixed by "
+                "nothing: with every other variable's trace, they are a singular system. Each trace row has to "
+                "constrain a combination that no other row at that end does.",
+                end, rows));
+        }
+
+        // Dissipativity, for an end whose every row is a linear flux row, a
+        // Mixed or a Neumann one. With the unit diffusion the sign rule is
+        // derived for, the stored sigma is -q, so a row reads
+        // A lambda + (B - D) q = c, and the boundary term of the energy identity
+        // is dissipative when sym(-(B - D)^-1 A) is positive semi-definite at
+        // the lower end and negative semi-definite at the upper.
+        bool linearFlux = true;
+        Matrix A = Matrix::Zero(nVars, nVars), B = Matrix::Zero(nVars, nVars);
+        for (Index r = 0; r < nVars && linearFlux; r++)
+        {
+            const BoundaryCondition bc = effectiveBoundaryCondition(problem->boundaryCondition(side, r));
+            if (bc.kind == BoundaryKind::Mixed)
+            {
+                A(r, r) = bc.a;
+                B(r, r) = bc.b - bc.d;
+            }
+            else if (bc.kind == BoundaryKind::FluxRow && bc.isLinearRow())
+                for (Index j = 0; j < nVars; j++)
+                {
+                    A(r, j) = bc.rowA[j];
+                    B(r, j) = bc.rowB[j] - bc.rowD[j];
+                }
+            else
+                linearFlux = false;
+        }
+        if (!linearFlux)
+            continue;
+        Eigen::FullPivLU<Matrix> luB(B);
+        if (!luB.isInvertible())
+            continue;
+        const Matrix R = -luB.solve(A);
+        const Matrix S = 0.5 * (R + R.transpose());
+        const Vector ev = Eigen::SelfAdjointEigenSolver<Matrix>(S).eigenvalues();
+        const double scale = std::max(1.0, S.cwiseAbs().maxCoeff());
+        const bool antiDissipative = side == BoundarySide::Lower ? ev.minCoeff() < -1e-12 * scale
+                                                                 : ev.maxCoeff() > 1e-12 * scale;
+        if (antiDissipative)
+            logmsg<LOG_LEVEL::WARNING>(
+                "The flux rows at the {} boundary are anti-dissipative for a unit diffusion: the symmetric part of "
+                "-(B - D)^-1 A has eigenvalues of the wrong sign (it should be {} semi-definite). A run may diverge "
+                "rather than lose accuracy; see docs/physics_interface.rst on the signs of boundary coefficients.",
+                end, side == BoundarySide::Lower ? "positive" : "negative");
     }
 }
 
@@ -2219,10 +2684,48 @@ Matrix SystemSolver::variableTimeDerivatives(DGSoln const &Ydot) const
     return dotStates.Variable();
 }
 
+// See the declaration. The same as Y.evalOnNodes() with no scalars, which is
+// what keeps a run without them what it was.
+GlobalState SystemSolver::geometryInputAt(DGSoln const &Y) const
+{
+    GlobalState states = Y.evalOnNodes();
+    if (nScalars == 0)
+        return states;
+
+    GlobalState out(nCells, k, nVars, 0, nAux);
+    out.Variable() = states.Variable();
+    out.Derivative() = states.Derivative();
+    out.Flux() = states.Flux();
+    out.Aux() = states.Aux();
+    return out;
+}
+
+// See the declaration.
+GlobalState SystemSolver::scalarStatesAt(DGSoln const &Y, PhysicsNodes const &nodes, Time tEval)
+{
+    GlobalState states = Y.evalOnNodes();
+    if (!fieldModel && !equilibriumModel)
+        return states;
+
+    // Without the superconvergent scheme the physics nodes *are* the basis
+    // nodes (physicsNodesAt), so their geometry is this geometry, already
+    // evaluated; with it they are the star nodes, and the basis nodes need a
+    // geometry of their own -- from the same equilibrium, which equilibriumAt
+    // has cached for this Y and t.
+    if (superconvergent)
+        evaluateGeometry(Y, Y.getPoints(), states, tEval);
+    else
+    {
+        states.setGeometrySlots(nGeom);
+        states.GeometryMatrix() = nodes.states.GeometryMatrix();
+    }
+    return states;
+}
+
 // See the declaration.
 GlobalState SystemSolver::fieldStatesAt(DGSoln const &Y, DGSoln const &Ydot) const
 {
-    GlobalState states = Y.evalOnNodes();
+    GlobalState states = geometryInputAt(Y);
     if (fieldModel && fieldModel->getSpec().readsTransportTimeDerivatives)
         states.setVariableDot(Ydot.evalOnNodes().Variable());
     return states;
@@ -2301,10 +2804,10 @@ void SystemSolver::assignSigmaFromFlux(DGSoln &Y, Time tEval)
 // solver cannot detect from its answers, only from its iteration counts.
 SystemSolver::PhysicsNodes
 SystemSolver::evaluatePhysicsDerivatives(DGSoln const &Y, DGSoln const &Ydot, Time tEval,
-                                         GlobalStateMatrix &dSigma_vals,
-                                         GlobalStateMatrix &dSource_vals,
-                                         GlobalStateMatrix &dAux_vals,
-                                         GlobalStateMatrix &dSourceDot_vals)
+                                         GlobalDerivativeArray &dSigma_vals,
+                                         GlobalDerivativeArray &dSource_vals,
+                                         GlobalDerivativeArray &dAux_vals,
+                                         GlobalDerivativeArray &dSourceDot_vals)
 {
     // At the residual's nodes and state -- u* on the star nodes with the
     // superconvergent scheme -- and with the geometry filled, for the same reason
@@ -2356,10 +2859,10 @@ SystemSolver::evaluatePhysicsDerivatives(DGSoln const &Y, DGSoln const &Ydot, Ti
 // no other difference between the forward solve's block and the one the
 // algebraic-derivative solve wants.
 Matrix SystemSolver::assembleCellMatrix(Index i, DGSoln const &Y,
-                                        GlobalStateMatrix &dSigma_vals,
-                                        GlobalStateMatrix &dSource_vals,
-                                        GlobalStateMatrix &dAux_vals,
-                                        GlobalStateMatrix &dSourceDot_vals, double alphaValue)
+                                        GlobalDerivativeArray &dSigma_vals,
+                                        GlobalDerivativeArray &dSource_vals,
+                                        GlobalDerivativeArray &dAux_vals,
+                                        GlobalDerivativeArray &dSourceDot_vals, double alphaValue)
 {
     Eigen::MatrixXd NLq(nVars * (k + 1), nVars * (k + 1));
     Eigen::MatrixXd NLu(nVars * (k + 1), nVars * (k + 1));
@@ -2369,7 +2872,7 @@ Matrix SystemSolver::assembleCellMatrix(Index i, DGSoln const &Y,
     Eigen::MatrixXd Sudot(nVars * (k + 1), nVars * (k + 1));
 
     // Zero width is how evaluatePhysicsDerivatives says "no variable declared
-    // sourceReadsTimeDerivatives"; GlobalStateMatrix::Variable would index an
+    // sourceReadsTimeDerivatives"; GlobalDerivativeArray::Variable would index an
     // empty m_data otherwise, since its nVars comes from the constructor rather
     // than from what was added.
     const bool haveSourceDot = dSourceDot_vals.size() > 0;
@@ -2549,10 +3052,10 @@ void SystemSolver::checkEffectiveMassMatrix(DGSoln const &Y, DGSoln const &Ydot,
     if (!problem->anySourceReadsTimeDerivatives())
         return;
 
-    GlobalStateMatrix dSigma_vals(nVars);
-    GlobalStateMatrix dSource_vals(nVars);
-    GlobalStateMatrix dAux_vals(nAux);
-    GlobalStateMatrix dSourceDot_vals(nVars);
+    GlobalDerivativeArray dSigma_vals(nVars);
+    GlobalDerivativeArray dSource_vals(nVars);
+    GlobalDerivativeArray dAux_vals(nAux);
+    GlobalDerivativeArray dSourceDot_vals(nVars);
 
     evaluatePhysicsDerivatives(Y, Ydot, tEval, dSigma_vals, dSource_vals, dAux_vals,
                                dSourceDot_vals);
@@ -2646,43 +3149,65 @@ void SystemSolver::checkEffectiveMassMatrix(DGSoln const &Y, DGSoln const &Ydot,
 // The scalar coupling, as the case reports it. See the declaration.
 SystemSolver::ScalarCouplingDerivatives
 SystemSolver::evaluateScalarCoupling(DGSoln const &Y, DGSoln const &Ydot,
-                                     PhysicsNodes const &nodes, Time tEval)
+                                     PhysicsNodes const &nodes, Time tEval,
+                                     GlobalDerivativeArray const *dSource)
 {
     ScalarCouplingDerivatives out;
 
     // The N_HDG_DOF x N_Scalar matrix v, which contains the effect of the scalars
     // on the main variables (through the sources. nothing else is allowed to
     // depend on scalars), one block of rows per cell.
-    //
-    // dS/dmu at every physics node in one call, which the case may answer from
-    // one evaluation (a vectorised case); the default asks dSources_dScalars at
-    // each node. The nodes are the residual's own, clamped and with their
-    // geometry, so both schemes read the states the sources were evaluated at.
-    std::vector<Matrix> dSdmu(nVars, Matrix::Zero(nScalars, static_cast<Index>(nodes.points.size())));
-    problem->ComputeSourceScalarDerivatives(dSdmu, nodes.states, nodes.points, tEval);
     out.v.reserve(nCells);
     for (Index i = 0; i < nCells; ++i)
     {
         Matrix v_tmp(nVars * U_DOF, nScalars);
-        dSources_dScalars_Mat(v_tmp, dSdmu, i);
+        dSources_dScalars_Mat(v_tmp, nodes, dSource, i, tEval);
         out.v.push_back(std::move(v_tmp));
     }
 
     // dG_s/d(state) and dG_s/d(state_dot), from which w -- the Jacobian of the
     // scalars with respect to the other variables -- and the scalar-scalar
-    // coupling matrix N are built.
-    out.dG = GlobalStateMatrix(nScalars);
-    out.dGdot = GlobalStateMatrix(nScalars);
+    // coupling matrix N are built. With a source of geometry attached the state
+    // carries geometry, and dG_s/d(state) has geometry rows for the case to
+    // report dG_s/d(geometry) in; dG_s/d(state_dot) has none, since nothing
+    // reads a geometry's time derivative.
+    out.dG = FunctionalDerivativeArray(nScalars);
+    out.dGdot = FunctionalDerivativeArray(nScalars);
     for (Index s = 0; s < nScalars; s++)
     {
-      out.dG.add(nCells, k, nVars, nScalars, nAux);
+      out.dG.add(nCells, k, nVars, nScalars, nAux, nGeom);
       out.dGdot.add(nCells, k, nVars, nScalars, nAux);
     }
 
-    problem->ScalarGPrime(out.dG, out.dGdot, Y.evalOnNodes(), Ydot.evalOnNodes(),
+    problem->ScalarGPrime(out.dG, out.dGdot, scalarStatesAt(Y, nodes, tEval), Ydot.evalOnNodes(),
                           Y.getPoints(),
                           integrator.integrationWeights(Y.getBasis(), grid),
                           integrator.phiBoundary(Y.getBasis(), grid), tEval);
+
+    // The scalar rows' coupling through the geometry, (nScalars, nGeom N(k+1)),
+    // column p nGeom + slot for basis node p -- the order the geometry increment
+    // takes at tier 1. Only where the Jacobian carries a coupling: at tier 0 the
+    // geometry is held fixed across a Newton step, for these rows as for the
+    // transport rows.
+    if (fieldModel || reducedCoupling())
+    {
+        const Index nPoints = nCells * (k + 1);
+        out.dGdGeometry = Matrix::Zero(nScalars, nGeom * nPoints);
+        for (Index s = 0; s < nScalars; ++s)
+        {
+            Matrix const &g = out.dG[s].GeometryMatrix();
+            // A hook that replaced the GlobalState it was handed with one of
+            // another shape has said nothing this can read; refused rather than
+            // read as zero, which would be a missing block nothing reports.
+            if (g.rows() != nGeom || g.cols() != nPoints)
+                throw std::logic_error(std::format(
+                    "ScalarGPrime returned dG for scalar {} with a ({}, {}) geometry block where ({}, {}) "
+                    "was handed to it: dG_s/d(geometry) is reported in the geometry rows of the dG "
+                    "it is given, one per slot, one column per basis node.",
+                    s, g.rows(), g.cols(), nGeom, nPoints));
+            out.dGdGeometry.row(s) = Eigen::Map<const Vector>(g.data(), g.size()).transpose();
+        }
+    }
     return out;
 }
 
@@ -2720,23 +3245,87 @@ void SystemSolver::applyScalarCoupling(ScalarCouplingDerivatives const &d, doubl
     }
 }
 
+namespace
+{
+// The name of what row `row` of a derivative's `block` is the derivative in:
+// d(...)/d(u of Density), d(...)/d(aux AmbipolarPhi). A block that is not one
+// of the spec's (geometry, a field) is named by index.
+std::string columnName(SystemSpec const &spec, char const *block, Index row)
+{
+    const std::string_view b = block;
+    auto named = [&](auto const &list) -> std::string
+    { return row >= 0 && row < static_cast<Index>(list.size()) ? list[row].name : std::to_string(row); };
+    if (b == "u" || b == "q" || b == "sigma" || b == "udot")
+        return std::format("{} of {}", b, named(spec.variables));
+    if (b == "aux")
+        return std::format("aux {}", named(spec.aux));
+    if (b == "scalars")
+        return std::format("scalar {}", named(spec.scalars));
+    return std::format("{} {}", b, row);
+}
+
+// Throws NonFiniteJacobian when `d` -- one derivative array the case returned,
+// element i the derivative of `rowOf(i)` -- holds an entry that is not finite.
+// One allFinite pass per array on the route that works; the search for where
+// only on the one that does not.
+template <class Array, class RowName>
+void requireFinite(Array const &d, SystemSpec const &spec, RowName rowOf,
+                   std::vector<Position> const &points)
+{
+    const auto bad = d.firstNonFinite();
+    if (!bad)
+        return;
+    auto const &[i, where] = *bad;
+    const std::string at = where.point >= 0 && where.point < static_cast<Index>(points.size())
+                               ? std::format(" at x = {:g} (node {})", points[where.point], where.point)
+                               : std::string{};
+    throw NonFiniteJacobian(std::format(
+        "The case returned a derivative that is not finite: d({})/d({}){}. The state is "
+        "outside the case's domain there, though its residual may still be finite.",
+        rowOf(i), columnName(spec, where.block, where.row), at));
+}
+} // namespace
+
 void SystemSolver::updateMatricesForJacSolve()
 {
     ++nJacBuilds;
     updateBoundaryConditions(jt);
     // We know where the jacobian is to be evaluated -- yJac
     // std::cerr << "Updating Jacobian at t=" << jt << std::endl;
-    GlobalStateMatrix dSigma_vals(nVars);
-    GlobalStateMatrix dSource_vals(nVars);
-    GlobalStateMatrix dAux_vals(nAux);
+    GlobalDerivativeArray dSigma_vals(nVars);
+    GlobalDerivativeArray dSource_vals(nVars);
+    GlobalDerivativeArray dAux_vals(nAux);
     // Zero-width unless some variable asked, which is what assembleCellMatrix
-    // reads as "there is no dS/d(udot) block": GlobalStateMatrix takes its width
+    // reads as "there is no dS/d(udot) block": GlobalDerivativeArray takes its width
     // from the constructor rather than from what was added to it.
-    GlobalStateMatrix dSourceDot_vals(problem->anySourceReadsTimeDerivatives() ? nVars : 0);
+    GlobalDerivativeArray dSourceDot_vals(problem->anySourceReadsTimeDerivatives() ? nVars : 0);
 
     const PhysicsNodes nodes =
         evaluatePhysicsDerivatives(yJac, dydtJac, jt, dSigma_vals, dSource_vals, dAux_vals,
                                    dSourceDot_vals);
+
+    // A derivative that is not finite is refused here, before tau or a
+    // factorisation reads it. Downstream it need not even show: the reference
+    // BLAS skips a column whose multiplier is zero, so a NaN can vanish from
+    // the correction, and a Newton solve then converges, on its correction, at
+    // a state whose residual is not small. Checked once per build on what the
+    // case returned -- each check is one pass over an array the case has just
+    // spent a whole evaluation filling -- and not on anything the solver
+    // computes from it, which cannot be non-finite from finite inputs except
+    // by overflow.
+    {
+        auto const &spec = problem->spec();
+        auto variable = [&](std::string_view what)
+        {
+            return [&spec, what](Index i) { return std::format("{} of {}", what, spec.variables[i].name); };
+        };
+        requireFinite(dSigma_vals, spec, variable("flux"), nodes.points);
+        requireFinite(dSource_vals, spec, variable("source"), nodes.points);
+        requireFinite(dSourceDot_vals, spec, variable("source"), nodes.points);
+        requireFinite(dAux_vals, spec,
+                      [&spec](Index a) { return std::format("aux constraint {}", spec.aux[a].name); },
+                      nodes.points);
+    }
 
     // tau at the state the Jacobian is built from, and d tau / dy, into MBlocks
     // and the trace blocks before either is read. Under a frozen tau the blocks
@@ -2766,7 +3355,14 @@ void SystemSolver::updateMatricesForJacSolve()
         }
         if (tauRefreshedPerJacobian())
             freezeTauAt(yJac, jt);
+        // A general end adds its rows' derivatives to the trace blocks below,
+        // so they are put back to their tau-only values first, as the two
+        // branches above do: applying the held tau again, with no derivative,
+        // is exactly what they hold already.
+        if (problem->hasGeneralBoundary())
+            applyJacobianTau(tauJac);
     }
+    applyBoundaryRowJacobian(yJac, jt);
 
     // Cell-independent: iteration i reads MBlocks[i] and grid[i] and writes only
     // MXSolvers[i]. The quadrature `assembleCellMatrix` reaches through
@@ -2793,14 +3389,28 @@ void SystemSolver::updateMatricesForJacSolve()
           w_map.emplace_back(nVars, grid, k, N_VGetArrayPointer(w[i]), nScalars, nAux, nField);
       }
 
-      scalarCoupling = evaluateScalarCoupling(yJac, dydtJac, nodes, jt);
+      scalarCoupling = evaluateScalarCoupling(yJac, dydtJac, nodes, jt, &dSource_vals);
+      {
+          auto const &spec = problem->spec();
+          const std::vector<Position> basisNodes = yJac.getPoints();
+          requireFinite(scalarCoupling.dG, spec,
+                        [&spec](Index s) { return std::format("scalar constraint {}", spec.scalars[s].name); },
+                        basisNodes);
+          requireFinite(scalarCoupling.dGdot, spec,
+                        [&spec](Index s) { return std::format("scalar constraint {}, by rates,", spec.scalars[s].name); },
+                        basisNodes);
+      }
       applyScalarCoupling(scalarCoupling, alpha, v_map, w_map, N_global);
     }
 
     // Kept, so that an adjoint solve can assemble the same blocks again --
     // transposed, at alpha = 0 -- without asking the case for any of them.
     // Moved rather than copied: nothing above reads them again.
+    // Invalid until the last block is in: a build that throws part of the way
+    // (NonFiniteJacobian from the field rows) must not leave a record whose
+    // state says it is this one.
     PhysicsDerivatives &rec = jacobianDerivatives;
+    rec.valid = false;
     rec.state.assign(yJac.data(), yJac.data() + yJac.getDoF());
     rec.t = jt;
     rec.alpha = alpha;
@@ -2814,7 +3424,17 @@ void SystemSolver::updateMatricesForJacSolve()
     if (fieldModel)
     {
         rec.stateDot.assign(dydtJac.data(), dydtJac.data() + dydtJac.getDoF());
-        rec.field = evaluateFieldCoupling(yJac, dydtJac, nodes, jt);
+        rec.field = evaluateFieldCoupling(yJac, dydtJac, nodes, jt, rec.scalar);
+        {
+            auto const &spec = problem->spec();
+            const std::vector<Position> basisNodes = yJac.getPoints();
+            auto row = [](Index m) { return std::format("field row {}", m); };
+            requireFinite(rec.field.dR, spec, row, basisNodes);
+            requireFinite(rec.field.dRdot, spec, row, basisNodes);
+            if (!rec.field.dRdpsi.allFinite() || !rec.field.dRddpsidt.allFinite())
+                throw NonFiniteJacobian("The field model returned a derivative in its own unknowns "
+                                        "(dR/dpsi or dR/d(psi')) that is not finite.");
+        }
         applyFieldCoupling(rec.field, alpha);
         fieldBlocksHoldAdjoint = false;
     }
@@ -2822,7 +3442,7 @@ void SystemSolver::updateMatricesForJacSolve()
     {
         // Tier 1: the forward solve's blocks, and the record's copy of them for
         // an adjoint to transpose without asking the case again.
-        reducedBlocks = buildReducedBlocks(yJac, nodes, jt);
+        reducedBlocks = buildReducedBlocks(yJac, nodes, jt, rec.scalar);
         rec.reduced = reducedBlocks;
     }
     rec.valid = true;
@@ -2831,12 +3451,13 @@ void SystemSolver::updateMatricesForJacSolve()
 // See the declaration. The equilibrium at Y is already solved -- filling the
 // nodes' geometry asked for it -- and A_g comes from the same response A1 is
 // built from, with no chain through dGeometry/dpsi.
-SystemSolver::ReducedBlocks SystemSolver::buildReducedBlocks(DGSoln const &Y, PhysicsNodes const &nodes, Time tEval)
+SystemSolver::ReducedBlocks SystemSolver::buildReducedBlocks(DGSoln const &Y, PhysicsNodes const &nodes, Time tEval,
+                                                             ScalarCouplingDerivatives const &scalar)
 {
     ReducedBlocks b;
     equilibriumAt(Y, tEval);
     b.eq = equilibriumCache.eq;
-    b.states = std::make_shared<GlobalState const>(Y.evalOnNodes());
+    b.states = std::make_shared<GlobalState const>(geometryInputAt(Y));
     b.inputPoints = Y.getPoints();
     b.weights = integrator.integrationWeights(Y.getBasis(), grid);
     b.physicsPoints = nodes.points;
@@ -2847,9 +3468,22 @@ SystemSolver::ReducedBlocks SystemSolver::buildReducedBlocks(DGSoln const &Y, Ph
     for (Index i = 0; i < nCells; ++i)
         dPhysics_dGeometry_Mat(b.Ag[i], Y, response, i);
 
-    const Eigen::Index nPoints = static_cast<Eigen::Index>(nodes.points.size());
+    // The scalar rows' A_g, and where the coupling variable has to carry the
+    // geometry for them: the scalar constraints read it at the basis nodes,
+    // which are the physics nodes unless the scheme is superconvergent. Only
+    // when some constraint reads the geometry at all -- otherwise the coupling
+    // variable is exactly the transport rows'.
+    b.couplingPoints = b.physicsPoints;
+    if (scalar.dGdGeometry.size() > 0 && !scalar.dGdGeometry.isZero(0.0))
+    {
+        b.scalarAg = scalar.dGdGeometry;
+        if (superconvergent)
+            b.couplingPoints.insert(b.couplingPoints.end(), b.inputPoints.begin(), b.inputPoints.end());
+    }
+
+    const Eigen::Index nPoints = static_cast<Eigen::Index>(b.couplingPoints.size());
     Matrix g = Matrix::Zero(nGeom, nPoints);
-    equilibriumModel->Geometry(g, *b.eq, nodes.points);
+    equilibriumModel->Geometry(g, *b.eq, b.couplingPoints);
     b.geometryWeights.resize(nGeom * nPoints);
     for (Index slot = 0; slot < nGeom; ++slot)
     {
@@ -3345,21 +3979,29 @@ SystemSolver::CouplingOperator SystemSolver::fieldCouplingOperator(N_Vector res_
 }
 
 // Tier 1's is the geometry increment at every physics node: C = A_g, c0 = 0,
-// L = G' P. There is no field block to write.
+// L = G' P. There is no field block to write. With global scalars whose
+// constraints read the geometry the scalar rows are coupled too, C's scalar rows
+// being their A_g at the basis nodes: there c is the geometry at the physics
+// nodes, followed -- under the superconvergent scheme, where those are the star
+// nodes -- by the geometry at the basis nodes (ReducedBlocks::couplingPoints).
 SystemSolver::CouplingOperator SystemSolver::reducedCouplingOperator()
 {
     if (!reducedBlocks.valid)
         throw std::logic_error("A reduced coupled solve was asked for before any Jacobian build at tier 1.");
     CouplingOperator op;
     const Index m = reducedBlocks.nPerCell();
-    op.n = nCells * m;
-    op.subtractRows = [this, m](Vector const &c, N_Vector work)
+    op.n = nGeom * static_cast<Index>(reducedBlocks.couplingPoints.size());
+    const Index nScalarValues = static_cast<Index>(reducedBlocks.scalarAg.cols());
+    op.subtractRows = [this, m, nScalarValues](Vector const &c, N_Vector work)
     {
         VectorWrapper w(N_VGetArrayPointer(work), N_VGetLength(work));
         for (Index i = 0; i < nCells; ++i)
             w.segment(i * localDOF, localDOF) -= reducedBlocks.Ag[i] * c.segment(i * m, m);
+        if (nScalarValues > 0)
+            DGSoln(nVars, grid, k, N_VGetArrayPointer(work), nScalars, nAux, nField).Scalars() -=
+                reducedBlocks.scalarAg * c.tail(nScalarValues);
     };
-    op.linear = [this](N_Vector dx) { return reducedResponse(dx); };
+    op.linear = [this](N_Vector dx) { return reducedResponseAt(dx, reducedBlocks.couplingPoints); };
     op.affine = op.linear;
     op.constant = [n = op.n]() { return Vector(Vector::Zero(n)); };
     op.writeField = [](Vector const &, N_Vector) {};
@@ -3368,17 +4010,23 @@ SystemSolver::CouplingOperator SystemSolver::reducedCouplingOperator()
     return op;
 }
 
-// See the declaration. The increment at the basis nodes is exactly the input
-// space Solve reads -- the nodal basis makes P a reshaping -- so dp is the
-// increment's own coefficients, every component.
 Vector SystemSolver::reducedResponse(N_Vector dx)
 {
+    return reducedResponseAt(dx, reducedBlocks.physicsPoints);
+}
+
+// See the declaration. The increment at the basis nodes is exactly the input
+// space Solve reads -- the nodal basis makes P a reshaping -- so dp is the
+// increment's own coefficients, every component but the scalars, which are no
+// part of the input (geometryInputAt).
+Vector SystemSolver::reducedResponseAt(N_Vector dx, std::vector<Position> const &points)
+{
     const DGSoln view(nVars, grid, k, N_VGetArrayPointer(dx), nScalars, nAux, nField);
-    const GlobalState dp = view.evalOnNodes();
-    const Eigen::Index nPoints = static_cast<Eigen::Index>(reducedBlocks.physicsPoints.size());
+    const GlobalState dp = geometryInputAt(view);
+    const Eigen::Index nPoints = static_cast<Eigen::Index>(points.size());
     Matrix dg = Matrix::Zero(nGeom, nPoints);
     equilibriumModel->applyResponse(dg, *reducedBlocks.eq, *reducedBlocks.states, dp, reducedBlocks.inputPoints,
-                                    reducedBlocks.weights, reducedBlocks.t, reducedBlocks.physicsPoints);
+                                    reducedBlocks.weights, reducedBlocks.t, points);
     ++reducedResponses;
     return Eigen::Map<const Vector>(dg.data(), dg.size());
 }
@@ -3831,12 +4479,15 @@ int SystemSolver::residual(sunrealtype tres, N_Vector Y, N_Vector dYdt, N_Vector
     auto values = problem->ComputePhysics(states, points, tres);
 
     assembleTransportResidual(Y_h, dYdt_h, values, res);
+    addBoundaryRows(Y_h, tres, res);
 
     if (nScalars > 0)
     {
         // Sampled once for all the scalars, not once each: evalOnNodes walks
-        // every cell and node, and the scalars all see the same state.
-        const GlobalState scalarStates = Y_h.evalOnNodes();
+        // every cell and node, and the scalars all see the same state -- with
+        // the geometry at the basis nodes, which a constraint integrating over
+        // the device reads (a mirror's V').
+        const GlobalState scalarStates = scalarStatesAt(Y_h, nodes, tres);
         const GlobalState scalarStates_dt = dYdt_h.evalOnNodes();
         const Vector &weights = integrator.integrationWeights(Y_h.getBasis(), grid);
         const Matrix &phiBoundary = integrator.phiBoundary(Y_h.getBasis(), grid);
@@ -3973,10 +4624,14 @@ void SystemSolver::explicitTimeDerivative(DGSoln const &Y_h, DGSoln const &dYdt_
     // `out` arrives zeroed, as residual()'s does: the trace rows accumulate.
     assembleTransportResidual(zero, zero, values, out);
     assembleBoundaryData(tEval, false);
+    // A general end's rows are not linear in the state, so their d/dt is taken
+    // at the state itself rather than read off the zero-state assembly.
+    addBoundaryRows(Y_h, tEval, out, true);
 
     if (nScalars > 0)
     {
-        const GlobalState scalarStates = Y_h.evalOnNodes();
+        // At fixed state, geometry included: the residual's own scalar states.
+        const GlobalState scalarStates = scalarStatesAt(Y_h, nodes, tEval);
         const GlobalState scalarStates_dt = dYdt_h.evalOnNodes();
         const Vector &weights = integrator.integrationWeights(Y_h.getBasis(), grid);
         const Matrix &phiBoundary = integrator.phiBoundary(Y_h.getBasis(), grid);
@@ -4032,9 +4687,9 @@ SystemSolver::adjointDerivativesAt(DGSoln const &Y, DGSoln const &Ydot, Time tEv
 
     PhysicsDerivatives &rec = adjointDerivatives;
     const Index derivK = superconvergent ? k + 1 : k;
-    rec.dSigma = GlobalStateMatrix(nVars);
-    rec.dSource = GlobalStateMatrix(nVars);
-    rec.dAux = GlobalStateMatrix(nAux);
+    rec.dSigma = GlobalDerivativeArray(nVars);
+    rec.dSource = GlobalDerivativeArray(nVars);
+    rec.dAux = GlobalDerivativeArray(nAux);
     for (Index var = 0; var < nVars; var++)
     {
         rec.dSigma.add(nCells, derivK, nVars, nScalars, nAux);
@@ -4047,18 +4702,21 @@ SystemSolver::adjointDerivativesAt(DGSoln const &Y, DGSoln const &Ydot, Time tEv
                                        nodes.points, tEval);
     zeroClampedDerivatives(nodes, rec.dSigma, rec.dSource, rec.dAux);
 
-    if (fieldModel)
-    {
-        rec.stateDot.assign(Ydot.data(), Ydot.data() + Ydot.getDoF());
-        rec.field = evaluateFieldCoupling(Y, Ydot, nodes, tEval);
-    }
+    // The scalars' first: the field's and tier 1's blocks carry the scalar
+    // rows' coupling through the geometry, which is read out of them.
+    rec.scalar = {};
     if (nScalars > 0)
     {
         rec.stateDot.assign(Ydot.data(), Ydot.data() + Ydot.getDoF());
-        rec.scalar = evaluateScalarCoupling(Y, Ydot, nodes, tEval);
+        rec.scalar = evaluateScalarCoupling(Y, Ydot, nodes, tEval, &rec.dSource);
+    }
+    if (fieldModel)
+    {
+        rec.stateDot.assign(Ydot.data(), Ydot.data() + Ydot.getDoF());
+        rec.field = evaluateFieldCoupling(Y, Ydot, nodes, tEval, rec.scalar);
     }
     if (reducedCoupling())
-        rec.reduced = buildReducedBlocks(Y, nodes, tEval);
+        rec.reduced = buildReducedBlocks(Y, nodes, tEval, rec.scalar);
 
     rec.state.assign(Y.data(), Y.data() + Y.getDoF());
     rec.t = tEval;
@@ -4245,6 +4903,8 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
         throw std::logic_error("No adjoint can be solved with an equilibrium coupled as a black box "
                                "(FieldCoupling = \"consistent\"): it supplies no derivatives through the "
                                "field. Couple it (\"reduced\") or the field model (\"coupled\").");
+    if (nScalars > 0 && (fieldModel || equilibriumModel))
+        throw std::logic_error(scalarGeometryAdjointRefusal());
     if (reducedCoupling() && !src.reduced.valid)
         throw std::logic_error("The derivatives the adjoint operator is assembled from carry no tier-1 "
                                "blocks: whatever recorded them has to build them beside the transport "
@@ -4262,9 +4922,21 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
     Ag_transpose_cellwise.clear();
     adjointMXSolvers.resize(nCells);
 
-    GlobalStateMatrix &dSigma_vals = src.dSigma;
-    GlobalStateMatrix &dSource_vals = src.dSource;
-    GlobalStateMatrix &dAux_vals = src.dAux;
+    // A general end's rows live in neither the static trace blocks nor,
+    // reliably, in the forward Jacobian's copies: this function is reached from
+    // a fresh adjointDerivativesAt, with no updateMatricesForJacSolve in
+    // between, so CG_cellwise and H_jac_cellwise may hold the derivatives of
+    // whatever state the last Newton step saw. The rows are therefore applied
+    // here, at yJac and jt, the state the rest of this operator is built at.
+    // H_cellwise is copied rather than written through: it is the residual's,
+    // and the forward path reads it.
+    adjoint_H_cellwise.clear();
+    if (problem->hasGeneralBoundary())
+        adjoint_H_cellwise = H_cellwise;
+
+    GlobalDerivativeArray &dSigma_vals = src.dSigma;
+    GlobalDerivativeArray &dSource_vals = src.dSource;
+    GlobalDerivativeArray &dAux_vals = src.dAux;
 
     // M is remade from the derivative blocks rather than read back out of the
     // forward factorisation: that one is of MX at the build's alpha, and the
@@ -4463,6 +5135,15 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
         CG_vec.block(0, 0, 2 * nVars, nVars * (k + 1)) = Csigma_cellwise[i];
         CG_vec.block(0, nVars * (k + 1), 2 * nVars, nVars * (k + 1)) = Cq_cellwise[i];
         CG_vec.block(0, 2 * nVars * (k + 1), 2 * nVars, nVars * (k + 1)) = G;
+
+        // The transposed twin of applyBoundaryRowJacobian: a general end whose
+        // boundary cell is this one adds its rows' derivatives to CG and to the
+        // adjoint's own H before either is transposed. With one cell both ends
+        // land here, which is why this is a loop and not an if.
+        for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+            if (problem->hasGeneralBoundary(side) &&
+                boundaryFace(side).cell == static_cast<Index>(i))
+                addBoundaryRowJacobian(yJac, jt, side, CG_vec, adjoint_H_cellwise[i]);
 
         adjoint_CGBlocks.emplace_back(CG_vec.transpose());
 
@@ -4670,7 +5351,10 @@ void SystemSolver::factoriseAdjointTrace()
     {
         adjoint_SQU_0[i] = adjointMXSolvers[i].solve(adjoint_CGBlocks[i]);
 
-        const Matrix K_cell = H_cellwise[i].transpose() - adjoint_CEBlocks[i] * adjoint_SQU_0[i];
+        // assembleAdjointOperator fills adjoint_H_cellwise only where some end
+        // is general; without one this is H_cellwise, as it has always been.
+        Matrix const &H = adjoint_H_cellwise.empty() ? H_cellwise[i] : adjoint_H_cellwise[i];
+        const Matrix K_cell = H.transpose() - adjoint_CEBlocks[i] * adjoint_SQU_0[i];
 
         scatterTraceBlock(adjoint_K_banded, i, K_cell);
     }
@@ -4756,8 +5440,8 @@ void SystemSolver::transposeFieldCoupling()
         // forwards is one N_VDotProd, but the transposed solve reads it cell by
         // cell and so cannot see anything past the cellwise blocks. Nothing can
         // put something there today -- FieldResidualPrime is handed a
-        // GlobalState, which has no trace slot, and a field model alongside
-        // global scalars is refused in setFieldModel -- but "nothing can" is
+        // GlobalState, which has no trace slot and no scalars
+        // (geometryInputAt), and its field entries are B's -- but "nothing can" is
         // exactly the assumption that goes stale silently, and the cost of
         // being wrong is a dropped term in the gradient with a good G. So check.
         const VectorWrapper row(N_VGetArrayPointer(a2[f]), N_VGetLength(a2[f]));
@@ -4784,14 +5468,24 @@ void SystemSolver::transposeFieldCoupling()
     }
 }
 
+// See the declaration.
+std::string SystemSolver::scalarGeometryAdjointRefusal()
+{
+    return "No adjoint can be solved for a system with global scalars and a field or equilibrium "
+           "model: the coupled adjoint solves do not border the scalars, and the bordered one does not "
+           "couple the field, so either would drop the share of the gradient that crosses between them "
+           "with G itself correct. Run the forward problem, or the adjoint without the scalars or "
+           "without the field.";
+}
+
 // J^T z = dG/dy. Without a field model this is the transposed transport solve
 // and nothing else, which is what keeps every existing adjoint run what it was.
 void SystemSolver::solveAdjointState()
 {
     ++nAdjointSolves;
 
-    // setFieldModel refuses a field model alongside global scalars, so the two
-    // borders never meet.
+    // A source of geometry alongside global scalars is refused for the adjoint
+    // (initialize, assembleAdjointOperator), so the two borders never meet.
     if (nScalars > 0)
     {
         solveBorderedAdjoint();
@@ -5498,8 +6192,8 @@ SystemSolver::AdjointParameterDerivatives SystemSolver::adjointParameterDerivati
     // State::geom exactly as SigmaFn does. Without the geometry the adjoint's F_p
     // is the derivative of a different function from the one the solver
     // converged, and the symptom is a plausible wrong gradient beside a correct G.
-    AdjointParameterDerivatives dFdp{physicsNodesAt(y, jt), GlobalStateMatrix(nVars),
-                                     GlobalStateMatrix(nVars), GlobalStateMatrix(nAux), {}, {}};
+    AdjointParameterDerivatives dFdp{physicsNodesAt(y, jt), GlobalDerivativeArray(nVars),
+                                     GlobalDerivativeArray(nVars), GlobalDerivativeArray(nAux), {}, {}};
     std::vector<Position> const &points = dFdp.nodes.points;
     GlobalState const &states = dFdp.nodes.states;
 
@@ -5595,9 +6289,9 @@ void SystemSolver::accumulateAdjointGradients(Index gIndex)
 // own the sequence is init, zero, solve, accumulate, and the block stays zeroed.
 void SystemSolver::accumulateAdjointGradients(Index gIndex, AdjointParameterDerivatives &dFdp)
 {
-    GlobalStateMatrix &dSigmadp = dFdp.dSigmadp;
-    GlobalStateMatrix &dSourcedp = dFdp.dSourcedp;
-    GlobalStateMatrix &dAuxdp = dFdp.dAuxdp;
+    GlobalDerivativeArray &dSigmadp = dFdp.dSigmadp;
+    GlobalDerivativeArray &dSourcedp = dFdp.dSourcedp;
+    GlobalDerivativeArray &dAuxdp = dFdp.dAuxdp;
 
     // The explicit half, dG/dp|explicit, seeded here rather than for every
     // objective before the loop. An objective owns its own rows of G_p and
@@ -5690,35 +6384,52 @@ void SystemSolver::accumulateAdjointGradients(Index gIndex, AdjointParameterDeri
                 // column summed over nodes.
                 if (I.x_l == grid.lowerBoundary() && adjointProblem->computeLowerBoundarySensitivity(var, pIndex))
                 {
+                    // A datum that does not reach the residual through RF_cellwise has
+                    // nothing to put in F_p, which spans the cell block alone. It
+                    // reaches the trace row instead, so its term pairs with z_lambda
+                    // and is accumulated below rather than here. updateBoundaryConditions
+                    // puts -c in L_global at this end (SystemSolver.cpp, "Neumann and
+                    // Mixed: the datum") and residual subtracts L_global, so dF/dc is +1.
                     if (!problem->isLowerBoundaryDirichlet(var))
-                        throw std::logic_error(
-                            "Adjoint parameter " + std::to_string(pIndex) + " is declared a lower "
-                            "boundary sensitivity for variable '" + problem->getVariableName(var) +
-                            "', whose lower boundary is not Dirichlet. Only a Dirichlet datum has a "
-                            "derivative here: a Neumann or Mixed one enters through L_global in the "
-                            "trace row, which F_p does not represent.");
-                    for (Eigen::Index j = 0; j < k + 1; j++)
                     {
-                        // The two terms updateBoundaryConditions puts in RF_cellwise,
-                        // which residual subtracts: < g_D , v . n > with n = -1 in the
-                        // q rows, and < tau g_D, w > in the u rows. This used to be
-                        // +phi_j alone -- the q term with the sign of the upper end and
-                        // no tau term -- which python/Tests/test_boundary_sensitivity.py
-                        // measured as dG/dg_L = -1.800151 against 1.8.
-                        F_p(nVars * (k + 1) + j + var * (k + 1), 0) -= y.getBasis().Evaluate(I, j, I.x_l);
-                        F_p(2 * nVars * (k + 1) + j + var * (k + 1), 0) -= y.getBasis().Evaluate(I, j, I.x_l) * tauRes(var, 2 * i);
+                        if (spatial)
+                            throw std::logic_error(
+                                "Adjoint parameter " + std::to_string(pIndex) + " is both spatial and a "
+                                "lower boundary sensitivity for variable '" + problem->getVariableName(var) +
+                                "'. A boundary datum is one number, not a field.");
+                        G_p(gIndex, pIndex) -=
+                            adjoint_lambdas(var * (nCells + 1)) * boundaryRowDp(BoundarySide::Lower, var, pIndex, jt);
+                    }
+                    else
+                    {
+                        for (Eigen::Index j = 0; j < k + 1; j++)
+                        {
+                            // The two terms updateBoundaryConditions puts in RF_cellwise,
+                            // which residual subtracts: < g_D , v . n > with n = -1 in the
+                            // q rows, and < tau g_D, w > in the u rows. This used to be
+                            // +phi_j alone -- the q term with the sign of the upper end and
+                            // no tau term -- which python/Tests/test_boundary_sensitivity.py
+                            // measured as dG/dg_L = -1.800151 against 1.8.
+                            F_p(nVars * (k + 1) + j + var * (k + 1), 0) -= y.getBasis().Evaluate(I, j, I.x_l);
+                            F_p(2 * nVars * (k + 1) + j + var * (k + 1), 0) -= y.getBasis().Evaluate(I, j, I.x_l) * tauRes(var, 2 * i);
+                        }
                     }
                 }
 
                 if (I.x_u == grid.upperBoundary() && adjointProblem->computeUpperBoundarySensitivity(var, pIndex))
                 {
+                    // As at the lower end, but L_global carries +c here, so dF/dc is -1.
                     if (!problem->isUpperBoundaryDirichlet(var))
-                        throw std::logic_error(
-                            "Adjoint parameter " + std::to_string(pIndex) + " is declared an upper "
-                            "boundary sensitivity for variable '" + problem->getVariableName(var) +
-                            "', whose upper boundary is not Dirichlet. Only a Dirichlet datum has a "
-                            "derivative here: a Neumann or Mixed one enters through L_global in the "
-                            "trace row, which F_p does not represent.");
+                    {
+                        if (spatial)
+                            throw std::logic_error(
+                                "Adjoint parameter " + std::to_string(pIndex) + " is both spatial and an "
+                                "upper boundary sensitivity for variable '" + problem->getVariableName(var) +
+                                "'. A boundary datum is one number, not a field.");
+                        G_p(gIndex, pIndex) -=
+                            adjoint_lambdas(var * (nCells + 1) + nCells) * boundaryRowDp(BoundarySide::Upper, var, pIndex, jt);
+                        continue; // nothing follows in this loop body; kept explicit
+                    }
                     for (Eigen::Index j = 0; j < k + 1; j++)
                     {
                         // < g_D , v . n > ~= g_D( x_1 ) * phi_j( x_1 ) * ( n_x = +1 )
@@ -6039,7 +6750,7 @@ int SystemSolver::getErrorWeights(N_Vector y_sundials, N_Vector ewt_sundials)
                 double dS = maxQ[v] > 0.0 ? dQ * maxS[v] / maxQ[v] : dQ;
                 if (localKappa)
                 {
-                    GlobalState const &dSigma = jacobianDerivatives.dSigma[v];
+                    GlobalStateDerivative const &dSigma = jacobianDerivatives.dSigma[v];
                     double worst = 0.0;
                     for (Index j = 0; j < nPhys; ++j)
                     {

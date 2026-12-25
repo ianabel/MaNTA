@@ -190,7 +190,9 @@ def test_the_jax_adjoint_differentiates_aux_by_its_parameters():
 
     assert len(aux) == system.nAux
     # One parameter, D, and G = a - D u^2, so dG/dD = -u^2 at each point.
-    assert np.asarray(aux[0].D).ravel() == pytest.approx(-(U**2))
+    # one row per parameter, in getName order: row 0 is D
+    assert adjoint.getName(0) == "D"
+    assert np.asarray(aux[0])[0] == pytest.approx(-(U**2))
 
 
 def test_the_shifted_decorator_converts_the_state_not_the_extra_argument():

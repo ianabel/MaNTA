@@ -12,7 +12,7 @@
 //    source at each physics node is -z^T dF/dGamma, one column of the test-space
 //    projection. A sign or operator error in it is invisible to every aggregate,
 //    so it is checked against finite differences of G under a perturbation of
-//    one node at a time -- and the check is guarded against the trap CLAUDE.md
+//    one node at a time -- and the check is guarded against the trap docs/dev/adjoints.md
 //    records for the adjoint's dG/dZ: diag(w) and the mass matrix agree on
 //    anything the interpolatory rule integrates exactly, so the guard requires
 //    the two candidate operators to differ by far more than the tolerance.
@@ -87,7 +87,7 @@ public:
         }
         return out;
     }
-    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalStateMatrix>,
+    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalDerivativeArray>,
                                               NPHYSICS_FUNCTIONS> &&out,
                                    GlobalState const &states, std::vector<Position> const &x,
                                    Time t) override
@@ -95,7 +95,7 @@ public:
         ++batched;
         TransportSystem::ComputePhysicsDerivatives(std::move(out), states, x, t);
     }
-    void ComputeSourceTimeDerivatives(GlobalStateMatrix &out, GlobalState const &states,
+    void ComputeSourceTimeDerivatives(GlobalDerivativeArray &out, GlobalState const &states,
                                       std::vector<Position> const &x, Time t) override
     {
         ++batched;
@@ -199,7 +199,7 @@ public:
     // however many objectives read it.
     long parameterCalls = 0;
     void ComputePhysicsDerivatives(
-        std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS> &&out,
+        std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS> &&out,
         GlobalState const &states, std::vector<Position> const &abscissae) override
     {
         ++parameterCalls;

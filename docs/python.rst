@@ -489,12 +489,28 @@ scalars declared that way.
 
 Note that ``dSources_dScalars`` is indexed by **scalar**, not by variable.
 
-The solver asks for that coupling in one batch per Jacobian build, at every
-physics node, through ``ComputeSourceScalarDerivatives(states, abscissae, t)``,
-which returns one ``(nPoints, nScalars)`` array per variable. Its default calls
-``dSources_dScalars`` at each node, so a case that writes only the pointwise
-hook needs nothing more; a vectorised case can answer in one call rather than
-one round trip into Python per node per variable.
+A batched case can hand the solver the same derivative without it: in the
+source dicts ``ComputePhysicsDerivatives`` returns, a ``"Scalars"`` entry of
+shape ``(nPoints, nScalars)`` is :math:`\partial S_i/\partial\mu` at every
+point, and the solver builds the source–scalar coupling from that. A 1-D
+``"Scalars"`` -- what every derivative dict carried before -- means "not
+supplied", and ``dSources_dScalars`` is then asked point by point. A ``manta.jax``
+``VectorizedTransportSystem`` supplies it with nothing to write: ``jax.vmap`` of
+``grad(source)`` is already per point in the unmapped scalars.
+A case that implements ``ComputePhysics`` and ``ComputePhysicsDerivatives``
+therefore need not define ``dSources_dScalars`` at all. Should such a case
+leave the block empty, the solver stops at the first Jacobian build, saying
+that it must return the block or define the method. This holds at every
+coupling tier: with a field or equilibrium model the source–scalar coupling
+is read from the same block.
+
+With a field or equilibrium model attached, ``states`` carries the geometry at
+the nodes (``"Geometry"``, ``(nPoints, nGeometry)``) in
+``InitialScalarDerivative``, ``ScalarG`` and ``ScalarGPrime``, ``state.geom``
+in ``dSources_dScalars`` has it at the point, and each ``d G_s / d state`` dict may carry a ``"Geometry"``
+entry of the same shape: :math:`\partial G_s/\partial g`, the scalar rows'
+coupling to the field. A dict without one reports none. A ``manta.jax``
+``scalar`` that reads ``states.Geometry`` has it in its gradient already.
 
 JAX
 ---

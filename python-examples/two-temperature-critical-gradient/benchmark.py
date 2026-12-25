@@ -107,8 +107,8 @@ def main():
         print(f"  {str(H):<12} {np.array2string(above, precision=4):<20} " + " ".join(f"{c:>18}" for c in cells))
     print()
     print("  At H = (1, 2) the steady-state solvers still reach round-off, at 2.5-7")
-    print("  times their cost further from the threshold; time marching's cost does")
-    print("  not move.")
+    print("  times their cost further from the threshold; time marching pays about")
+    print("  1.5 times.")
     print()
     print("Starting from the constant-chi steady state, 10 cells, k = 3, TimeMarch")
     for exchange, H, result in starts:

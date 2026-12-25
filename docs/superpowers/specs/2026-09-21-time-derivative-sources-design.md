@@ -1,7 +1,7 @@
 # Sources that carry time derivatives
 
 Date: 2026-09-21
-Status: phase 1 implemented; phases 2 and 3 not started.
+Status: phases 1 and 3 implemented; phase 2 (geometry time derivatives) not started.
 
 Where the implementation departed from this document, the text below has been
 left as written and the departure recorded at the point it happens, rather than
@@ -372,6 +372,13 @@ closes. Nothing in this design blocks it; it is listed so the sequence is on the
 record. Its own prerequisite, per that entry, is "a field model whose residual
 genuinely carries `d/dt` of a transport quantity, checked against a closed form
 first."
+
+**As built** (1f329d7), `FieldResidual` gained no `states_dot` argument. A
+model sets `FieldModelSpec::readsTransportTimeDerivatives`; the solver then
+fills `udot` on every state it hands the model, and the model reports
+d(row)/d(u') in `dRdot`, which the coupling weights by `alpha`. Such a field
+runs coupled, which `FieldCoupling = "auto"` chooses for it; `"consistent"` and
+`"reduced"` refuse it. `docs/field_coupling.rst` documents the hook.
 
 ### The autodiff layer
 

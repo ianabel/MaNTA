@@ -431,7 +431,7 @@ BOOST_AUTO_TEST_CASE(parameter_derivatives_fill_only_the_internal_indices)
     GlobalState states = makeStates(nCells, k, nVars, nAux);
     const auto pts = makePoints(static_cast<Index>(states.size()));
 
-    GlobalState out(nCells, k, nVars, 0, nAux);
+    GlobalStateDerivative out(nCells, k, nVars, 0, nAux);
     // Poison the block so an untouched entry is distinguishable from a zero.
     out.Variable().setConstant(-999.0);
 
@@ -464,13 +464,13 @@ BOOST_AUTO_TEST_CASE(compute_physics_derivatives_dispatches_to_all_three)
 {
     // The default ComputePhysicsDerivatives loops dSigma_vals.size() (not
     // nVars) and dAux_vals.size(), so the sizes come from the caller's
-    // GlobalStateMatrix rather than the problem. Pin that.
+    // GlobalDerivativeArray rather than the problem. Pin that.
     MockAdjoint adj;
     const Index nCells = 2, k = 1, nVars = 2, nAux = 1;
     GlobalState states = makeStates(nCells, k, nVars, nAux);
     const auto pts = makePoints(static_cast<Index>(states.size()));
 
-    GlobalStateMatrix dSigma(nVars), dSource(nVars), dAux(nAux);
+    GlobalDerivativeArray dSigma(nVars), dSource(nVars), dAux(nAux);
     for (Index v = 0; v < nVars; ++v)
     {
         dSigma.add(nCells, k, nVars, 0, nAux);
@@ -484,7 +484,7 @@ BOOST_AUTO_TEST_CASE(compute_physics_derivatives_dispatches_to_all_three)
                       std::logic_error);
 
     // With no aux parameters requested the other two legs run cleanly.
-    GlobalStateMatrix noAux(0);
+    GlobalDerivativeArray noAux(0);
     BOOST_CHECK_NO_THROW(
         adj.ComputePhysicsDerivatives({dSigma, dSource, noAux}, states, pts));
 

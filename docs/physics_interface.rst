@@ -424,6 +424,103 @@ homogeneous flux condition is unambiguous, but a nonzero :math:`c` with
    or Neumann datum enters through ``L_global`` in the trace row instead. The run
    throws rather than returning a plausible wrong gradient.
 
+.. _general-boundaries:
+
+General boundary rows
+~~~~~~~~~~~~~~~~~~~~~
+
+A Dirichlet, Neumann or mixed end constrains each variable on its own, with
+fixed coefficients. A **general** end imposes a system of rows that may couple
+the variables there, and may be nonlinear. Each variable declares its row at an
+end as one of two kinds.
+
+A **trace row** constrains the traces alone,
+
+.. math::
+
+   \Psi_i(\lambda, t) = 0,
+
+and is imposed strongly: it replaces variable :math:`i`'s trace row and carries
+no :math:`\tau`. :math:`u_1 + 2 u_2 = c` at a wall is a trace row.
+
+A **flux row** is
+
+.. math::
+
+   n\,\Phi_i(\lambda, q, \sigma, \phi, t) + \tau_i\,(u_i - \lambda_i) = 0,
+
+with :math:`n` the outward normal, so that
+:math:`\Phi_i = a\lambda_i + b q_i + d\sigma_i - c` is the mixed row exactly and
+the case writes no normals. A zero net particle flux of two species,
+:math:`\hat\sigma_1 + \hat\sigma_2 = 0`, is a flux row.
+
+Both read the traces of every variable at that end, and a flux row also reads
+the face values of every variable's :math:`q`, :math:`\sigma` and auxiliary
+variables. Neither reads :math:`u_h` at the face, which enters a flux row only
+through :math:`\tau`.
+
+**A linear row is data.** Its coefficients are one per variable, and its datum
+:math:`c_i` comes from ``LowerBoundary`` / ``UpperBoundary``, as a mixed
+end's does:
+
+.. code-block:: cpp
+
+   // lambda_n + 2 lambda_T = c, and sigma_n + sigma_T = c, at the lower end
+   {"n", "", "", BoundaryCondition::traceRow({1.0, 2.0}), BoundaryKind::Dirichlet},
+   {"T", "", "", BoundaryCondition::fluxRow({0.0, 0.0}, {0.0, 0.0}, {1.0, 1.0}),
+    BoundaryKind::Dirichlet}
+
+The :math:`d` coefficients multiply the stored :math:`\sigma`, as a mixed
+end's :math:`d` does, so a diagonal linear flux row is a mixed condition.
+
+**A nonlinear row comes from a hook.** ``traceRow()`` or ``fluxRow()`` with no
+coefficients asks the case for the row:
+
+.. code-block:: cpp
+
+   void BoundaryRows(BoundarySide side, State const &face, Time t, VectorRef out) override;
+   void dBoundaryRows(BoundarySide side, State const &face, Time t,
+                      BoundaryRowJacobian &out) override;
+   void dBoundaryRows_dt(BoundarySide side, State const &face, Time t, VectorRef out) override;
+
+One call returns every row at an end: ``out[i]`` is variable :math:`i`'s
+:math:`\Psi_i` or :math:`\Phi_i`, read only where that variable's row is the
+hook's. ``face`` is a ``State`` at the face. ``face.u(j)`` holds the trace
+:math:`\lambda_j`, or the datum at a Dirichlet end; ``face.q(j)``,
+``face.sigma(j)`` and ``face.phi(a)`` are the boundary cell's polynomials at the
+face. It carries no scalars, geometry or :math:`\partial_t u`.
+``face.sigma(j)`` is the stored flux and ``face.sigmaHat(j)`` the physical one,
+as in every ``State``, and the ``sigma`` block of ``dBoundaryRows`` is by the
+stored flux, as ``dSources_dsigma`` is. A row in
+:math:`w = \log n` that fixes the gradient of :math:`n`, :math:`e^w w_x = g`,
+is the flux row ``out[0] = exp(face.u(0)) * face.q(0) - g``, with derivatives
+``out.lambda(0, 0) = exp(face.u(0)) * face.q(0)`` and
+``out.q(0, 0) = exp(face.u(0))``.
+
+An error in ``dBoundaryRows`` slows Newton's convergence and does not change
+the answer. ``dBoundaryRows_dt`` is the rows' explicit time derivative at a
+fixed face state; the solver needs it for a consistent initial condition, and
+warns when the residual's own time difference disagrees with it.
+
+**The rows must determine the traces.** Take each trace row's
+:math:`\partial\Psi_i/\partial\lambda` and, for every other variable, the unit
+row :math:`e_i`. That is the trace system as :math:`\tau` grows without bound,
+and the run refuses an end where it is singular. :math:`\lambda_2 = c` as a
+trace row for :math:`u_1`, beside a flux row for :math:`u_2`, fixes
+:math:`\lambda_2` twice and :math:`\lambda_1` not at all.
+
+**The signs matter, as for a mixed end.** For an end whose every row is a
+linear flux row, a mixed or a Neumann one, the run warns when the rows are
+anti-dissipative for a unit diffusion: when the symmetric part of
+:math:`-(B - D)^{-1} A` is not positive semi-definite at the lower end, or not
+negative semi-definite at the upper. With one variable this is the sign rule
+above.
+
+An adjoint can be solved through a general end, and a row's datum can be a
+parameter: see :ref:`adjoint-boundary-parameters`. A hook row needs one more
+derivative than the three above, ``dBoundaryRows_dp``, and only if its datum
+is a parameter.
+
 ``aFn(i, x)`` supplies the coefficient :math:`a_i` multiplying
 :math:`\partial_t u_i`, and defaults to 1.
 
@@ -509,6 +606,56 @@ global scalar's ``ScalarG``, which read the state as it is.
    differences it at the nodes, and neither applies the clamp. ``Positive`` has
    no clamp and works with either.
 
+Limiting the Newton step
+------------------------
+
+An unknown that enters the physics through an exponential --- a potential in a
+Boltzmann factor --- can have a Newton correction far too long wherever the
+exponential is flat. One such step can carry it to a value where the physics
+overflows. A bound does not help: the trouble is the size of the step, not the
+side it lands on. Such an unknown declares the largest change one Newton
+correction may make to it:
+
+.. code-block:: cpp
+
+   AuxSpec phi{"phi", "ambipolar potential", "T0/e"};
+   phi.maxNewtonStep = 1.0;
+
+.. code-block:: python
+
+   aux = [manta.Aux("phi", "ambipolar potential", "T0/e", max_newton_step=1.0)]
+
+A variable (``manta.Field``) and a global scalar (``manta.Scalar``) take the
+same argument. A correction component beyond the limit is clipped to it, at
+each node on its own; the rest of the correction is left alone. For a variable
+the limit covers :math:`u` at every node and its trace at every face, not
+:math:`q` or :math:`\sigma`. Circuit simulators limit a junction voltage in the
+same way, for the same reason.
+
+It applies to every Newton correction the solver takes: IDA's corrector and its
+initial-condition solve, KINSOL's steps and the ``NewtonStep`` loop's. A clipped
+step is not the Newton step, but the next one starts from where it landed; the
+``NewtonStep`` loop does not converge on a clipped correction, since its size is
+the limit's and not the distance left. Near a solution no correction is that
+large, so the answer does not change; a limit
+much smaller than the unknown's natural variation only slows convergence. The
+steady statistics count the clipped components as ``limited_corrections``,
+and ``SteadyStateStepDiagnostics`` marks each step that clipped any. A limit must be
+positive; ``None`` (the default) limits nothing, and a run that sets none is bit
+for bit what it was.
+
+A derivative that is not finite
+-------------------------------
+
+A case can return a finite residual and a derivative that is NaN or infinite,
+typically where a value has underflowed and its derivative has overflowed. The
+solver checks every derivative the case returns for the Jacobian --- the
+physics, ``ScalarGPrime`` and a field model's --- once per Jacobian build, and
+names the first that is not finite and the point it is at. Each solve then
+treats the state as one outside the case's domain: IDA cuts its step, the
+``NewtonStep`` loop undoes the step that led there, and KINSOL's is a rejected
+step. The check costs one pass over arrays the case has just filled.
+
 Auxiliary variables and global scalars
 --------------------------------------
 
@@ -532,7 +679,32 @@ cannot tell a derivative that is structurally zero from one that was forgotten.
 Declare ``scalars`` in the spec and implement two hooks, plus
 ``InitialScalarValue``, ``InitialScalarDerivative`` (consulted only for
 differential scalars) and ``dSources_dScalars`` — which is indexed by
-**scalar**, not by variable:
+**scalar**, not by variable.
+
+``dSources_dScalars`` is what the default batched ``dSources`` calls, point by
+point, to fill the source derivative's per-point scalar block: a
+``GlobalStateDerivative``'s ``Scalars()`` is ``(nScalars, nPoints)``, column
+:math:`p` being :math:`\partial S_i(x_p)/\partial \mu`, where a
+``GlobalState``'s is the one vector of global unknowns. The solver builds the
+source–scalar coupling from that block. A case that overrides
+``ComputePhysicsDerivatives`` may fill it there itself (``zeroScalarDerivatives()``,
+then a column per point), and then need not implement ``dSources_dScalars`` at
+all; a batched case that leaves it empty is asked for ``dSources_dScalars`` point
+by point instead.
+
+Only the **source's** per-point scalar block is read. The flux and auxiliary-``G``
+records (``dSigma``, ``AuxGPrime``) are the same type and a Python dict may carry
+a per-point ``"Scalars"`` for them, but the solver and the adjoint take no
+:math:`\partial\sigma/\partial\mu` or :math:`\partial G_{\mathrm{aux}}/\partial\mu`
+coupling from it, so whatever is put there is accepted and ignored.
+
+The derivative records come in two kinds, after what they differentiate. A
+``GlobalDerivativeArray`` holds the derivatives of a pointwise function — a
+flux, a source, an auxiliary ``G`` — at every node, and is what
+``ComputePhysicsDerivatives`` fills. A ``FunctionalDerivativeArray`` holds the
+derivatives of a global functional — ``ScalarGPrime``'s :math:`G_s`, a field
+model's :math:`R_m` — whose ``Scalars()`` is the one vector
+:math:`\partial G_s/\partial\mu`, the row of :math:`N`:
 
 .. code-block:: cpp
 
@@ -540,7 +712,7 @@ differential scalars) and ``dSources_dScalars`` — which is indexed by
                  std::vector<Position> const &abscissae, Values const &weights,
                  Matrix const &phiBoundary, Time t) override;
 
-   void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot,
+   void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot,
                      GlobalState const &y, GlobalState const &ydot,
                      std::vector<Position> const &abscissae, Values const &weights,
                      Matrix const &phiBoundary, Time t) override;
@@ -646,12 +818,27 @@ costs Newton iterations in a forward run and is a silently wrong gradient in an
 adjoint, whose operator *is* the transpose. Declaring derivatives without
 ``readsGeometry`` is refused by the spec itself.
 
+**Global scalars see the geometry too.** ``dSources_dScalars`` is handed it at
+the physics nodes, as the source is; ``ScalarG``, ``ScalarGPrime``,
+``dScalarG_dt`` at the basis nodes, in the ``GlobalState``'s geometry rows; and
+an ``InitialScalarDerivative`` that overrides the overload taking ``t`` reads
+the same state through ``nodalStates(y, t)``. A constraint integrating over the
+device — a mirror's :math:`V'` — reads it there. ``ScalarGPrime``'s ``dG`` then
+has geometry rows of its own, and a case reports
+:math:`\partial G_s/\partial g` at each basis node in them: that is the scalar
+rows' coupling to the field, which a coupled Jacobian needs whatever
+``geometryDerivatives`` says, since ``ScalarG`` is the case's own function and
+is never differenced. A ``manta.jax`` case's ``scalar`` gets it from the same
+gradient as the rest. A case whose constraints read no geometry leaves the rows
+at zero. A source of geometry is never handed the scalars: the field is a
+function of the transport state alone.
+
 There is deliberately no hook for :math:`\partial q/\partial g` or for the trace
 rows. :math:`q = \partial_x u` is a definition rather than a physical relation,
 and a geometry-dependent boundary condition is out of scope.
 
 The three hooks are **pointwise only**. ``dSigma`` and ``dSources``, the batched
-wrappers below, loop over ``GlobalStateMatrix``'s ``Variable``/``Derivative``/
+wrappers below, loop over ``GlobalDerivativeArray``'s ``Variable``/``Derivative``/
 ``Flux``/``Aux`` slices and there is no ``Geometry`` slice; the coupling
 assembly calls the pointwise hooks directly instead.
 
@@ -806,8 +993,9 @@ The kinds, for :math:`N` cells at degree :math:`k`:
      - :math:`N(k+1)` whatever ``Superconvergent`` says
      - per residual, per Jacobian build; once per run per differential scalar
    * - ``ScalarCoupling``, ``FieldCoupling``
-     - ``ComputeSourceScalarDerivatives``, by default pointwise ``dSources_dScalars``
-       at each point; the three ``*_dGeometry`` hooks, or, for a
+     - pointwise ``dSources_dScalars`` (from the default batched ``dSources``, or
+       directly when a batched case leaves its per-point scalar block empty);
+       the three ``*_dGeometry`` hooks, or, for a
        case declaring ``GeometryDerivatives::Differenced``, ``ComputePhysics``
        :math:`n_{geom} + 1` times
      - as ``Residual``
@@ -863,14 +1051,19 @@ arrays, and a case overrides the hook like any other:
 Regridding
 ~~~~~~~~~~
 
-Once a case has been handed a plan, a *different* plan is a regrid: a new mesh, or
-a new degree, which adds nodes and moves the old ones. The adaptation drivers —
+Once a case has been handed a plan, a plan that evaluates it at *different points*
+is a regrid: a new mesh, or a new degree, which adds nodes and moves the old ones.
+A plan that changes only how often the same points are visited is not -- a steady
+solve after a time march on the same mesh, which skips the initial :math:`du/dt`
+solve -- and every case takes it through ``prepareEvaluation``, whatever its
+policy. The adaptation drivers —
 ``MeshAdaptation``, ``DegreeAdaptation`` and the ladders — make them, and so does
 reconfiguring a Python ``Runner`` onto another grid with the same case object.
 Whether a case can follow one is its own declaration, ``SystemSpec::regrid``:
 
 ``RegridPolicy::Fixed`` (the default)
-   The case is evaluated by its first plan only. A changed plan is refused with
+   The case is evaluated at its first plan's points only. A plan at other points
+   is refused with
    ``std::invalid_argument`` (``RuntimeError`` from ``Runner.configure``), before
    the solve that would need it — and a driver that may change the plan refuses
    before its first solve.
@@ -912,7 +1105,10 @@ Diagnostics
 
 ``initialiseDiagnostics`` and ``writeDiagnostics`` let a case add derived
 quantities to the netCDF file alongside the solution. Names, descriptions and
-units come from the spec and need no hooks.
+units come from the spec and need no hooks. The ``t`` ``writeDiagnostics`` is
+handed is the time the state was solved at, which is the slice's stamp except
+in a steady solve: its answer is stamped ``1`` and evaluated at ``t_initial``
+(:ref:`steady-state-solver`).
 
 Registration
 ------------

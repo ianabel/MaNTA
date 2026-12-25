@@ -291,7 +291,7 @@ void ThetaPinchEquilibrium::FieldResidual(VectorRef out, Vector const &psi, Vect
     out(nB) = basisIntegrals.dot(v) - wallA;
 }
 
-void ThetaPinchEquilibrium::FieldResidualPrime(GlobalStateMatrix &dR, GlobalStateMatrix &, MatrixRef dRdpsi,
+void ThetaPinchEquilibrium::FieldResidualPrime(FunctionalDerivativeArray &dR, FunctionalDerivativeArray &, MatrixRef dRdpsi,
                                                MatrixRef, Vector const &psi, Vector const &,
                                                GlobalState const &states, std::vector<Position> const &points,
                                                Vector const &, Time)

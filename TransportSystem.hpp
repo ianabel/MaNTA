@@ -33,6 +33,23 @@
     See CLAUDE.md, "The equation being solved".
  */
 
+/// The derivatives of a general end's rows (TransportSystem::dBoundaryRows):
+/// row i of each block is variable i's row, by the traces, q, the stored sigma
+/// and the aux variables at the face. Sized and zeroed before the hook sees it.
+struct BoundaryRowJacobian
+{
+  Matrix lambda; // nVars x nVars
+  Matrix q;      // nVars x nVars
+  Matrix sigma;  // nVars x nVars, by the stored sigma
+  Matrix aux;    // nVars x nAux
+
+  BoundaryRowJacobian() = default;
+  BoundaryRowJacobian(Index nVars, Index nAux)
+      : lambda(Matrix::Zero(nVars, nVars)), q(Matrix::Zero(nVars, nVars)), sigma(Matrix::Zero(nVars, nVars)),
+        aux(Matrix::Zero(nVars, nAux))
+  {
+  }
+};
 
 class TransportSystem : public std::enable_shared_from_this<TransportSystem>
 {
@@ -93,12 +110,16 @@ public:
       Called only when the plan *changes*: on the first run an instance takes
       part in, and afterwards only when a run would evaluate it differently from
       the last plan it was handed. A rerun on the same mesh, degree and
-      configuration makes no call. A change after the first is a **regrid** --
-      a new mesh, or a new degree, which adds nodes and moves the old ones -- and
-      reaches this hook only for a case whose spec's RegridPolicy is InPlace. Any
-      other case sees exactly one plan in its life: the change is refused, or,
-      where the configuration sets RebuildPhysicsOnRegrid, a driver replaces the
-      case with a new instance built from the registry (PhysicsInstance.hpp).
+      configuration makes no call. A change of the points it is evaluated at
+      after the first is a **regrid** -- a new mesh, or a new degree, which adds
+      nodes and moves the old ones -- and reaches this hook only for a case
+      whose spec's RegridPolicy is InPlace. Any other case is evaluated at one
+      set of points in its life: the change is refused, or, where the
+      configuration sets RebuildPhysicsOnRegrid, a driver replaces the case
+      with a new instance built from the registry (PhysicsInstance.hpp). A plan
+      that changes only how often those points are visited -- a steady solve
+      after a time march on the same mesh -- is no regrid, and reaches this hook
+      whatever the policy (EvaluationPlan::evaluatesAtTheSamePointsAs).
 
       Here rather than at construction, because a case is built from (config,
       grid) before any solver exists, and the degree, Superconvergent and the tau
@@ -115,11 +136,11 @@ public:
   RegridPolicy regridPolicy() const { return m_spec.regrid; }
 
   /// May this instance be evaluated according to `plan`? Always before its first
-  /// plan, and afterwards if the plan is the one it already has or the case
-  /// takes a new one in place.
+  /// plan, and afterwards if the plan evaluates it at the points its last one
+  /// did, or the case takes new ones in place.
   bool acceptsPlan(EvaluationPlan const &plan) const
   {
-    return !m_evaluationPlan || *m_evaluationPlan == plan ||
+    return !m_evaluationPlan || m_evaluationPlan->evaluatesAtTheSamePointsAs(plan) ||
            regridPolicy() == RegridPolicy::InPlace;
   }
 
@@ -225,9 +246,11 @@ public:
       // override LowerBoundary, since an overriding case never reads these at
       // all.
       // A Mixed end has one datum to recover and it is c, so evaluate the row's
-      // own left-hand side on the restarted profile. Note `d` multiplies the
-      // *stored* sigma, which is -sigma_hat, because that is what the assembly
-      // multiplies -- reading the other one here is exactly the defect above,
+      // own left-hand side on the restarted profile, reading what the assembly
+      // reads. `a` multiplies the trace lambda, not u_h at the face: the row is
+      // imposed on the trace unknown (assembleTauBlocks), and the two differ by
+      // the jump at the face. `d` multiplies the *stored* sigma, which is
+      // -sigma_hat -- reading the other one here is exactly the defect above,
       // one level up.
       auto recover = [&](BoundaryCondition const &bc, Position x, Index face)
       {
@@ -238,8 +261,24 @@ public:
         case BoundaryKind::Neumann:
           return restart_Y->q(i)(x);
         case BoundaryKind::Mixed:
-          return bc.a * restart_Y->u(i)(x) + bc.b * restart_Y->q(i)(x) +
+          return bc.a * restart_Y->lambda(i)[face] + bc.b * restart_Y->q(i)(x) +
                  bc.d * restart_Y->sigma(i)(x);
+        case BoundaryKind::TraceRow:
+        case BoundaryKind::FluxRow:
+        {
+          // A linear row's datum is its left-hand side, as a Mixed one's is. A
+          // row the hook supplies has no datum: nothing reads this entry.
+          if (!bc.isLinearRow())
+            return 0.0;
+          double c = 0.0;
+          for (Index j = 0; j < nVars; ++j)
+          {
+            c += bc.rowA[j] * restart_Y->lambda(j)[face];
+            if (bc.kind == BoundaryKind::FluxRow)
+              c += bc.rowB[j] * restart_Y->q(j)(x) + bc.rowD[j] * restart_Y->sigma(j)(x);
+          }
+          return c;
+        }
         }
         return restart_Y->q(i)(x);
       };
@@ -336,6 +375,85 @@ public:
 
   BoundaryCondition const &lowerBoundaryCondition(Index i) const { return m_spec.variables.at(i).lower; };
   BoundaryCondition const &upperBoundaryCondition(Index i) const { return m_spec.variables.at(i).upper; };
+  BoundaryCondition const &boundaryCondition(BoundarySide side, Index i) const
+  {
+    return side == BoundarySide::Lower ? lowerBoundaryCondition(i) : upperBoundaryCondition(i);
+  }
+
+  // Variable i's condition at that end is one row of a general system
+  // (TraceRow or FluxRow). An end is general if any variable's is.
+  bool isLowerBoundaryGeneral(Index i) const { return lowerBoundaryCondition(i).isGeneral(); };
+  bool isUpperBoundaryGeneral(Index i) const { return upperBoundaryCondition(i).isGeneral(); };
+  bool isBoundaryGeneral(BoundarySide side, Index i) const { return boundaryCondition(side, i).isGeneral(); }
+  bool isBoundaryDirichlet(BoundarySide side, Index i) const
+  {
+    return side == BoundarySide::Lower ? isLowerBoundaryDirichlet(i) : isUpperBoundaryDirichlet(i);
+  }
+  bool hasGeneralBoundary(BoundarySide side) const
+  {
+    for (Index i = 0; i < nVars; ++i)
+      if (isBoundaryGeneral(side, i))
+        return true;
+    return false;
+  }
+  bool hasGeneralBoundary() const { return hasGeneralBoundary(BoundarySide::Lower) || hasGeneralBoundary(BoundarySide::Upper); }
+  // Some row at that end is the hook's rather than linear.
+  bool boundaryRowsFromHook(BoundarySide side) const
+  {
+    for (Index i = 0; i < nVars; ++i)
+    {
+      auto const &bc = boundaryCondition(side, i);
+      if (bc.isGeneral() && !bc.isLinearRow())
+        return true;
+    }
+    return false;
+  }
+
+  /*
+      The rows of a general end (SystemSpec.hpp, BoundaryCondition) that the
+      case supplies rather than declares as coefficients.
+
+      One call returns every row at the end: out[i] is variable i's row, and is
+      read only where variable i declares a TraceRow or FluxRow with no
+      coefficients. For a trace row it is Psi_i(lambda, t); for a flux row it
+      is Phi_i, which the solver multiplies by the outward normal and adds to
+      tau_i (u_i - lambda_i) -- so Phi_i = a lambda_i + b q_i + d sigma_i - c is
+      a Mixed row, with no normals for the case to write.
+
+      `face` is a State at the face:
+        * face.u(j) is the trace lambda_j, or the datum at a Dirichlet end;
+        * face.q(j), face.sigma(j) and face.phi(a) are the boundary cell's
+          polynomials evaluated at the face;
+      and nothing else (no scalars, no geometry, no du/dt). face.sigma(j) is
+      the *stored* flux and face.sigmaHat(j) the physical one, as in every
+      other State.
+
+      dBoundaryRows gives the derivatives of the same rows, each block nVars
+      rows deep and arriving zeroed: by lambda (in face.u), q, the stored sigma
+      (face.sigma, so a row written in sigmaHat negates its column, as
+      dSources_dsigma does) and aux. Rows that are not the hook's are not read.
+      An error in it is slow Newton convergence, never a wrong answer -- except
+      in an adjoint, which transposes it. dBoundaryRows_dt is the explicit time
+      derivative at fixed face state, for the consistent initial condition.
+
+      Not overridden while some variable needs it, these throw: a hook row has
+      no default.
+   */
+  virtual void BoundaryRows(BoundarySide side, State const &face, Time t, VectorRef out)
+  {
+    (void)face, (void)t, (void)out;
+    throw std::runtime_error(boundaryRowsMissing("BoundaryRows", side));
+  }
+  virtual void dBoundaryRows(BoundarySide side, State const &face, Time t, BoundaryRowJacobian &out)
+  {
+    (void)face, (void)t, (void)out;
+    throw std::runtime_error(boundaryRowsMissing("dBoundaryRows", side));
+  }
+  virtual void dBoundaryRows_dt(BoundarySide side, State const &face, Time t, VectorRef out)
+  {
+    (void)face, (void)t, (void)out;
+    throw std::runtime_error(boundaryRowsMissing("dBoundaryRows_dt", side));
+  }
 
   // The same for the flux and source functions -- the vectors have length nVars
   virtual Value SigmaFn(Index i, const State &s, Position x, Time t) = 0;
@@ -492,11 +610,11 @@ public:
     return out;
   };
 
-  virtual void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS>&&  out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  virtual void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS>&&  out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
-    GlobalStateMatrix& dSigma_vals = out[0];
-    GlobalStateMatrix& dSource_vals = out[1];
-    GlobalStateMatrix& dAux_vals = out[2];
+    GlobalDerivativeArray& dSigma_vals = out[0];
+    GlobalDerivativeArray& dSource_vals = out[1];
+    GlobalDerivativeArray& dAux_vals = out[2];
     for (Index i = 0; i < nVars; i++)
     {
         dSigma(i, dSigma_vals[i], states, abscissae, time);
@@ -508,7 +626,7 @@ public:
     }
   }
 
-  virtual void dSigma(Index i, GlobalState &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  virtual void dSigma(Index i, GlobalStateDerivative &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
     for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
     {
@@ -520,13 +638,21 @@ public:
   }
 
   // Geometry does not join this batched wrapper, or dSigma's above: both loop
-  // over GlobalStateMatrix's Variable/Derivative/Flux/Aux slices, and there is
+  // over GlobalDerivativeArray's Variable/Derivative/Flux/Aux slices, and there is
   // deliberately no Geometry slice yet -- see the comment on
   // GlobalState::Geometry in State.hpp. dSigmaFn_dGeometry/dSources_dGeometry
   // are pointwise-only for now; whatever assembles the A1 coupling block calls
   // them directly rather than through here.
-  virtual void dSources(Index i, GlobalState &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  //
+  // With global scalars it also fills out's per-point scalar block from the
+  // pointwise dSources_dScalars, so the scalar coupling reaches the solver the
+  // same way for every case: through this record. A batched override that
+  // leaves the block empty is asked for dSources_dScalars point by point
+  // instead (SystemSolver::evaluateScalarCoupling).
+  virtual void dSources(Index i, GlobalStateDerivative &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
+    if (nScalars > 0)
+      out.zeroScalarDerivatives();
     for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
     {
       dSources_du(i, out.Variable(j), states[j], abscissae[j], time);
@@ -534,12 +660,14 @@ public:
       dSources_dsigma(i, out.Flux(j), states[j], abscissae[j], time);
       if (nAux > 0)
         dSources_dPhi(i, out.Aux(j), states[j], abscissae[j], time);
+      if (nScalars > 0)
+        dSources_dScalars(i, out.Scalars().col(j), states[j], abscissae[j], time);
     }
   }
 
   /*
       d(S)/d(udot) for every variable at once, into the *Variable* slice of its
-      own GlobalStateMatrix.
+      own GlobalDerivativeArray.
 
       A separate pass rather than a fourth entry in ComputePhysicsDerivatives,
       and deliberately: that array's width is part of the interface a Python or
@@ -552,14 +680,14 @@ public:
       shape dS_i/du_j has and lands in the same block of the cell matrix -- one
       factor of alpha apart. See SystemSolver::assembleCellMatrix.
   */
-  virtual void ComputeSourceTimeDerivatives(GlobalStateMatrix &out, GlobalState const &states,
+  virtual void ComputeSourceTimeDerivatives(GlobalDerivativeArray &out, GlobalState const &states,
                                             std::vector<Position> const &abscissae, Time time)
   {
     for (Index i = 0; i < nVars; ++i)
       dSourcesDot(i, out[i], states, abscissae, time);
   }
 
-  virtual void dSourcesDot(Index i, GlobalState &out, GlobalState const &states,
+  virtual void dSourcesDot(Index i, GlobalStateDerivative &out, GlobalState const &states,
                            std::vector<Position> const &abscissae, Time time)
   {
     if (!sourceReadsTimeDerivatives(i))
@@ -585,6 +713,15 @@ public:
     return 0.0;
   }
 
+  // The overload the solver calls, at the initial time t: the three-argument
+  // form above unless a case overrides this one, which it does to read the
+  // geometry -- nodalStates(y, t) is the state on the basis nodes with it
+  // filled, as ScalarG is handed it -- or the time itself.
+  virtual Value InitialScalarDerivative(Index s, const DGSoln &y, const DGSoln &dydt, Time) const
+  {
+    return InitialScalarDerivative(s, y, dydt);
+  }
+
   /*
       The global (non-spatial) scalar constraints, G_s( mu, y, dy/dt, t ) = 0.
 
@@ -600,8 +737,17 @@ public:
           multiplies.
 
         * `abscissae` gives the position of each node, for a constraint whose
-          integrand depends on x itself -- a mirror plasma's needs the magnetic
-          geometry at each point. Same vector the flux and source hooks get.
+          integrand depends on x itself.
+
+        * With a field or equilibrium model attached, `y` carries the geometry
+          at those nodes (y.GeometryMatrix(), State::geom of y[j]) -- a mirror
+          plasma's constraints integrate over V' -- the geometry the physics
+          hooks see at the same points. ScalarGPrime is then handed a dG with
+          geometry rows, and reports dG_s/d(geometry) there: that is the scalar
+          rows' coupling through the field, which a coupled Jacobian (tiers 1
+          and 2) needs whatever the case's geometryDerivatives says, since
+          ScalarG is the case's own function. A case whose constraints read no
+          geometry leaves the rows zero.
 
         * `weights` holds one quadrature weight per node, so an integral over
           the whole domain is `weights.dot(y.Variable().row(i))`. Using the
@@ -654,7 +800,7 @@ public:
       d/d(sigma DOF j of the last cell) = phiBoundary(j, 1) -- since the nodes
       need not include the endpoints.
   */
-  virtual void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot,
+  virtual void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot,
                             GlobalState const &y, GlobalState const &ydot,
                             std::vector<Position> const &abscissae, Values const &weights,
                             Matrix const &phiBoundary, Time t)
@@ -671,28 +817,6 @@ public:
   {
     if (nScalars != 0)
       throw std::logic_error("nScalars > 0 but no coupling function provided");
-  }
-
-  /*
-      dS_i/dmu at a batch of points, every variable at once: out[i] is
-      nScalars x nPoints and arrives zeroed. The solver asks for this once per
-      Jacobian build, at the physics nodes, rather than calling
-      dSources_dScalars once per node per variable -- which, for a Python case,
-      is that many round trips into Python. The default does exactly that loop,
-      so a case that writes only the pointwise hook is unchanged; a vectorised
-      case overrides this to answer from one evaluation.
-  */
-  virtual void ComputeSourceScalarDerivatives(std::vector<Matrix> &out, GlobalState const &states,
-                                              std::vector<Position> const &abscissae, Time t)
-  {
-    Values dSdmu(nScalars);
-    for (Index i = 0; i < nVars; ++i)
-      for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
-      {
-        dSdmu.setZero();
-        dSources_dScalars(i, dSdmu, states[j], abscissae[j], t);
-        out[i].col(j) = dSdmu;
-      }
   }
 
   /*
@@ -744,7 +868,7 @@ public:
     throw std::logic_error("nAux > 0 but no G derivative provided");
   }
 
-  virtual void AuxGPrime(Index i, GlobalState &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
+  virtual void AuxGPrime(Index i, GlobalStateDerivative &out, GlobalState const &states, std::vector<Position> const &abscissae, Time time)
   {
     for (Index j = 0; j < static_cast<Index>(states.size()); ++j)
     {
@@ -858,6 +982,26 @@ protected:
     s.geom() = g;
   }
 
+  /// y on its k+1 basis nodes with the geometry there filled at time t: the
+  /// state the scalar constraints are handed, for InitialScalarDerivative to
+  /// read the same. No geometry rows with no model attached.
+  GlobalState nodalStates(DGSoln const &y, Time t) const
+  {
+    GlobalState states = y.evalOnNodes();
+    if (!geometryProvider)
+      return states;
+    states.setGeometrySlots(nGeometryProvided);
+    std::vector<Position> const points = y.getPoints();
+    Vector g(nGeometryProvided);
+    for (size_t j = 0; j < points.size(); ++j)
+    {
+      g.setZero();
+      geometryProvider(g, y, points[j], t);
+      states.setGeometry(static_cast<Index>(j), g);
+    }
+    return states;
+  }
+
 public:
 
   virtual std::string getAdjointNames(Index pIndex) const { return "p" + std::to_string(pIndex); }
@@ -875,6 +1019,14 @@ private:
   GeometryProvider geometryProvider;
   std::vector<std::string> geometryNames;
   Index nGeometryProvided = 0;
+
+  std::string boundaryRowsMissing(char const *hook, BoundarySide side) const
+  {
+    return std::string("This physics case declares a TraceRow or FluxRow with no coefficients at its ") +
+           (side == BoundarySide::Lower ? "lower" : "upper") + " boundary, which asks the case for the row, but it "
+           "does not override " + hook + "(). Override BoundaryRows, dBoundaryRows and dBoundaryRows_dt, or give "
+           "the row's coefficients in the spec.";
+  }
 
   // Shared by the two boundary defaults above. Not .at(): out_of_range names a
   // vector, not the thing the case has to do about it.

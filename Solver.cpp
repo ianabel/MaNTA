@@ -6,6 +6,7 @@
 #include <sundials/sundials_types.h>  /* definition of type sunrealtype          */
 #include <toml.hpp>
 #include <algorithm>
+#include <cctype>
 #include <exception>
 #include <format>
 #include <fstream>
@@ -74,6 +75,10 @@ void SystemSolver::initialize()
 	// cold equilibrium a fresh one would.
 	equilibriumCache = {};
 	equilibriumSolves = 0;
+	outputEquilibriumCache = {};
+	outputEquilibriumSolves = 0;
+	// RF_cellwise: a run changes this, so a reused solver must not inherit it.
+	equilibriumAdapts = 0;
 	// Tier 1's blocks hold an equilibrium of the last run's; nothing may read
 	// them before this run's first Jacobian build.
 	reducedBlocks = {};
@@ -103,6 +108,28 @@ void SystemSolver::initialize()
 				"absolute, a thousandth of the run's tolerances; its error will reach every residual.",
 				equilibriumModel->getSpec().name, 1e-3 * rtol, absolute);
 	}
+
+	// AdaptEquilibrium needs something to adapt. Knowable before anything is
+	// allocated, so refused here rather than at the first output time -- which
+	// on the runs this is for is hours in. A field model is not an alternative:
+	// tier 2 carries its unknowns in the DAE vector and has no Adapt.
+	if (adaptEquilibriumAtSafePoints && !equilibriumModel)
+		throw std::invalid_argument(
+			fieldModel
+				? "AdaptEquilibrium is set, but this run's source of geometry is a field model, "
+				  "which has no Adapt: its unknowns are in the solution vector. Only an "
+				  "EquilibriumModel adapts."
+				: "AdaptEquilibrium is set, but no equilibrium model is attached: there is "
+				  "nothing to adapt. Set EquilibriumModel, or drop AdaptEquilibrium.");
+
+	// No adjoint through a source of geometry with global scalars. The forward
+	// Jacobian carries the scalar rows' coupling through the geometry, but the
+	// coupled adjoint solves border nothing and the bordered one couples
+	// nothing: solved either way, the gradient would drop a share with G itself
+	// right. Refused before anything runs; assembleAdjointOperator refuses the
+	// on-demand paths.
+	if (nScalars > 0 && (fieldModel || equilibriumModel) && solveAdjoint)
+		throw std::invalid_argument(scalarGeometryAdjointRefusal());
 
 	// The case's route to geometry outside the residual (its diagnostics),
 	// installed by the solver that runs it and cleared by one with no field
@@ -154,6 +181,7 @@ void SystemSolver::initialize()
 	// the count of states refused for them. Per run, beside the sweep counts,
 	// for the same reason.
 	resolveBounds();
+	resolveNewtonStepLimits();
 	fieldSweepFallbacks = 0;
 	fieldAdjointSweeps = 0;
 	fieldAdjointFellBack = false;
@@ -231,6 +259,14 @@ void SystemSolver::initialize()
 	// Initialise Y and dYdt
 	setInitialConditions(Y, dYdt);
 
+	// A general end whose rows leave a trace undetermined is refused before
+	// any solve sees the singular trace system it makes.
+	if (problem->hasGeneralBoundary())
+	{
+		DGSoln Y0(nVars, grid, k, N_VGetArrayPointer(Y), nScalars, nAux, nField);
+		checkBoundaryRows(Y0, t0);
+	}
+
 	// A state that breaches a bound is never evaluated and never accepted, so
 	// a run cannot start from one: every solve would refuse its first residual
 	// and report something about step sizes. The initial condition is the
@@ -278,7 +314,7 @@ void SystemSolver::initialize()
 	// yJac and dydtJac, and before IDACalcIC, which is what would otherwise fail.
 	if (fieldModel)
 	{
-		GlobalStateMatrix dR(nField), dRdot(nField);
+		FunctionalDerivativeArray dR(nField), dRdot(nField);
 		for (Index f = 0; f < nField; ++f)
 		{
 			dR.add(nCells, k, nVars, nScalars, nAux);
@@ -631,6 +667,7 @@ void SystemSolver::initialize()
 	// was as consistent as a restart is supposed to be.
 	initial_residual_norm = std::numeric_limits<double>::quiet_NaN();
 	calcICRan = false;
+	idaStepsBeforeReinit = 0;
 	idaResidualEvalsBeforeReinit = 0;
 	idaJacobianSetupsBeforeReinit = 0;
 
@@ -785,8 +822,7 @@ void SystemSolver::initialize()
 		if (!restarting || restartWasProjected)
 		{
 			consistentAlgebraicDerivatives(Y, dYdt, t0);
-			IDAGetNumResEvals(IDA_mem, &idaResidualEvalsBeforeReinit);
-			IDAGetNumLinSolvSetups(IDA_mem, &idaJacobianSetupsBeforeReinit);
+			accumulateCountersForReinit();
 			retval = IDAReInit(IDA_mem, t0, Y, dYdt);
 			if (ErrorChecker::check_retval(&retval, "IDAReInit", 1))
 				throw std::runtime_error("Could not hand IDA the consistent algebraic derivatives");
@@ -878,6 +914,53 @@ double SystemSolver::weightedResidualNorm(double t, N_Vector Y_in, N_Vector dYdt
 	N_VDestroy(wgtLocal);
 	return norm;
 }
+
+// IDAReInit zeroes IDA's own counters, so what they held has to be carried or
+// the run's totals report only the segment since the last one. Added rather
+// than assigned: assignment is right exactly once from zero, which is what this
+// was when t0 held the only reinit in a run, and silently wrong as soon as an
+// adapting equilibrium reinitialises again at every output time it moves at.
+void SystemSolver::accumulateCountersForReinit()
+{
+	long steps = 0, residuals = 0, setups = 0;
+	IDAGetNumSteps(IDA_mem, &steps);
+	IDAGetNumResEvals(IDA_mem, &residuals);
+	IDAGetNumLinSolvSetups(IDA_mem, &setups);
+	idaStepsBeforeReinit += steps;
+	idaResidualEvalsBeforeReinit += residuals;
+	idaJacobianSetupsBeforeReinit += setups;
+}
+
+// MEQ's AS-4 item 4. <base>.restart.<model name>.nc beside MaNTA's
+// <base>.restart.nc, with the name lowercased: this is a file name, not a
+// netCDF group name, and MEQ's driver points [MEQEquilibrium] RestartFile at
+// <base>.restart.meq.nc. Lowercasing is ASCII, so it does not depend on the
+// locale.
+//
+// The equilibrium handed over is the one at the state the restart file holds,
+// which is what makes the restart take no Newton step: outputEquilibriumAt
+// serves whichever cache is at (y, tret) and solves only if neither is -- at an
+// output time the last Solve may have been at a residual point instead.
+//
+// A model that has never solved is not asked. A run that reaches here has
+// always solved at least once, so the guard is for the paths that have not and
+// for anyone who moves this call; writeModelRestart is a function of its own so
+// that the guard can be reached from a test at all.
+void SystemSolver::writeModelRestart(std::string const &baseName)
+{
+	if (!equilibriumModel || !equilibriumModel->getSpec().writesRestart)
+		return;
+	if (!equilibriumCache.eq && !outputEquilibriumCache.eq)
+		return;
+
+	std::string name = equilibriumModel->getSpec().name;
+	std::transform(name.begin(), name.end(), name.begin(),
+	               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+	equilibriumModel->WriteRestart(outputEquilibriumAt(y, tret),
+	                              baseName + ".restart." + name + ".nc");
+}
+
 
 // The algebraic components of y' at a consistent state. IDA_YA_YDP_INIT
 // computes algebraic values and differential derivatives and leaves the
@@ -978,7 +1061,7 @@ void SystemSolver::consistentAlgebraicDerivatives(N_Vector Yc, N_Vector dYdtc, T
 		if (gap > 1e-3 * scale && gap > noise)
 		{
 			logmsg<LOG_LEVEL::WARNING>(
-				"The case's explicit time derivatives (dLowerBoundary_dt, dSigmaFn_dt, dAuxG_dt, ...) "
+				"The case's explicit time derivatives (dLowerBoundary_dt, dBoundaryRows_dt, dSigmaFn_dt, dAuxG_dt, ...) "
 				"disagree with its residual by {:g} against {:g}: its data move with t and a hook says "
 				"they do not. The consistent y' at t = {:g} uses a difference of the residual instead; "
 				"declaring the hooks makes it exact.",
@@ -1167,15 +1250,10 @@ void SystemSolver::integrate(double tFinal)
 			// it on success -- so a diagnostic hook differentiating it here is
 			// reading the initial condition's rate of change, not this state's.
 			//
-			// Stamped STEADY_STATE_TIME like a converged one. Nothing in the
-			// file distinguishes the two; the exception and the exit status do.
+			// Written exactly as a converged one is. Nothing in the file
+			// distinguishes the two; the exception and the exit status do.
 			logmsg<LOG_LEVEL::ERROR>("Steady solve failed; writing the last state reached to the output.");
-			ApplyDirichletBCs(y, t0);
-			if (writeDatFile)
-				print(out0, STEADY_STATE_TIME, nOut, Y, true);
-			if (writeOutput)
-				WriteTimeslice(STEADY_STATE_TIME);
-			closeOutputFiles();
+			writeBeforeFailing([this] { writeSteadyState(); });
 			throw;
 		}
 
@@ -1216,24 +1294,24 @@ void SystemSolver::integrate(double tFinal)
 
 		if (ErrorChecker::check_retval(&retval, "IDASolve", 1))
 		{
-			// try to emit final data
-			if (writeDatFile)
-				print(out0, tret, nOut, true);
-			if (debugDat)
-      {
-	      residual(tret, Y, dYdt, res);
-        IDAEwtSet(Y, wgt, IDA_mem);
-        std::println(res_out, "# Residual norm at t = {:g} is {:g}", tret,
-                     N_VWrmsNorm(res, wgt));
-        printOnNodes(res_out, tret, res);
-        printOnNodes(dydt_out, tret, dYdt);
-      }
-			if (writeOutput)
-				WriteTimeslice(tret);
-			if (writeDatFile)
-				out0.close();
-			if (writeOutput)
-				nc_output.Close();
+			// Emit the state IDA stopped at, then the error.
+			writeBeforeFailing(
+				[this]
+				{
+					if (writeDatFile)
+						print(out0, tret, nOut, true);
+					if (debugDat)
+					{
+						residual(tret, Y, dYdt, res);
+						IDAEwtSet(Y, wgt, IDA_mem);
+						std::println(res_out, "# Residual norm at t = {:g} is {:g}", tret,
+									 N_VWrmsNorm(res, wgt));
+						printOnNodes(res_out, tret, res);
+						printOnNodes(dydt_out, tret, dYdt);
+					}
+					if (writeOutput)
+						WriteTimeslice(tret, tret);
+				});
 
 			// A step IDA could not take because every attempt breached a bound
 			// is the one failure here the solver can name.
@@ -1248,7 +1326,11 @@ void SystemSolver::integrate(double tFinal)
 
 		long int nstep_tmp;
 		IDAGetNumSteps(IDA_mem, &nstep_tmp);
-		std::println("Writing output at {:g} ( {} timesteps )", tret, nstep_tmp);
+		// Plus what went before any IDAReInit, which zeroes IDA's own count: an
+		// adapting march would otherwise appear to restart from zero at every
+		// output time, and this is the number a long run is watched by.
+		std::println("Writing output at {:g} ( {} timesteps )", tret,
+		             nstep_tmp + idaStepsBeforeReinit);
 		if (writeDatFile)
 			print(out0, tret, nOut, Y, true);
 		if (debugDat)
@@ -1261,7 +1343,29 @@ void SystemSolver::integrate(double tFinal)
 			printOnNodes(res_out, tret, res);
 		}
 		if (writeOutput)
-			WriteTimeslice(tret);
+			WriteTimeslice(tret, tret);
+
+		// MEQ's AS-4 safe point: an accepted step, at an output time, with the
+		// slice already written. Outside every residual and every Jacobian
+		// build, so a residual and the Jacobian that linearises it always come
+		// from one mesh generation. adaptEquilibrium has already replaced the
+		// cache and dropped what was built on the old equilibrium; what is left
+		// is IDA's own history, which was built on the old geometry.
+		//
+		// This is the projected restart's path above: the algebraic rows are a
+		// different problem on the new mesh, so the derivatives IDA carries for
+		// them are wrong, and IDAReInit sets nst = 0 so IDA runs its linear
+		// setup on the next step rather than reusing a factorisation of the
+		// generation that has just gone.
+		if (adaptEquilibrium(y, tret))
+		{
+			accumulateCountersForReinit();
+			consistentAlgebraicDerivatives(Y, dYdt, tret);
+			retval = IDAReInit(IDA_mem, tret, Y, dYdt);
+			if (ErrorChecker::check_retval(&retval, "IDAReInit", 1))
+				throw std::runtime_error(
+					"Could not reinitialise IDA after the equilibrium model adapted its mesh");
+		}
 
 		// The steady solvers' own SteadyStateTest, at the state IDA returned;
 		// see timeMarchIsSteady.
@@ -1284,6 +1388,7 @@ void SystemSolver::integrate(double tFinal)
 	IDAGetNumSteps(IDA_mem, &nsteps);
 	IDAGetNumResEvals(IDA_mem, &nresevals);
 	IDAGetNumLinSolvSetups(IDA_mem, &njacevals);
+	nsteps += idaStepsBeforeReinit;
 	nresevals += idaResidualEvalsBeforeReinit;
 	njacevals += idaJacobianSetupsBeforeReinit;
 
@@ -1340,8 +1445,10 @@ void SystemSolver::integrate(double tFinal)
 // else, so this is also what gives a steady run its diagnostics rather than
 // leaving initialiseDiagnostics and finaliseDiagnostics to bracket nothing.
 //
-// STEADY_STATE_TIME, not tret: see its definition. Deliberately no
-// IDAGetNumSteps report -- IDA never ran.
+// Stamped STEADY_STATE_TIME, not tret: see its definition. Evaluated at t0, the
+// time the solve froze its inputs at, which is also the time WriteRestartFile
+// writes the same state against. Deliberately no IDAGetNumSteps report -- IDA
+// never ran.
 void SystemSolver::writeSteadyState()
 {
 	// See the call in the time loop. A steady solve evaluates everything at t0,
@@ -1363,7 +1470,7 @@ void SystemSolver::writeSteadyState()
 		printOnNodes(res_out, STEADY_STATE_TIME, res);
 	}
 	if (writeOutput)
-		WriteTimeslice(STEADY_STATE_TIME);
+		WriteTimeslice(STEADY_STATE_TIME, t0);
 }
 
 // Everything a run does once its final state is in Y, whichever route reached
@@ -1379,6 +1486,19 @@ void SystemSolver::finishRun()
 	// long-standing behaviour that output lands in the current directory rather
 	// than beside any path given in OutputFilename.
 	const std::string baseName = inputFilePath.filename().string();
+
+	// Here rather than in integrate()'s march summary, which a steady run never
+	// reaches: a sliced steady solve adapts between its slices and would
+	// otherwise report nothing at all. Only when something moved -- an adapt
+	// that kept the mesh is not news, and a run that never adapted should read
+	// exactly as it did before AdaptEquilibrium existed.
+	//
+	// The adapts themselves are logged where they happen (adaptEquilibrium);
+	// putting them in the netCDF output waits on the output rework
+	// (GEOMETRY-IO-PLAN.md), as MaNTA's 2026-12-15 reply told MEQ. Until then
+	// the model's own record -- meq.manta's coupling.adapts -- is the detail.
+	if (equilibriumAdapts > 0)
+		std::println("Equilibrium mesh adapts                :{}", equilibriumAdapts);
 
 	// The adjoint solve is allowed to fail, and its failure must not take the
 	// forward run's output with it.
@@ -1424,7 +1544,30 @@ void SystemSolver::finishRun()
 	closeOutputFiles();
 
 	if (writeOutput)
+	{
 		WriteRestartFile(baseName + ".restart.nc", Y, dYdt, nOut);
+		// MEQ's AS-4 item 4: the model's own state beside MaNTA's, so that a
+		// restart resumes both and the model's first Solve takes no Newton step.
+		//
+		// Guarded for the reason the adjoint below is, and it is the same
+		// hazard: this runs after closeOutputFiles() and before captureState(),
+		// and it runs arbitrary model code -- outputEquilibriumAt may solve, and
+		// WriteRestart writes a file. An unguarded throw here would lose the
+		// final solution of a run that integrated perfectly, over a restart file
+		// that is the optional half of the run.
+		try
+		{
+			writeModelRestart(baseName);
+		}
+		catch (std::exception const &e)
+		{
+			logmsg<LOG_LEVEL::WARNING>(
+			    "The equilibrium model '{}' could not write its restart data: {}. The run's own "
+			    "output and restart file are unaffected.",
+			    equilibriumModel ? equilibriumModel->getSpec().name : std::string{"(none)"},
+			    e.what());
+		}
+	}
 
 	// Leave yJac holding the *final* solution. It is the only copy that outlives
 	// destroySundials() -- `y` is a non-owning view over Y -- and it is what
@@ -1457,6 +1600,36 @@ void SystemSolver::closeOutputFiles()
 	}
 	if (writeOutput)
 		nc_output.Close();
+}
+
+void SystemSolver::writeBeforeFailing(std::function<void()> const &write) noexcept
+{
+	try
+	{
+		write();
+	}
+	catch (std::exception const &e)
+	{
+		logmsg<LOG_LEVEL::ERROR>("Writing the failed run's last state failed too; the run's own error follows.\n  {}",
+								 e.what());
+	}
+	catch (...)
+	{
+		logmsg<LOG_LEVEL::ERROR>("Writing the failed run's last state failed too; the run's own error follows.");
+	}
+
+	try
+	{
+		closeOutputFiles();
+	}
+	catch (std::exception const &e)
+	{
+		logmsg<LOG_LEVEL::ERROR>("Closing the failed run's output files failed.\n  {}", e.what());
+	}
+	catch (...)
+	{
+		logmsg<LOG_LEVEL::ERROR>("Closing the failed run's output files failed.");
+	}
 }
 
 void SystemSolver::captureState()
@@ -1602,6 +1775,16 @@ int JacSetup(sunrealtype tt, sunrealtype cj, N_Vector yy, N_Vector yp, N_Vector 
 	System->setAlpha(cj);
 	System->setJacEvalY(yy, yp);
 	System->updateBoundaryConditions(tt);
-	System->updateMatricesForJacSolve();
+	try
+	{
+		System->updateMatricesForJacSolve();
+	}
+	catch (NonFiniteJacobian const &e)
+	{
+		// Recoverable: IDA cuts its step and retries from the last accepted
+		// state, which is the answer to a predictor that left the case's domain.
+		logmsg<LOG_LEVEL::WARNING>("{} IDA will retry with a smaller step.", e.what());
+		return 1;
+	}
 	return 0;
 }

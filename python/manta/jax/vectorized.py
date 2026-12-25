@@ -24,11 +24,11 @@ A case writes its physics in one of two ways.
 
 Everything is then derived from it in two compiled programs: the values
 (`ComputePhysics`, one vmap) and one reverse-mode Jacobian of the whole vector
-(`ComputePhysicsDerivatives`), which also answers
-`ComputeSourceTimeDerivatives` (its VariableDot slice) and
-`ComputeSourceScalarDerivatives` (its Scalars slice) from the same evaluation
--- the solver asks for all three on the same states in turn, and the Jacobian
-is kept, keyed on its inputs (`hooks.InputCache`). A quantity several fluxes
+(`ComputePhysicsDerivatives`), whose source rows carry the scalar coupling in
+their Scalars block and which also answers `ComputeSourceTimeDerivatives` (its
+VariableDot slice) from the same evaluation -- the solver asks for both on the
+same states in turn, and the Jacobian is kept, keyed on its inputs
+(`hooks.InputCache`). A quantity several fluxes
 and sources share is computed once, in the case's own code, and traced once.
 `sigma`, `source` and `aux` by index are the vector's components.
 
@@ -97,8 +97,8 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
 
     def _jacobian(self, states, positions, t):
         """`_jacobian_v`, kept until the inputs change: the solver asks for the
-        physics derivatives, the time-derivative block and the scalar coupling
-        on the same states in turn. The parameters are part of the key: a driver
+        physics derivatives and the time-derivative block on the same states in
+        turn. The parameters are part of the key: a driver
         may change them between solves that revisit the same states."""
         return self._jacobian_cache.get(
             lambda s, p, t, params: self._jacobian_v(s, p, t), states, positions, t, self.params
@@ -233,23 +233,6 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
             lambda s, p, params: jax.grad(self.aux, argnums=1)(index, s, p, t, params),
             in_axes=(self.vmap_axes),
         )(states, positions, self.params)
-
-    def ComputeSourceScalarDerivatives(self, states, positions, t):
-        """dS_i/dmu at every point, one (nPoints, nScalars) array per variable:
-        the Scalars component of the sources' state gradient. The solver asks for
-        it once per Jacobian build at the physics nodes, in place of
-        dSources_dScalars at each node.
-
-        With `physics` it is the Scalars slice of the one Jacobian
-        (`_jacobian`); channel by channel, the Scalars component of `dSources`,
-        the program the physics derivatives already compiled. The scalars are
-        global, so the per-point gradient of a source carries its own row."""
-        states_, empty = eqx.partition(State.from_manta(states), lambda x: x.size > 0)
-        positions_ = jnp.array(positions)
-        if self._vector:
-            S = self._jacobian(states_, positions_, t).Scalars  # (points, outputs, nScalars)
-            return [np.asarray(S[:, self.nVars + i, :]) for i in range(self.nVars)]
-        return [np.asarray(self.dSources(i, states_, positions_, t).Scalars) for i in range(self.nVars)]
 
     @MaNTA_Decorator
     def dSources_dScalars(self, index, state, x, t):

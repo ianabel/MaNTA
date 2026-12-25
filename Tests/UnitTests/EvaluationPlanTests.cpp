@@ -54,7 +54,7 @@ std::string name(EvaluationEntry e)
     case EvaluationEntry::ScalarGPrime: return "ScalarGPrime";
     case EvaluationEntry::InitialScalarDerivative: return "InitialScalarDerivative";
     case EvaluationEntry::Pointwise: return "Pointwise";
-    case EvaluationEntry::ComputeSourceScalarDerivatives: return "ComputeSourceScalarDerivatives";
+    case EvaluationEntry::BoundaryRows: return "BoundaryRows";
     }
     return "?";
 }
@@ -120,7 +120,7 @@ public:
         calls.push_back({EvaluationEntry::ComputePhysics, x, plans.size()});
         return TransportSystem::ComputePhysics(states, x, t);
     }
-    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalStateMatrix>,
+    void ComputePhysicsDerivatives(std::array<std::reference_wrapper<GlobalDerivativeArray>,
                                               NPHYSICS_FUNCTIONS> &&out,
                                    GlobalState const &states, std::vector<Position> const &x,
                                    Time t) override
@@ -128,20 +128,11 @@ public:
         calls.push_back({EvaluationEntry::ComputePhysicsDerivatives, x, plans.size()});
         TransportSystem::ComputePhysicsDerivatives(std::move(out), states, x, t);
     }
-    void ComputeSourceTimeDerivatives(GlobalStateMatrix &out, GlobalState const &states,
+    void ComputeSourceTimeDerivatives(GlobalDerivativeArray &out, GlobalState const &states,
                                       std::vector<Position> const &x, Time t) override
     {
         calls.push_back({EvaluationEntry::ComputeSourceTimeDerivatives, x, plans.size()});
         TransportSystem::ComputeSourceTimeDerivatives(out, states, x, t);
-    }
-    // The base answers it by calling dSources_dScalars at each point, which
-    // records scalarCouplingPoints as well; the batched call is what the plan
-    // announces.
-    void ComputeSourceScalarDerivatives(std::vector<Matrix> &out, GlobalState const &states,
-                                        std::vector<Position> const &x, Time t) override
-    {
-        calls.push_back({EvaluationEntry::ComputeSourceScalarDerivatives, x, plans.size()});
-        TransportSystem::ComputeSourceScalarDerivatives(out, states, x, t);
     }
 
     Value LowerBoundary(Index, Time) const override { return 0.0; }
@@ -198,7 +189,7 @@ public:
         calls.push_back({EvaluationEntry::ScalarG, x, plans.size()});
         return y.Scalars()(0) - 0.5;
     }
-    void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &, GlobalState const &,
+    void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &, GlobalState const &,
                       GlobalState const &, std::vector<Position> const &x, Values const &,
                       Matrix const &, Time) override
     {
@@ -322,22 +313,7 @@ void checkAgainstPlan(EvaluationPlan const &plan, RecordingCase const &problem,
     };
     pointwise(EvaluationKind::InitialProjection, problem.initialPoints);
     pointwise(EvaluationKind::MassMatrix, problem.massPoints);
-    // The scalar coupling is a batched site now (ComputeSourceScalarDerivatives),
-    // checked with the others above; its pointwise visits are the base's own
-    // loop inside that call, at the same points.
-    if (plan.has(EvaluationKind::ScalarCoupling))
-    {
-        auto const &announced = plan.points(EvaluationKind::ScalarCoupling);
-        const bool listed = std::all_of(problem.scalarCouplingPoints.begin(), problem.scalarCouplingPoints.end(),
-                                        [&](Position x)
-                                        { return std::find(announced.begin(), announced.end(), x) != announced.end(); });
-        BOOST_TEST(listed, "ScalarCoupling: the pointwise hook was called at points the plan does not list");
-        if (everySiteUsed)
-            BOOST_TEST(sameSet(plan.points(EvaluationKind::ScalarCoupling), problem.scalarCouplingPoints),
-                       "ScalarCoupling: announced points were never visited");
-    }
-    else
-        BOOST_TEST(problem.scalarCouplingPoints.empty(), "ScalarCoupling was evaluated without being announced");
+    pointwise(EvaluationKind::ScalarCoupling, problem.scalarCouplingPoints);
 }
 } // namespace
 
@@ -502,6 +478,50 @@ BOOST_AUTO_TEST_CASE(a_fixed_case_is_refused_a_changed_plan)
     }
     BOOST_TEST(problem.plans.size() == 1u);
     BOOST_TEST(problem.calls.empty());
+}
+
+BOOST_AUTO_TEST_CASE(a_fixed_case_follows_a_steady_solve_on_its_own_points)
+{
+    // A steady solve after a time march on the same mesh and degree is a
+    // different plan -- it skips the initial du/dt solve, so it lists the
+    // initial-condition sweep once rather than twice -- but not a regrid: every
+    // point it visits the march visited. A Fixed case takes it and is told, and
+    // a Runner that reconfigures a case object after a steady solve depends on
+    // exactly this (test_evaluation_plan.py).
+    Grid grid(0.0, 1.0, nCells);
+    RecordingCase problem;
+    BOOST_TEST((problem.regridPolicy() == RegridPolicy::Fixed));
+    SystemSolver march(grid, k, &problem);
+    configure(march, {.label = "fixed_march"}, nullptr);
+    {
+        CapturedOutput quiet;
+        march.runSolver(0.1);
+    }
+    BOOST_TEST_REQUIRE(problem.plans.size() == 1u);
+
+    SystemSolver steady(grid, k, &problem);
+    configure(steady, {.label = "fixed_steady", .steady = true}, nullptr);
+    const EvaluationPlan plan = steady.evaluationPlan();
+    BOOST_TEST(!(plan == problem.plans[0]));
+    BOOST_TEST(plan.evaluatesAtTheSamePointsAs(problem.plans[0]));
+    BOOST_TEST(problem.acceptsPlan(plan));
+
+    problem.calls.clear();
+    problem.initialPoints.clear();
+    problem.massPoints.clear();
+    {
+        CapturedOutput quiet;
+        BOOST_CHECK_NO_THROW(steady.runSolver(0.1));
+    }
+    BOOST_TEST_REQUIRE(problem.plans.size() == 2u);
+    BOOST_TEST((problem.plans[1] == plan));
+    checkAgainstPlan(plan, problem, false);
+
+    // ...and one degree down is still a regrid.
+    SystemSolver lower(grid, k - 1, &problem);
+    configure(lower, {.label = "fixed_lower", .steady = true}, nullptr);
+    BOOST_TEST(!lower.evaluationPlan().evaluatesAtTheSamePointsAs(plan));
+    BOOST_TEST(!problem.acceptsPlan(lower.evaluationPlan()));
 }
 
 BOOST_AUTO_TEST_CASE(a_restart_is_not_a_change_of_plan)

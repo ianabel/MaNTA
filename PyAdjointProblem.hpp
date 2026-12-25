@@ -177,7 +177,7 @@ public:
   };
 
   void ComputePhysicsDerivatives(
-      std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS>
+      std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS>
           &&out,
       GlobalState const &states,
       std::vector<Position> const &abscissae) override {
@@ -195,9 +195,9 @@ public:
         _override(states, abscissae)
             .cast<std::array<std::vector<Matrix>, NPHYSICS_FUNCTIONS>>();
 
-    GlobalStateMatrix &dflux = out[0];
-    GlobalStateMatrix &dsource = out[1];
-    GlobalStateMatrix &daux = out[2];
+    GlobalDerivativeArray &dflux = out[0];
+    GlobalDerivativeArray &dsource = out[1];
+    GlobalDerivativeArray &daux = out[2];
 
     for (Index var = 0; var < dflux.size(); ++var) {
       dflux[var].Variable() = temp[0][var];
@@ -208,7 +208,7 @@ public:
     }
   };
 
-  void dAux(Index i, GlobalState &out, GlobalState const &states,
+  void dAux(Index i, GlobalStateDerivative &out, GlobalState const &states,
             std::vector<Position> const &abscissae) override {
     std::string method_name = "dAux";
     py::gil_scoped_acquire gil;
@@ -256,7 +256,7 @@ public:
     // x).cast<Value>();
   };
 
-  void dSigma(Index i, GlobalState &out, GlobalState const &states,
+  void dSigma(Index i, GlobalStateDerivative &out, GlobalState const &states,
               std::vector<Position> const &abscissae) override {
     std::string method_name = "dSigma";
     py::gil_scoped_acquire gil;
@@ -276,7 +276,7 @@ public:
                      "dSigma in PyAdjointProblem");
   };
 
-  void dSources(Index i, GlobalState &out, GlobalState const &states,
+  void dSources(Index i, GlobalStateDerivative &out, GlobalState const &states,
                 std::vector<Position> const &abscissae) override {
     std::string method_name = "dSources";
     py::gil_scoped_acquire gil;
@@ -314,6 +314,23 @@ public:
   bool computeLowerBoundarySensitivity(Index i, Index pIndex) override {
     PYBIND11_OVERRIDE(bool, AdjointProblem, computeLowerBoundarySensitivity, i,
                       pIndex);
+  };
+
+  // Returns the nVars x np block rather than filling a reference: a Python
+  // override hands back an array, as dSigma's does. Without an override the
+  // base throws, and its message says a linear row needs none.
+  void dBoundaryRows_dp(BoundarySide side, State const &face, Time t,
+                        Matrix &out) override {
+    py::gil_scoped_acquire gil;
+    py::function _override = py::get_override(this, "dBoundaryRows_dp");
+    if (!_override)
+      return AdjointProblem::dBoundaryRows_dp(side, face, t, out);
+    // StateView's one-argument form: an adjoint problem has no SystemSpec, so
+    // the view indexes by position and reports "no named entries" for a string
+    // key, as PyState.hpp describes. A bare `State const &` is not convertible.
+    checkShapeAndSet(out,
+                     _override(side, StateView(const_cast<State &>(face)), t).cast<Matrix>(),
+                     "dBoundaryRows_dp in PyAdjointProblem");
   };
 
 public:

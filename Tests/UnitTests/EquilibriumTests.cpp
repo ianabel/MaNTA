@@ -20,8 +20,11 @@
 #include "../../SystemSolver.hpp"
 
 #include <nvector/nvector_serial.h>
+#include <netcdf>
 
+#include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -77,6 +80,22 @@ public:
 
     std::vector<bool> warmWasNull;
     int resets = 0;
+};
+
+/// IntegralEquilibrium, recording how many points each Geometry call asked for.
+class CountingEquilibrium : public IntegralEquilibrium
+{
+public:
+    void Geometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points) override
+    {
+        geometryPoints.push_back(points.size());
+        IntegralEquilibrium::Geometry(g, e, points);
+    }
+
+    // Calls asking for exactly n points.
+    long callsOf(size_t n) const { return std::ranges::count(geometryPoints, n); }
+
+    std::vector<size_t> geometryPoints;
 };
 
 /// ManufacturedField with its one DOF declared differential, which tier 0
@@ -267,6 +286,75 @@ BOOST_AUTO_TEST_CASE(a_reused_tier_zero_solver_matches_a_fresh_one_bit_for_bit)
     for (double x : {0.1, 0.3, 0.5, 0.7, 0.9})
         BOOST_TEST(fresh.sys->getSolution().u(0)(x) == reused.sys->getSolution().u(0)(x),
                    boost::test_tools::tolerance(0.0));
+}
+
+BOOST_AUTO_TEST_CASE(writing_output_leaves_the_solve_as_it_was)
+{
+    // Output is written at IDA's interpolated states, which no residual
+    // evaluated. Solved into the solve's cache, their equilibria replaced its
+    // warm start and counted as its solves, so a run took different steps with
+    // output on than off. Solved apart (outputEquilibriumAt), the run is the
+    // same, bit for bit; and the geometry is asked for once a slice, at every
+    // output point together, rather than once per slot per point.
+    constexpr size_t nOut = 11;
+    const std::string stem = "tier0_output";
+    auto quiet = makeRun<IntegralEquilibrium>(8, 2, std::make_shared<IntegralEquilibrium>(),
+                                              std::make_shared<IntegralEquilibrium>());
+    auto model = std::make_shared<CountingEquilibrium>();
+    auto loud = makeRun<IntegralEquilibrium>(8, 2, model, model);
+    loud.sys->setInputFile(stem);
+    loud.sys->setNOutput(nOut);
+    loud.sys->setWriteOutput(true);
+    runQuietly(*quiet.sys, 1.0);
+    runQuietly(*loud.sys, 1.0);
+
+    BOOST_CHECK_EQUAL(loud.sys->getEquilibriumSolves(), quiet.sys->getEquilibriumSolves());
+    for (double x : {0.1, 0.3, 0.5, 0.7, 0.9})
+        BOOST_TEST(loud.sys->getSolution().u(0)(x) == quiet.sys->getSolution().u(0)(x),
+                   boost::test_tools::tolerance(0.0));
+    // Not vacuous: the output did need equilibria of its own.
+    BOOST_TEST(loud.sys->getOutputEquilibriumSolves() > 0);
+    BOOST_CHECK_EQUAL(quiet.sys->getOutputEquilibriumSolves(), 0);
+
+    // One Geometry call a slice of <stem>.nc, and one for the restart file.
+    netCDF::NcFile nc(stem + ".nc", netCDF::NcFile::FileMode::read);
+    const long slices = static_cast<long>(nc.getDim("t").getSize());
+    BOOST_TEST(!nc.getGroup("Field").getVar("g").isNull());
+    nc.close();
+    BOOST_TEST(slices >= 3);
+    BOOST_CHECK_EQUAL(model->callsOf(nOut), slices + 1);
+    BOOST_CHECK_EQUAL(model->callsOf(1), 0);
+
+    for (const char *ext : {".nc", ".restart.nc"})
+        std::filesystem::remove(stem + ext);
+}
+
+BOOST_AUTO_TEST_CASE(write_geometry_off_asks_nothing_for_output)
+{
+    // The model's group keeps its label, but carries no slots, and the model is
+    // asked for no geometry at the output points and solved for no output.
+    constexpr size_t nOut = 11;
+    const std::string stem = "tier0_no_geometry";
+    auto model = std::make_shared<CountingEquilibrium>();
+    auto r = makeRun<IntegralEquilibrium>(8, 2, model, model);
+    r.sys->setInputFile(stem);
+    r.sys->setNOutput(nOut);
+    r.sys->setWriteOutput(true);
+    r.sys->setWriteGeometry(false);
+    runQuietly(*r.sys, 1.0);
+
+    BOOST_CHECK_EQUAL(model->callsOf(nOut), 0);
+    BOOST_CHECK_EQUAL(r.sys->getOutputEquilibriumSolves(), 0);
+    for (std::string file : {stem + ".nc", stem + ".restart.nc"})
+    {
+        netCDF::NcFile nc(file, netCDF::NcFile::FileMode::read);
+        netCDF::NcGroup group = nc.getGroup("Field");
+        BOOST_TEST(!group.isNull(), file);
+        BOOST_TEST(group.getVar("g").isNull(), file);
+        nc.close();
+    }
+    for (const char *ext : {".nc", ".restart.nc"})
+        std::filesystem::remove(stem + ext);
 }
 
 BOOST_AUTO_TEST_CASE(an_adjoint_is_refused)

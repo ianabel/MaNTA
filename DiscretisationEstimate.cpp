@@ -151,6 +151,7 @@ SystemSolver::estimateDiscretisationError(AdjointProblem &objective, DGSoln cons
     DGSoln zeroDot(nVars, grid, ke, zeroDotMem.data(), 0, nAux, 0);
     e.updateBoundaryConditions(tEval);
     e.assembleTransportResidual(lifted, zeroDot, richValues, richRes);
+    e.addBoundaryRows(lifted, tEval, richRes);
 
     // ---- The improved adjoint's ingredients, shared by every objective.
     if (discretisationAdjoint == DiscretisationAdjoint::Enriched)
@@ -158,9 +159,9 @@ SystemSolver::estimateDiscretisationError(AdjointProblem &objective, DGSoln cons
         // The enriched operator, from the derivatives at the enriched nodes --
         // the second DiscretisationEstimate site.
         PhysicsDerivatives rec;
-        rec.dSigma = GlobalStateMatrix(nVars);
-        rec.dSource = GlobalStateMatrix(nVars);
-        rec.dAux = GlobalStateMatrix(nAux);
+        rec.dSigma = GlobalDerivativeArray(nVars);
+        rec.dSource = GlobalDerivativeArray(nVars);
+        rec.dAux = GlobalDerivativeArray(nAux);
         for (Index v = 0; v < nVars; ++v)
         {
             rec.dSigma.add(nCells, ke, nVars, 0, nAux);

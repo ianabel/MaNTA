@@ -133,9 +133,16 @@ public:
 
     if (nScalars > 0) {
       std::vector<std::string_view> missing_scalar_method;
-      for (const auto &method_name : required_scalar_methods)
-        if (!insert_if_present(method_name))
+      for (const auto &method_name : required_scalar_methods) {
+        // A vectorised case's ComputePhysicsDerivatives carries dS/dmu per
+        // point in its source dicts' "Scalars", and the solver asks the
+        // pointwise hook only where that block is empty -- so there it is
+        // optional, and dSources_dScalars below says what is missing if it is
+        // ever reached absent.
+        const bool optional = vectorized && method_name == "dSources_dScalars";
+        if (!insert_if_present(method_name) && !optional)
           missing_scalar_method.push_back(method_name);
+      }
       if (!missing_scalar_method.empty()) {
         std::string error_message = "The following required scalar methods are "
                                     "missing in the Python subclass:\n";
@@ -154,7 +161,8 @@ public:
   // resize the solver's block under it. An empty slice is a zero one: the dict
   // has to carry every key (the caster reads them all), but a case need not
   // build a block of zeros it has no entries for.
-  static void assignBatched(GlobalState &out, GlobalState const &in, std::string_view hook) {
+  static void assignBatched(GlobalStateDerivative &out, GlobalStateDerivative const &in,
+                            std::string_view hook) {
     auto put = [&](Matrix &dst, Matrix const &src, const char *slice) {
       if (src.size() == 0)
         return;
@@ -169,6 +177,17 @@ public:
     put(out.Derivative(), in.Derivative(), "Derivative");
     put(out.Flux(), in.Flux(), "Flux");
     put(out.Aux(), in.Aux(), "Aux");
+    // The per-point dS/dmu, when the dict carries it, (points, nScalars). Not
+    // through put: the solver's block is born empty rather than pre-sized, so
+    // it is checked against the variables' point count instead.
+    if (in.hasScalarDerivatives()) {
+      if (in.Scalars().cols() != out.Variable().cols())
+        throw std::runtime_error(std::string(hook) + " returned per-point \"Scalars\" for " +
+                                 std::to_string(in.Scalars().cols()) + " points; it must be (" +
+                                 std::to_string(out.Variable().cols()) +
+                                 ", nScalars), (points, scalars) like the states.");
+      out.Scalars() = in.Scalars();
+    }
   }
 
   // A batched value hook's result, checked for one value per point.
@@ -245,6 +264,69 @@ public:
     PYBIND11_OVERRIDE(Value, TransportSystem, dUpperBoundary_dt, i, t);
   };
 
+  // A general end's hook rows. In Python they return rather than fill: the rows
+  // as one array of nVars, and the derivatives as a dict whose "lambda", "q",
+  // "sigma" and "aux" entries are the four blocks of BoundaryRowJacobian, an
+  // absent entry being zero. Without an override the base throws, naming the
+  // hook, as it does for a C++ case.
+  void BoundaryRows(BoundarySide side, State const &face, Time t, VectorRef out) override {
+    rowsFromPython("BoundaryRows", side, face, t, out);
+  }
+  void dBoundaryRows_dt(BoundarySide side, State const &face, Time t, VectorRef out) override {
+    rowsFromPython("dBoundaryRows_dt", side, face, t, out);
+  }
+  void dBoundaryRows(BoundarySide side, State const &face, Time t, BoundaryRowJacobian &out) override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "dBoundaryRows");
+    if (!f) {
+      TransportSystem::dBoundaryRows(side, face, t, out);
+      return;
+    }
+    try {
+      py::dict blocks = f(side, view(face), t).cast<py::dict>();
+      auto take = [&](char const *key, Matrix &block) {
+        if (!blocks.contains(key))
+          return;
+        Matrix m = blocks[key].cast<Matrix>();
+        if (m.rows() != block.rows() || m.cols() != block.cols())
+          throw std::runtime_error(std::string("block \"") + key + "\" is " + std::to_string(m.rows()) + " x " +
+                                   std::to_string(m.cols()) + ", not " + std::to_string(block.rows()) + " x " +
+                                   std::to_string(block.cols()));
+        block = m;
+      };
+      take("lambda", out.lambda);
+      take("q", out.q);
+      take("sigma", out.sigma);
+      take("aux", out.aux);
+    } catch (const std::exception &e) {
+      throw std::runtime_error(std::string("Error occurred when trying to calculate dBoundaryRows: ") + e.what());
+    }
+  }
+
+private:
+  void rowsFromPython(char const *hook, BoundarySide side, State const &face, Time t, VectorRef out) {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, hook);
+    if (!f) {
+      if (std::string_view(hook) == "BoundaryRows")
+        TransportSystem::BoundaryRows(side, face, t, out);
+      else
+        TransportSystem::dBoundaryRows_dt(side, face, t, out);
+      return;
+    }
+    try {
+      Vector v = f(side, view(face), t).cast<Vector>();
+      if (v.size() != out.size())
+        throw std::runtime_error("returned " + std::to_string(v.size()) + " rows, not one per variable (" +
+                                 std::to_string(out.size()) + ")");
+      out = v;
+    } catch (const std::exception &e) {
+      throw std::runtime_error(std::string("Error occurred when trying to calculate ") + hook + ": " + e.what());
+    }
+  }
+
+public:
+
   // The explicit time derivatives of the pointwise hooks. Absent means
   // identically zero, which is the base's answer too.
   Value timeDerivative(std::string_view name, Index i, const State &s, Position x, Time t) {
@@ -286,7 +368,7 @@ public:
     return out;
   }
   void ComputePhysicsDerivatives(
-      std::array<std::reference_wrapper<GlobalStateMatrix>, NPHYSICS_FUNCTIONS>
+      std::array<std::reference_wrapper<GlobalDerivativeArray>, NPHYSICS_FUNCTIONS>
           &&out,
       GlobalState const &states, std::vector<Position> const &abscissae,
       Time time) override {
@@ -299,13 +381,17 @@ public:
                                                  abscissae, time);
       return;
     }
-    std::array<std::vector<GlobalState>, NPHYSICS_FUNCTIONS> temp =
+    // Derivatives, so each dict may carry its scalars per point: "Scalars" of
+    // shape (points, nScalars) is the source's dS/dmu at every node, which the
+    // solver then takes from here rather than asking dSources_dScalars. The
+    // 1-D "Scalars" every dict used to carry is read as "not supplied".
+    std::array<std::vector<GlobalStateDerivative>, NPHYSICS_FUNCTIONS> temp =
         _override(states, abscissae, time)
-            .cast<std::array<std::vector<GlobalState>, NPHYSICS_FUNCTIONS>>();
+            .cast<std::array<std::vector<GlobalStateDerivative>, NPHYSICS_FUNCTIONS>>();
 
-    GlobalStateMatrix &dflux = out[0];
-    GlobalStateMatrix &dsource = out[1];
-    GlobalStateMatrix &daux = out[2];
+    GlobalDerivativeArray &dflux = out[0];
+    GlobalDerivativeArray &dsource = out[1];
+    GlobalDerivativeArray &daux = out[2];
 
     for (Index var = 0; var < nVars; ++var) {
       dflux[var] = temp[0][var];
@@ -327,7 +413,7 @@ public:
   // through to the base, which loops over the pointwise dSources_dudot, so a
   // vectorised case that supplies neither gets the zero block and the
   // "declared but zero" warning the solver prints at startup.
-  void ComputeSourceTimeDerivatives(GlobalStateMatrix &out,
+  void ComputeSourceTimeDerivatives(GlobalDerivativeArray &out,
                                     GlobalState const &states,
                                     std::vector<Position> const &abscissae,
                                     Time time) override {
@@ -342,7 +428,7 @@ public:
     }
 
     auto temp =
-        _override(states, abscissae, time).cast<std::vector<GlobalState>>();
+        _override(states, abscissae, time).cast<std::vector<GlobalStateDerivative>>();
 
     if (static_cast<Index>(temp.size()) != nVars)
       throw std::runtime_error(
@@ -355,40 +441,6 @@ public:
 
     for (Index var = 0; var < nVars; ++var)
       out[var] = temp[var];
-  }
-
-  // dS_i/dmu at every physics node at once. The Python side returns one
-  // (nPoints, nScalars) array per variable, oriented as a GlobalState's
-  // entries are; without an override this falls through to the base, which
-  // loops over the pointwise dSources_dScalars, so a case that writes only that
-  // hook is unchanged.
-  void ComputeSourceScalarDerivatives(std::vector<Matrix> &out, GlobalState const &states,
-                                      std::vector<Position> const &abscissae,
-                                      Time time) override {
-    py::gil_scoped_acquire gil;
-    py::function _override = py::get_override(this, "ComputeSourceScalarDerivatives");
-
-    if (!_override) {
-      TransportSystem::ComputeSourceScalarDerivatives(out, states, abscissae, time);
-      return;
-    }
-
-    auto temp = _override(states, abscissae, time).cast<std::vector<Matrix>>();
-    if (static_cast<Index>(temp.size()) != nVars)
-      throw std::runtime_error("ComputeSourceScalarDerivatives returned " +
-                               std::to_string(temp.size()) + " entries for " +
-                               std::to_string(nVars) +
-                               " variables. It must return one (nPoints, nScalars) "
-                               "array per variable, in order.");
-    for (Index var = 0; var < nVars; ++var) {
-      if (temp[var].rows() != static_cast<Index>(abscissae.size()) || temp[var].cols() != nScalars)
-        throw std::runtime_error(
-            "ComputeSourceScalarDerivatives returned a " + std::to_string(temp[var].rows()) +
-            " x " + std::to_string(temp[var].cols()) + " array for variable " +
-            std::to_string(var) + ", not (nPoints, nScalars) = (" +
-            std::to_string(abscissae.size()) + ", " + std::to_string(nScalars) + ").");
-      out[var] = temp[var].transpose();
-    }
   }
 
   Value SigmaFn(Index i, const State &s, Position x, Time t) override {
@@ -606,14 +658,14 @@ public:
     }
   };
 
-  void dSigma(Index i, GlobalState &out, GlobalState const &states,
+  void dSigma(Index i, GlobalStateDerivative &out, GlobalState const &states,
               std::vector<Position> const &abscissae, Time time) override {
     if (!initialized)
       initializeOverrides();
     try {
       py::gil_scoped_acquire gil;
       if (auto *f = optional_override("dSigma")) {
-        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalState>(), "dSigma");
+        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalStateDerivative>(), "dSigma");
         return;
       }
       TransportSystem::dSigma(i, out, states, abscissae, time); // the pointwise hooks
@@ -624,14 +676,14 @@ public:
     }
   };
 
-  void dSources(Index i, GlobalState &out, GlobalState const &states,
+  void dSources(Index i, GlobalStateDerivative &out, GlobalState const &states,
                 std::vector<Position> const &abscissae, Time time) override {
     if (!initialized)
       initializeOverrides();
     try {
       py::gil_scoped_acquire gil;
       if (auto *f = optional_override("dSources")) {
-        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalState>(), "dSources");
+        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalStateDerivative>(), "dSources");
         return;
       }
       TransportSystem::dSources(i, out, states, abscissae, time); // the pointwise hooks
@@ -685,14 +737,14 @@ public:
     return f(i, view(s), x, t).cast<Value>();
   }
 
-  void AuxGPrime(Index i, GlobalState &out, GlobalState const &states,
+  void AuxGPrime(Index i, GlobalStateDerivative &out, GlobalState const &states,
                  std::vector<Position> const &abscissae, Time time) override {
     if (!initialized)
       initializeOverrides();
     try {
       py::gil_scoped_acquire gil;
       if (auto *f = optional_override("AuxGPrime_v")) {
-        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalState>(), "AuxGPrime_v");
+        assignBatched(out, (*f)(i, states, abscissae, time).cast<GlobalStateDerivative>(), "AuxGPrime_v");
         return;
       }
       TransportSystem::AuxGPrime(i, out, states, abscissae, time); // the pointwise hook
@@ -748,13 +800,15 @@ public:
     throw std::runtime_error("Control reached beyond PYBIND11_OVERRIDE_PURE. This should never happen");
   }
 
-  Value InitialScalarDerivative(Index s, const DGSoln &y,
-                                const DGSoln &dydt) const override {
+  // The four-argument overload, so that the state carries the geometry at the
+  // basis nodes, as ScalarG's does; the Python hook's signature is unchanged.
+  Value InitialScalarDerivative(Index s, const DGSoln &y, const DGSoln &dydt,
+                                Time t) const override {
 
     py::gil_scoped_acquire gil;
     py::function _override = py::get_override(this, "InitialScalarDerivative");
 
-    GlobalState state = y.evalOnNodes();
+    GlobalState state = nodalStates(y, t);
     GlobalState state_dot = dydt.evalOnNodes();
 
     Value out =
@@ -779,7 +833,7 @@ public:
         .cast<Value>();
   }
 
-  void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot, GlobalState const &y,
+  void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot, GlobalState const &y,
                     GlobalState const &ydot, std::vector<Position> const &abscissae,
                     Values const &weights, Matrix const &phiBoundary, Time t) override {
     if (!initialized)
@@ -789,7 +843,13 @@ public:
                     .cast<std::array<std::vector<py::dict>, 2>>();
 
     for (Index i = 0; i < nScalars; i++) {
-      dG[i] = temp[0][i].cast<GlobalState>();
+      // A dict with no "Geometry" key reports no dG_s/d(geometry): zeros of
+      // the shape the solver handed over, rather than an empty block that
+      // assignment would put in place of the solver's rows.
+      GlobalState d = temp[0][i].cast<GlobalState>();
+      if (d.GeometryMatrix().rows() == 0)
+        d.GeometryMatrix().setZero(dG[i].GeometryMatrix().rows(), d.Variable().cols());
+      dG[i] = d;
       dGdot[i] = temp[1][i].cast<GlobalState>();
     }
   }
@@ -799,6 +859,17 @@ public:
 
     if (!initialized)
       initializeOverrides();
+
+    // Reached only where the batched source derivative left its per-point
+    // scalar block empty. A vectorised case may omit this hook, so the bare
+    // "needs the Python method" would contradict the documentation: say which
+    // of the two it has to supply instead.
+    if (vectorized && optional_override("dSources_dScalars") == nullptr)
+      throw std::runtime_error(
+          "ComputePhysicsDerivatives returned no per-point \"Scalars\" block "
+          "(shape (nPoints, nScalars)) in its source dicts, and the transport "
+          "system subclass defines no dSources_dScalars to fall back on. Return "
+          "dS/dmu at every point in that block, or define dSources_dScalars.");
 
     v = override_for("dSources_dScalars")(s, view(state), x, t).cast<Vector>();
   }

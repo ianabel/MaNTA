@@ -85,6 +85,20 @@ struct EquilibriumSpec
     std::string name = "Field";
     EquilibriumResponse response = EquilibriumResponse::Differenced;
 
+    /// Whether the model overrides WriteRestart and has state of its own to
+    /// carry across a restart (MEQ's mesh and iterate; AS-4 item 4).
+    ///
+    /// Declared as data rather than inferred from the override, for
+    /// `response`'s reason: a default that writes nothing looks from outside
+    /// exactly like one that does. It is load-bearing and not merely tidy.
+    /// Writing the model's restart means handing it the equilibrium at the
+    /// state the restart file holds, and if neither cache is at that state --
+    /// which is every run with WriteGeometry off, whose output path asked the
+    /// model for nothing -- that costs an equilibrium solve. A model with no
+    /// restart to write must not pay it, and
+    /// write_geometry_off_asks_nothing_for_output is the test that says so.
+    bool writesRestart = false;
+
     Index nGeometry() const { return static_cast<Index>(geometry.size()); }
 
     void validate() const
@@ -122,9 +136,10 @@ public:
 
     /// The equilibrium for this transport state.
     ///
-    /// `states` are the transport variables at the basis nodes, `points` those
-    /// nodes and `weights` the quadrature weights that integrate a nodal
-    /// function over the domain. `warm` is this model's own last answer in the
+    /// `states` are the transport variables at the basis nodes -- every
+    /// component, and no global scalars: geometry is a function of the
+    /// transport state alone -- `points` those nodes and `weights` the
+    /// quadrature weights that integrate a nodal function over the domain. `warm` is this model's own last answer in the
     /// current run, or null on the run's first Solve.
     ///
     /// A failure to converge should throw: inside a residual it is a recoverable
@@ -197,6 +212,51 @@ public:
     /// part. The solver drops its own cached equilibrium there too, so a reused
     /// solver starts from the same cold state as a fresh one.
     virtual void resetForRun() {}
+
+    /// The model's chance to move its own mesh, at a safe point.
+    ///
+    /// Called only from a safe point -- an accepted step at an output time, or
+    /// the start of a resumed steady slice -- and never from a residual, a
+    /// Jacobian build, IDACalcIC or KINSOL, so an adapt can never fall between
+    /// a residual and the Jacobian that linearises it. Only when
+    /// AdaptEquilibrium is set: a model whose own configuration is not adaptive
+    /// is entitled to throw, so the solver does not ask unless it was told to.
+    ///
+    /// `e` is the equilibrium at (states, points, weights, t); the other
+    /// arguments are Solve's, and name the same state.
+    ///
+    /// **Null means unchanged** -- the model kept the mesh it had, or its adapt
+    /// failed and left itself as it was. A non-null return is a new equilibrium
+    /// at the same inputs on a new mesh, and the solver then drops everything
+    /// built on the old one: the output cache, tier 1's reduced blocks, and
+    /// IDA's or the Newton loop's factorisation.
+    ///
+    /// Null rather than "return the argument" because Solve returns a
+    /// unique_ptr and the cache holds a shared_ptr<Equilibrium const>: a C++
+    /// model has no way to hand back the equilibrium it was lent. A Python
+    /// model returns the object it was given, and the trampoline maps that
+    /// identity to null.
+    virtual std::unique_ptr<Equilibrium> Adapt(Equilibrium const & /*e*/,
+                                               GlobalState const & /*states*/,
+                                               std::vector<Position> const & /*points*/,
+                                               Vector const & /*weights*/, Time /*t*/)
+    {
+        return nullptr;
+    }
+
+    /// The model's own restart data for `e`, written at `path` beside each of
+    /// MaNTA's restart files, so that a restart resumes the model's state as
+    /// well as the transport's.
+    ///
+    /// `path` is `<base>.restart.<name>.nc` with `<name>` the spec's name
+    /// lowercased, and `e` is the equilibrium at the state the restart file
+    /// holds -- which at an output time is the output cache's, not the last
+    /// one Solve returned.
+    ///
+    /// The default writes nothing, and a model with no state to carry should
+    /// leave it that way: an empty file is worse than no file, because a
+    /// restart would find it and read it as authoritative.
+    virtual void WriteRestart(Equilibrium const & /*e*/, std::string const & /*path*/) {}
 
 protected:
     EquilibriumSpec spec;

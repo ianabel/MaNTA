@@ -14,8 +14,7 @@ hook eager sets `jit_initial_hooks = False`.
 
 **A cache keyed on a hook's inputs.** The solver calls several hooks on the
 same states in turn -- ComputePhysicsDerivatives, then
-ComputeSourceTimeDerivatives and ComputeSourceScalarDerivatives at the same
-nodes; ScalarG once per scalar -- and each can be answered from one evaluation
+ComputeSourceTimeDerivatives at the same nodes; ScalarG once per scalar -- and each can be answered from one evaluation
 if the inputs are recognised as the same. Comparing them costs a copy of a few
 small arrays, against an evaluation of the whole physics.
 """

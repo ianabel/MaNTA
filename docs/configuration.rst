@@ -105,6 +105,21 @@ Problem definition
        :ref:`mixed condition <mixed-boundaries>` with :math:`d = 1` when it is set
        and :math:`b = 1` when it is not, so the per-variable, per-end version of
        the same choice is available to a case through its own spec.
+   * - ``AdaptEquilibrium``
+     - ``false``
+     - Offer the equilibrium model a safe point to move its own mesh at,
+       through ``EquilibriumModel::Adapt``. The safe points are an accepted
+       step at an output time and the start of a resumed steady slice; the
+       model is never asked from inside a residual, a Jacobian build,
+       ``IDACalcIC`` or KINSOL, so a residual and the Jacobian that linearises
+       it always come from one mesh. When a model does move its mesh, the
+       solver adopts the equilibrium it returns at the same state, drops
+       everything built on the one it replaced, and — in a time march —
+       reinitialises IDA, so the run's reported step and Jacobian counts rise.
+       Off by default and never inferred from the model: a model whose own
+       configuration is not adaptive is entitled to refuse when asked. Refused
+       without an ``EquilibriumModel``; a ``FieldModel`` has no ``Adapt``, its
+       unknowns being in the solution vector. See :ref:`native-equilibrium`.
    * - ``EquilibriumModel``
      - ``""``
      - Name of a registered equilibrium model to take the geometry from, as
@@ -420,6 +435,12 @@ Output
      - Write ``<stem>.nc`` and ``<stem>.restart.nc``. Turn it off for a run whose
        result is read out of the process rather than off disk — an optimisation
        sweep evaluating an objective, say.
+   * - ``WriteGeometry``
+     - ``true``
+     - With a field or equilibrium model attached, write its geometry slots
+       into that output (see :ref:`coupled-output`). Off, the model's group
+       keeps the field's unknowns and its label, and no geometry is evaluated
+       for output.
    * - ``WriteDatFile``
      - ``false``
      - Also write the plain-text gnuplot output ``<stem>.dat``.

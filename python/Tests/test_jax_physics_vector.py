@@ -1,12 +1,12 @@
-"""The whole-vector JAX interface: `physics`, `scalars`, the batched scalar
-coupling, the jitted initial hooks and the compilation cache.
+"""The whole-vector JAX interface: `physics`, `scalars`, the jitted initial
+hooks and the compilation cache.
 
 A case written channel by channel (`sigma`, `source`, `aux`) and the same case
 written as one vector (`physics`) must give every hook the solver calls to
 round-off: the values, the physics derivatives, the time-derivative block and
-the scalar coupling, which the vector form answers from one Jacobian. The
-full solves and adjoint gradients are test_jax_scalars.py's, through the same
-forms.
+the scalar coupling the source rows carry in their `Scalars` block -- all of
+which the vector form answers from one Jacobian. The full solves and adjoint
+gradients are test_jax_scalars.py's, through the same forms.
 """
 
 import numpy as np
@@ -126,26 +126,30 @@ def test_the_vector_form_gives_every_hook_the_channel_form_does():
                 np.testing.assert_allclose(np.asarray(g[key]), np.asarray(w[key]), rtol=1e-13, atol=1e-15)
     for g, w in zip(b.ComputeSourceTimeDerivatives(s, X, 0.2), a.ComputeSourceTimeDerivatives(s, X, 0.2)):
         np.testing.assert_allclose(g["Variable"], w["Variable"], rtol=1e-13, atol=1e-15)
-    for g, w in zip(b.ComputeSourceScalarDerivatives(s, X, 0.2), a.ComputeSourceScalarDerivatives(s, X, 0.2)):
-        np.testing.assert_allclose(g, w, rtol=1e-13, atol=1e-15)
 
 
-def test_the_batched_scalar_coupling_is_the_pointwise_one():
-    """ComputeSourceScalarDerivatives, one (nPoints, nScalars) array per
-    variable, against dSources_dScalars at each point; in both forms."""
+def test_the_source_rows_carry_the_scalar_coupling_at_every_point():
+    """The solver takes dS_i/dmu from the "Scalars" block of the source dicts
+    ComputePhysicsDerivatives returns -- (nPoints, nScalars), read at
+    Matrices.cpp's dSources_dScalars_Mat -- rather than through a hook of its
+    own. Both forms must fill it, and with the same values the pointwise
+    dSources_dScalars gives at each node, or the solver's Jacobian and the
+    case's own derivative disagree."""
     s = states()
     for case in (Channels(), Vector()):
-        batched = case.ComputeSourceScalarDerivatives(s, X, 0.2)
-        assert len(batched) == 2 and batched[0].shape == (5, 1)
-        for j, x in enumerate(X):
-            point = {k: (v if k == "Scalars" else v[j]) for k, v in s.items()}
-            for i in range(2):
+        sources = case.ComputePhysicsDerivatives(s, X, 0.2)[1]
+        assert len(sources) == 2
+        for i, row in enumerate(sources):
+            block = np.asarray(row["Scalars"])
+            assert block.shape == (5, 1), "a 1-D Scalars block reads as 'not supplied'"
+            for j, x in enumerate(X):
+                point = {k: (v if k == "Scalars" else v[j]) for k, v in s.items()}
                 np.testing.assert_allclose(
-                    batched[i][j], np.asarray(case.dSources_dScalars(i, point, x, 0.2)), rtol=1e-13, atol=1e-15
+                    block[j], np.asarray(case.dSources_dScalars(i, point, x, 0.2)), rtol=1e-13, atol=1e-15
                 )
 
 
-def test_the_jacobian_is_evaluated_once_for_the_three_hooks_on_one_state():
+def test_the_jacobian_is_evaluated_once_for_both_hooks_on_one_state():
     case = Vector()
     calls = []
     original = case._jacobian_v
@@ -153,14 +157,13 @@ def test_the_jacobian_is_evaluated_once_for_the_three_hooks_on_one_state():
     s = states()
     case.ComputePhysicsDerivatives(s, X, 0.2)
     case.ComputeSourceTimeDerivatives(s, X, 0.2)
-    case.ComputeSourceScalarDerivatives(s, X, 0.2)
     assert len(calls) == 1
     s2 = states(seed=1)
-    case.ComputeSourceScalarDerivatives(s2, X, 0.2)
+    case.ComputeSourceTimeDerivatives(s2, X, 0.2)
     assert len(calls) == 2
     # and the parameters are part of the key
     case.params = case.params * 2.0
-    case.ComputeSourceScalarDerivatives(s2, X, 0.2)
+    case.ComputeSourceTimeDerivatives(s2, X, 0.2)
     assert len(calls) == 3
 
 
