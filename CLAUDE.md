@@ -84,6 +84,12 @@ cost real time here, and none of them announces itself.
   stdout, so a poll loop never sees a terminal state and waits forever, in
   silence. `gh pr view <N> --json statusCheckRollup` is the form that has
   worked across versions.
+  A new enough `gh` breaks the same loop from the other end: 2.108.0 writes a
+  polling hint to *stderr*, so a pipeline written `2>&1 | ...` feeds that hint
+  to the parser, ahead of the JSON. The symptom names neither `gh` nor stderr —
+  it is a parse error at line 1 column 1 — and `gh`'s own stdout was valid all
+  along. Do not merge `gh`'s stderr into anything that parses; `| grep '^{'`
+  rescues a pipeline already written that way.
   `gh pr create` and `gh pr edit` fail differently again, on a Projects-classic
   GraphQL deprecation; open and edit PRs through `gh api
   repos/ianabel/MaNTA/pulls` instead. `docs/dev/ci.md` has the detail.
