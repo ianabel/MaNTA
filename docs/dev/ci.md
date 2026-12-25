@@ -88,3 +88,53 @@ gh api repos/ianabel/MaNTA/branches/main/protection/required_status_checks -q '.
 gh pr view <N> --json statusCheckRollup -q '.statusCheckRollup[].name' | sort > /tmp/got
 diff /tmp/req /tmp/got     # left-only = required but impossible; right-only = ungated
 ```
+
+## Working with `gh` here
+
+`CLAUDE.md` states these in a line each; the detail is here. All three are
+properties of the installed `gh`, not of this repository, and none of them
+announces itself as a `gh` problem.
+
+**A `gh` too old for `--json` prints usage to stderr and nothing to stdout.**
+A poll loop reading stdout therefore never sees a terminal state: it runs to its
+own cap and reports a timeout, with nothing anywhere to say the command was
+never understood. `gh pr view <N> --json statusCheckRollup` is the form that has
+worked across every version used here.
+
+**A `gh` new enough writes a polling hint to stderr, and it arrives first.**
+2.108.0 ends `gh pr view --json` and `gh api` with a `hint:` block suggesting
+`gh event listen` in place of polling. It is on *stderr* and stdout stays clean
+JSON, so the trap is only sprung by a pipeline that merges the two:
+
+```sh
+gh pr view <N> --json statusCheckRollup 2>&1 | python3 -c '...'   # parse error
+gh pr view <N> --json statusCheckRollup | python3 -c '...'        # fine
+```
+
+`2>&1` is such a reflex in a wait loop — where stderr is usually the only clue
+to what went wrong — that the failure reads as corrupt JSON from GitHub rather
+than as output the tool meant for a human. The symptom is a parse error at
+line 1 column 1, naming neither `gh` nor stderr. Either drop the `2>&1`, or
+filter with `| grep '^{'` and keep it.
+
+**`gh pr create` and `gh pr edit` fail on a Projects-classic GraphQL
+deprecation**, whatever the arguments: the mutation they send asks for fields
+the API no longer serves. Open and edit pull requests through the REST endpoint
+instead, which is unaffected:
+
+```sh
+gh api repos/ianabel/MaNTA/pulls -f title=... -f head=... -f base=main -f body=...
+gh api -X PATCH repos/ianabel/MaNTA/pulls/<N> -f body="$(cat body.md)"
+```
+
+**The merge endpoint wants the full 40-character head SHA.** An abbreviated one
+is rejected with HTTP 422, "The sha parameter must be exactly 40 characters",
+which is at least loud. Fetch it rather than shortening one by hand:
+
+```sh
+SHA=$(gh api repos/ianabel/MaNTA/pulls/<N> --jq .head.sha)
+gh api -X PUT repos/ianabel/MaNTA/pulls/<N>/merge -f merge_method=merge -f sha="$SHA"
+```
+
+Passing it is worth the extra call: the merge then fails rather than succeeding
+if anything has pushed to the branch since it was last looked at.
