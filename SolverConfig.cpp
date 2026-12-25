@@ -300,6 +300,7 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
     READ(tauFloor, double);
     READ(TauKappa, std::string);
     READ(BoundCheck, std::string);
+    READ(BoundStepFraction, double);
     READ(delta_t, double);
     READ(t_initial, double);
     READ(RelativeTolerance, double);
@@ -312,6 +313,7 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
     READ(solveAdjoint, bool);
     READ(WriteAdjoints, bool);
     READ(WriteOutput, bool);
+    READ(WriteGeometry, bool);
     READ(WriteDatFile, bool);
     READ(WriteDebugDatFiles, bool);
     READ(zeroFlux, bool);
@@ -326,6 +328,7 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
     READ(EstimateDiscretisationError, bool);
     READ(MaxContinuationSteps, unsigned);
     READ(NewtonMaxIterations, unsigned);
+    READ(AdaptEquilibrium, bool);
     READ(NewtonJacobianReuse, unsigned);
     READ(NewtonStepTolerance, double);
     READ(NewtonScaling, std::string);
@@ -1099,6 +1102,7 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
     // the decision rather than the raw key.
     system.setSuperconvergent(config.Superconvergent.value_or(false));
     system.setWriteOutput(config.WriteOutput);
+    system.setWriteGeometry(config.WriteGeometry);
     system.setWriteDatFile(config.WriteDatFile);
     system.setWriteDebugDatFiles(config.WriteDebugDatFiles);
     system.setAggressiveTimesteps(config.AggressiveTimesteps);
@@ -1187,6 +1191,7 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
     else
         throw std::invalid_argument("BoundCheck must be \"Nodal\" or \"WholeCell\"; got \"" +
                                     config.BoundCheck + "\".");
+    system.setBoundStepFraction(config.BoundStepFraction);
 
     // Unconditional, unlike the two above: those use 0 as "unset", which works
     // because a zero step is meaningless, but a zero SER *rate* is a legitimate
@@ -1201,6 +1206,7 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
         system.setEstimateObjectiveOnFinish(config.EstimateObjectiveOnFinish);
         system.setMaxContinuationSteps(config.MaxContinuationSteps);
         system.setNewtonMaxIterations(config.NewtonMaxIterations);
+        system.setAdaptEquilibrium(config.AdaptEquilibrium);
         system.setNewtonJacobianReuse(config.NewtonJacobianReuse);
         system.setNewtonStepTolerance(config.NewtonStepTolerance);
         system.setSteadyStateStepTolerance(config.SteadyStateStepTolerance);

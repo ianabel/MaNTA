@@ -6,10 +6,11 @@ MaNTA (Maryland Nonlinear Transport Analyzer) solves 1-D reaction–diffusion /
 transport systems with a hybridizable discontinuous Galerkin (HDG) spatial
 discretisation, integrated in time as an index-1 DAE by SUNDIALS IDA.
 
-This file is the summary: what is needed on almost every task. The detail, the
-measurements behind each decision and the traps in each subsystem are in the
-topic files below; **read the one for the area you are about to change before
-changing it.**
+This file is the summary: what is needed on almost every task, and where the
+rest lives. The detail, the measurements behind each decision and the traps in
+each subsystem are in the files below; **read the one for the area you are about
+to change before changing it.** Nothing here repeats what one of them says at
+length — where this file states a rule in one line, that file has the reasoning.
 
 | File | Read it before touching |
 |---|---|
@@ -24,6 +25,7 @@ changing it.**
 | `docs/dev/python.md` | `Python.cpp`, the trampolines, `PyRunner`/`SteadySolve`, `manta.jax`, the stubs, the staged package |
 | `docs/dev/adjoints.md` | anything adjoint: gradients, spatial parameters, the discretisation estimate |
 | `Tests/README.md` | adding tests, interpreting a coverage number; the known gaps |
+| `docs/formulation.rst` | the equations as written up, and the flux sign convention in full |
 | `TODO`, `PERFORMANCE.md`, `MESH-REFINEMENT.md`, `FEATURES.md` | open work, timings, mesh adaptation, the feature list |
 
 `README.md` covers first-time setup (dependencies, `CMakeUserPresets.json`,
@@ -38,114 +40,63 @@ line or into a gitignored `CMakeUserPresets.json`.
 cmake --preset default    # configure into build/ (Release; also: debug, coverage, portable)
 cmake --build build -j    # solver + libmanta.so + the Python module + the unit tests
 ctest --test-dir build    # all three suites
-
-cmake --build build --target MaNTA        # the solver only, at build/MaNTA
-cmake --build build --target _manta       # the manta package, at build/python/manta
-cmake --build build --target UnitTests    # build/Tests/UnitTests/UnitTests
-cmake --install build --prefix ...        # bin/, lib/ (+ pkgconfig, the Python package),
-                                          # include/manta, share/doc; DESTDIR honoured
-export PYTHONPATH=$PWD/build/python       # use the build's package in place
-pip install .             # the `manta` package and the `manta` console script
-pip install .[jax]        # ...and manta.jax (jax, equinox, jaxtyping)
-
-cmake --build build --target unit_tests | regression_tests | python_tests
-cmake --build build --target docs         # build/docs/html, via build/venv-docs built from
-                                          # docs/requirements.txt; -W, as Read the Docs runs it
-cmake --install build --component docs    # ...and copy it to docs/_build/html
-cmake --build build --target stubs        # generate _manta.pyi into build/stubs/
-cmake --build build --target stubs-check  # fail if the committed stub differs (CI runs this)
-cmake --build build --target stubs-update # copy the generated stub over python/manta/_manta.pyi
-cmake --build build --target typecheck    # mypy over the manta package
-cmake --build build --target venv         # build/venv from requirements.txt, plus gcovr
-cmake --build build --target clean_data   # run output (.nc/.restart.nc/.dat) at the root and in
-                                          # Tests/RegressionTests, python/Tests/ and each
-                                          # directory under python-examples/ and python-physics/
-cmake --build build --target clean_coverage
-
-cmake --preset coverage                            # a build directory of its own
-cmake --build build-coverage --target coverage     # all three suites instrumented + gcovr
-
-build/MaNTA --list-options   # every configuration key, straight from ConfigSchema.cpp
+export PYTHONPATH=$PWD/build/python   # use the build's package in place
+build/MaNTA --list-options            # every configuration key, from ConfigSchema.cpp
 ```
 
-There is no `clean` target and no need for one: `rm -rf build`. **A build writes
-nothing outside its build directory, and the suites run from there too** — CI
-checks it, with `git status --ignored` after the suites. `stubs-update` and the
-docs component of `install` are the only things that write into the checkout,
-and both exist to. Keep it that way: anything new that a target or a test
-writes goes under `PROJECT_BINARY_DIR`.
+**`docs/dev/build.md` has the rest**: every other target (install, docs, stubs,
+typecheck, coverage, the cleaners), the build variants and `MANTA_*` options, how
+to run one test from any directory, and which interpreter the suites use. There
+is no `clean` target and no need for one: `rm -rf build`.
 
-The regression and Python suites need `requirements.txt` installed, but **nothing
-needs to be on `PATH`**. CMake finds one interpreter — preferring `build/venv`,
-then a `.venv` in the repo root — and runs the regression driver and pytest with
-that one. Name a different one once, with `-DPython3_EXECUTABLE=...`.
-
-Running one test:
-
-```sh
-build/Tests/UnitTests/UnitTests --run_test=solve_jac_tests/solve_hdg_jac_agrees_with_a_dense_solve --log_level=all
-build/Tests/UnitTests/UnitTests --run_test=mms_convergence_tests --log_level=message   # see BOOST_TEST_MESSAGE output
-build/python/Tests/run-pytest python/Tests/test_adjoint.py::test_adjoint_gradient_matches_finite_differences
-build/Tests/RegressionTests/run-regression --tolerance 1e-2
-ctest --test-dir build -R '^unit$' --output-on-failure
-```
-
-`run-pytest` and `run-regression` are generated into the build tree and are what
-CTest runs, so a test run by hand from any cwd runs exactly as it does there:
-from the build tree, against that build's package, with pytest's cache, its
-temporary directories and the tests' bytecode kept out of the source tree. A bare
-`pytest` from the repo root does none of that. New unit-test `.cpp`
-files must be added to `MANTA_TEST_SOURCES` in `Tests/UnitTests/CMakeLists.txt` —
-kept an explicit list, unlike `PhysicsCases/*.cpp`, which is globbed with
-`CONFIGURE_DEPENDS`.
-
-Build variants are build types and `MANTA_*` options, not command-line variables:
-`--preset debug` (`-O0 -g -DDEBUG -DPHYSICS_DEBUG`, and `State.hpp`'s
-`checkShapeAndSet` becomes shape-checking rather than a plain assignment),
-`--preset coverage`, `MANTA_OPENMP` (threads the cell-independent loops through
-`util/ParallelFor.hpp` — read `docs/dev/parallelism.md` before turning this
-on), `MANTA_VERBOSE`, `MANTA_PHYSICS_DEBUG`,
-`MANTA_NATIVE_ARCH`, `MANTA_ASSERTS`, `MANTA_TESTS`, `MANTA_PYTHON`, `MANTA_XLA_FFI`/`MANTA_CUDA`
-(JAX FFI, needs jaxlib headers). `cmake -B build -LH` lists them all.
+**A build writes nothing outside its build directory, and the suites run from
+there too** — CI checks it, with `git status --ignored` after the suites.
+`stubs-update` and the docs component of `install` are the only things that write
+into the checkout, and both exist to. Keep it that way: anything new that a
+target or a test writes goes under `PROJECT_BINARY_DIR`.
 
 **A Release build keeps `assert()` and Eigen's assertions** (`MANTA_ASSERTS`,
-default on, strips the `NDEBUG` CMake would add). They cost nothing at k = 3-4
-and 7-9% at k = 8-10, so **a timing claim that does not state `k` is
-under-specified**. `docs/dev/build.md` has the table and the build files.
+default on). They are free at low polynomial degree and cost single-digit percent
+at high, so **a timing claim that does not state `k` is under-specified**.
 
 ## Branch protection on `main`
 
 **`main` is protected: work goes on a branch and merges through a pull request.**
 No approving review is required, so a PR merges as soon as its required checks
-are green; `strict: true`, so it must be up to date with `main` first. Thirteen
-of `ci.yml`'s fifteen job names are required contexts (not `Coverage`, not the
-AlmaLinux leg). Read the live rule rather than trusting this paragraph:
-`gh api repos/ianabel/MaNTA/branches/main/protection`.
+are green; `strict: true`, so it must be up to date with `main` first.
 
-**A required context is matched by the job's rendered name**, so adding,
-dropping or relabelling a leg changes what the rule must list, and a context
-nothing publishes blocks every PR silently. Update the rule in the same change,
-only once the leg is on `main`, and check the two agree; `docs/dev/ci.md` has
-the `diff` that does it.
+**A required context is matched by the job's rendered name**, so adding, dropping
+or relabelling a leg changes what the rule must list, and a context nothing
+publishes blocks every PR silently. Update the rule in the same change, only
+once the leg is on `main`. Read the live rule rather than any list written down:
+`gh api repos/ianabel/MaNTA/branches/main/protection`. `docs/dev/ci.md` has the
+legs, which of them are required, and the `diff` that checks rule against
+workflow.
 
 ## Working on this repository
 
 Traps in the surrounding tooling rather than in the code. Every one of these has
 cost real time here, and none of them announces itself.
 
-* **`gh` on this box is too old for `gh pr checks --json`**, and it fails by
-  printing usage to *stderr* and nothing to stdout. A poll loop built around it
-  therefore never sees a terminal state and waits forever, in silence — the shape
-  of bug where the absence of a notification is indistinguishable from "still
-  running". `gh pr view <N> --json statusCheckRollup` works and is the one to
-  use. `gh pr create` and `gh pr edit` fail differently again, on a
-  Projects-classic GraphQL deprecation; open and edit PRs through
-  `gh api repos/ianabel/MaNTA/pulls` instead. **Run any `gh` subcommand once and
-  look at what it actually returns before building a wait loop on it.**
+* **Run any `gh` subcommand once and look at what it actually returns before
+  building a wait loop on it.** The `gh` version is part of the configuration: a
+  `gh` too old for `--json` fails by printing usage to *stderr* and nothing to
+  stdout, so a poll loop never sees a terminal state and waits forever, in
+  silence. `gh pr view <N> --json statusCheckRollup` is the form that has
+  worked across versions.
+  A new enough `gh` breaks the same loop from the other end: 2.108.0 writes a
+  polling hint to *stderr*, so a pipeline written `2>&1 | ...` feeds that hint
+  to the parser, ahead of the JSON. The symptom names neither `gh` nor stderr —
+  it is a parse error at line 1 column 1 — and `gh`'s own stdout was valid all
+  along. Do not merge `gh`'s stderr into anything that parses; `| grep '^{'`
+  rescues a pipeline already written that way.
+  `gh pr create` and `gh pr edit` fail differently again, on a Projects-classic
+  GraphQL deprecation; open and edit PRs through `gh api
+  repos/ianabel/MaNTA/pulls` instead. `docs/dev/ci.md` has the detail.
 
 * **`git diff main <branch>` does not answer "does this branch hold work I would
   lose".** For a branch that is fully merged but sitting at an older point, that
-  diff reports `main`'s *subsequent* commits backwards: a merged branch here
+  diff reports `main`'s *subsequent* commits backwards — a merged branch here
   showed "89 files changed, 7917 insertions(+)", which reads like unmerged work
   and is the opposite. The question is `git rev-list --count main..<branch>`,
   which is 0 for exactly the branches that are safe to delete. `git branch -d`
@@ -160,19 +111,18 @@ cost real time here, and none of them announces itself.
   redoing the resolution; confirm with an empty `git diff` against the broken
   commit and `git merge-base --is-ancestor origin/main HEAD`.
 
-* **`git add -A` is unsafe on a branch based on `main`.** `.gitignore` covers
-  `build/` but not `build-*/`, and this tree accumulates `build-omp/`,
-  `build-debug/` and `build-coverage/`. Stage by name.
+* **`git add -A` sweeps up untracked local files.** `.gitignore` covers `build/`,
+  `build-*/` and run output (`*.nc`, `*.dat`), but not the machine-local files
+  that accumulate in a working tree — `Makefile.local` is one. Stage by name.
 
 * **A conflict resolved by splicing strings damages prose in ways nothing
   compiles.** Two reached `main` that way: a `Solver.cpp` comment joined
   mid-sentence into "does not apply about it does not either", and a blank line
   dropped before a reST label, which deletes the label outright. The compiler
   sees neither. The docs one is caught by the `docs` target, which builds with
-  `-W`, and by CI's `Docs` leg, which runs the same script
-  (`cmake/MantaDocs.cmake`); a comment is caught by nothing. Read every resolved
-  hunk that is prose, and run `cmake --build build --target docs` before pushing
-  anything touching `docs/` rather than waiting for the leg.
+  `-W`, and by CI's `Docs` leg; a comment is caught by nothing. Read every
+  resolved hunk that is prose, and run `cmake --build build --target docs` before
+  pushing anything touching `docs/`.
 
 * **A clean rebase can still revert a fix.** When the branch and the commits it
   replays onto both touch a file, "no conflicts" means git found no textual
@@ -208,39 +158,23 @@ field model's unknowns and are absent unless one is attached. That ordering —
 **`[sigma | q | u | aux]` per cell, then all of `lambda`, then `mu`, then
 `psi`** — is the DOF layout of both the solution vector (`DGSoln::Map`) and the
 local Jacobian block `MX`, and getting a column index wrong there is the most
-common way to break the solver silently. `DGSoln::getDoF()` is the one authority
-on the total length: the formula was open-coded in three places, and the copy
-that did not know about `nField` wrote a *short* restart file whose recorded
-`nDOF` matched the uncoupled formula — so the truncated file read back as
+common way to break the solver silently. **`DGSoln::getDoF()` is the one
+authority on the total length**: the formula was open-coded in three places, and
+the copy that did not know about `nField` wrote a *short* restart file whose
+recorded `nDOF` matched the uncoupled formula, so the truncated file read back as
 consistent. Note that only `PhysicsCases/` may be physics; the core is generic.
 
-**The second line above is a sign convention, not an identity: the stored `sigma`
-is `-sigma_hat`.** `residual` forms the flux row as
-`res.sigma = A sigma_h + (I_h sigma_hat, phi)` with `A` the mass matrix, so what
-it enforces is `sigma_h = -Pi(sigma_hat)`. (`setInitialConditions` does it
-explicitly, with a "remember minus sign" comment.) The PDE actually integrated is
-therefore
-
-```
-a_i d_t u_i - d_x[ sigma_hat_i(u, q, x, t) ] = S_i
-```
-
-Two consequences. A manufactured source must be differentiated with that minus
-sign — the check is `ManufacturedDiffusion` in `MMSConvergenceTests.cpp`, whose
-`SigmaFn` returns `kappa q` against `S = sin(pi x)(1 + kappa pi^2 (1+t))`, which
-is `u_t - kappa u_xx` for `u = sin(pi x)(1+t)`: a diffusion equation, not the
-anti-diffusion `+` would give. Get it backwards and the case still converges, to
-the wrong function, at the right rate — so an order study will not catch it, only
-a closed-form comparison will. And the stored flux a hook reads
-carries the negated `sigma_h`: `State::sigma(i)` is that stored value,
-`State::sigmaHat(i)` the physical flux `SigmaFn` returned. The autodiff layer
-hands `Source` and `GFunc` the physical flux (`physicalFlux`) and negates
-`dSources_dsigma` and `AuxGPrime`'s sigma block to match, since autodiff then
-differentiates in `sigma_hat` while the Jacobian's column is the stored sigma.
-No case in the tree reads it; `AutodiffSigmaTests.cpp` is what pins both halves
--- a manufactured solve for the value, which the wrong sign misses by O(1), and
-a finite-differenced Jacobian for the derivative, which a missing negation
-fails while the solve still passes.
+**The stored `sigma` is `-sigma_hat`, a sign convention and not an identity.**
+`residual` enforces `sigma_h = -Pi(sigma_hat)`, so the PDE actually integrated is
+`a_i d_t u_i - d_x[ sigma_hat_i ] = S_i`. Two consequences: a manufactured source
+must be differentiated with that minus sign, and get it backwards and the case
+still converges, to the wrong function, at the right rate — an order study will
+not catch it, only a closed-form comparison will. And `State::sigma(i)` is the
+stored, negated value while `State::sigmaHat(i)` is the physical flux. The
+autodiff layer hands `Source` and `GFunc` the physical flux and negates
+`dSources_dsigma` and `AuxGPrime`'s sigma block to match.
+`docs/formulation.rst` has it in full, with the worked example;
+`AutodiffSigmaTests.cpp` pins both halves.
 
 ### Solve path, in brief
 
@@ -248,44 +182,36 @@ fails while the solve still passes.
 `SystemSolver::initialize`, `integrate(tFinal)` and `destroySundials`.
 `docs/dev/solver.md` has all of it; what matters on almost every change:
 
-* **Steady solves have three tests.** `SteadyStateTest = "NewtonStep"` (the
-  default) is MaNTA's own loop in `SteadyState.cpp`, on IDA's corrector test;
-  `"Residual"` is the KINSOL path; `"Objective"` is the NewtonStep loop stopping
-  on the named objectives' algebraic error. A steady solve can be taken in
-  slices (`MaxContinuationSteps`, `continueSteadyState()`), and a sliced solve
-  resumes bit for bit because everything carried between steps is a member.
-* **The Jacobian is never assembled.** IDA gets a custom `SUNLinearSolver`
-  (`SunLinSolWrapper`) and a deliberately empty `SUNMatrix`. `residual` does not
-  write the Dirichlet boundary rows, so a finite-differenced Jacobian is
-  rank-deficient by the number of Dirichlet boundaries.
-  `updateMatricesForJacSolve` builds and factorises the per-cell `MX` blocks
-  (`Matrices.cpp`); `solveHDGJac` condenses onto `lambda` and back-substitutes;
-  `solveJacEq` borders that for the global scalars with a Schur complement,
-  `(N + W^T A^-1 V) mu = s - W^T A^-1 r`, and **must never invert `N` on its
-  own**: an integral controller's row makes `N` singular at an undamped step
+* **Steady solves have three tests** — `SteadyStateTest = "NewtonStep"` (the
+  default, MaNTA's own loop on IDA's corrector test), `"Residual"` (KINSOL) and
+  `"Objective"` (the named objectives' algebraic error). A steady solve can be
+  taken in slices, and a sliced solve resumes bit for bit.
+* **The Jacobian is never assembled.** IDA gets a custom `SUNLinearSolver` and a
+  deliberately empty `SUNMatrix`. `residual` does not write the Dirichlet
+  boundary rows, so a finite-differenced Jacobian is rank-deficient by the number
+  of Dirichlet boundaries. `solveJacEq` borders the condensed solve for the
+  global scalars with a Schur complement and **must never invert `N` on its own**
   (`the_bordered_solve_does_not_invert_n_on_its_own`).
 * **So an error in the Jacobian is slow Newton convergence, never a wrong
-  answer.** The tests that see it are `SolveJacTests.cpp` (finite-difference the
-  residual, require `J dy = g`) and `MMSConvergenceTests.cpp` (observed order).
-* **The adjoint operator is the forward Jacobian's transpose, block for block**
-  (`assembleAdjointOperator` against `assembleCellMatrix`). A block missing from
-  the forward Jacobian only slows Newton; the same block missing from the adjoint
-  is a silently wrong gradient beside a correct `G`. Add a coupling to both or to
-  neither. `docs/dev/adjoints.md`.
+  answer.** The tests that see it are `SolveJacTests.cpp` and
+  `MMSConvergenceTests.cpp`.
+* **The adjoint operator is the forward Jacobian's transpose, block for block.**
+  A block missing from the forward Jacobian only slows Newton; the same block
+  missing from the adjoint is a silently wrong gradient beside a correct `G`.
+  **Add a coupling to both or to neither.** `docs/dev/adjoints.md`.
 * **A reused solver gives the same answer as a fresh one, bit for bit**
-  (`a_second_integration_on_one_solver_matches_a_fresh_one`, zero tolerance --
-  do not relax it). `initialize` skips `initialiseMatrices` on a reused solver,
-  so anything computed there must be run-independent, and anything a run changes
-  is reset in `initialize()`'s unconditional part. See the `RF_cellwise` trap
-  below; the field models, the equilibrium cache and the tau state all follow it.
+  (`a_second_integration_on_one_solver_matches_a_fresh_one`, zero tolerance — do
+  not relax it). `initialize` skips `initialiseMatrices` on a reused solver, so
+  anything computed there must be run-independent, and **anything a run changes
+  is reset in `initialize()`'s unconditional part** — see the `RF_cellwise` trap
+  below.
 * **A physics call at a point set the evaluation plan does not list is a bug.**
   Adding a physics call means adding its site to `evaluationPlan()`
-  (`docs/dev/physics-cases.md`). Only `PhysicsCases/` may be physics; the core is
-  generic.
+  (`docs/dev/physics-cases.md`). Only `PhysicsCases/` may be physics.
 * **When IDA gives up, get its own account first**: SUNDIALS is built with
-  logging, so
-  `SUNLOGGER_INFO_FILENAME=/tmp/ida-info.log SUNLOGGER_DEBUG_FILENAME=/tmp/ida-debug.log build/MaNTA foo.conf`
-  records every step attempt. `docs/dev/solver.md` decodes the return codes.
+  logging, so `SUNLOGGER_INFO_FILENAME=... SUNLOGGER_DEBUG_FILENAME=...
+  build/MaNTA foo.conf` records every step attempt. `docs/dev/solver.md` decodes
+  the return codes.
 * **Inert-when-unused features are checked by `cmp`, not by the regression
   suite**, whose 5e-3 tolerance cannot see a change of that kind: build `main`,
   run both binaries over every `Tests/RegressionTests/*.conf` and compare the
@@ -297,15 +223,11 @@ fails while the solve still passes.
 `DGSoln` / `DGApprox` are **`Eigen::Map` views over memory SUNDIALS owns**, not
 containers. `SystemSolver::y` maps the `N_Vector` that `initialize` allocates and
 `destroySundials` frees, so it dangles after a run; `yJac`/`dydtJac` own their
-memory (`yJacMem`) and are what outlives the solve. Anything reading "the
-solution" after a run must use `yJac`. `initialize` seeds it with the initial
-condition, so it is also valid *before* `integrate`, for a caller that stops
-between the two.
-
-`DGSolnImpl` holds its basis **by value** (`const BasisType Basis`), so
-`getBasis()` returns a reference into the `DGSoln`, not into a shared singleton.
-Binding that to a reference which outlives the owning object is a use-after-free,
-and one that can pass for years until an unrelated change moves the allocations.
+memory and are what outlives the solve. **Anything reading "the solution" after a
+run must use `yJac`**, which `initialize` also seeds with the initial condition,
+so it is valid before `integrate` too. `DGSolnImpl` holds its basis **by value**,
+so `getBasis()` returns a reference into the `DGSoln`: binding that to a
+reference which outlives the owning object is a use-after-free.
 
 ## Traps worth knowing before you edit
 
@@ -319,25 +241,17 @@ and one that can pass for years until an unrelated change moves the allocations.
   then corrupts the heap; the symptom is a SIGSEGV inside `free()` in an
   unrelated static's destructor. Assign to a `Matrix` first, then slice.
 * **Include `<Eigen/Core>` and `<Eigen/Dense>` before the project headers**, the
-  way `SystemSolver.hpp` does. The build defines `EIGEN_USE_BLAS`, which swaps in
-  BLAS-backed product specialisations; a header that reaches Eigen only through
-  `Basis.hpp`'s `<Eigen/LU>` gives its translation units a different set of
-  definitions from ones that include `<Eigen/Dense>`. LTO then picks one, and the
-  symptom is heap corruption surfacing at exit in whichever static destructor runs
-  first — for us, `ChebyshevBasis::singletons`, which the change had nothing to do
-  with. `Postprocessing.hpp` carries a comment saying so.
+  way `SystemSolver.hpp` does. The build defines `EIGEN_USE_BLAS`, and a header
+  that reaches Eigen only through `Basis.hpp`'s `<Eigen/LU>` gives its translation
+  units a different set of definitions; LTO then picks one, and the symptom is
+  heap corruption at exit in an unrelated static destructor. `docs/dev/build.md`.
 * **`RF_cellwise` and `L_global` hold *time-dependent* boundary data, and only
-  `updateBoundaryConditions(t)` may fill them.** `initialiseMatrices` sizes and
-  zeroes them; `setInitialConditions` calls `updateBoundaryConditions(t0)` before
-  solving the initial `dydt` out of them, and `residual` / `updateMatricesForJacSolve`
-  refresh them at their own time. Filled anywhere else, a run with `t0 != 0`
-  builds its initial condition from the wrong boundaries, and -- because
-  `initialize()` skips `initialiseMatrices` on a reused solver -- a second run
+  `updateBoundaryConditions(t)` may fill them.** Filled anywhere else, a run with
+  `t0 != 0` builds its initial condition from the wrong boundaries, and — because
+  `initialize()` skips `initialiseMatrices` on a reused solver — a second run
   solves its initial `dydt` out of the previous run's final-time boundary values.
   This is **the `RF_cellwise` trap**, and the general rule: state a run changes
-  must be reset in `initialize()`'s unconditional part. Every fixture starts at
-  zero, so `the_initial_condition_uses_boundary_data_at_t0` is the only guard on
-  the `t0` half.
+  must be reset in `initialize()`'s unconditional part. `docs/dev/solver.md`.
 * **Unanchored `.gitignore` patterns match at every depth.** The root scratch
   entries (`Plots/`, `runs-for-bhavin/`, `scalar-tests/`, `toy-model/`) are
   written with a leading slash for that reason: unanchored, `toy-model/` also
@@ -346,34 +260,24 @@ and one that can pass for years until an unrelated change moves the allocations.
   responsible.
 * **Tests reach private `SystemSolver` members** through `MANTA_TEST_PRIVATE`,
   which a `-DTEST` build widens to `public`. No friend declarations needed.
-* **Branch on Eigen's major version with `EIGEN_MAJOR_VERSION >= 5`, never
-  `EIGEN_VERSION_AT_LEAST`**, whose arguments changed meaning in Eigen 5. Both
-  3.4.x and 5.0.x are supported.
-* **`extern/autodiff` tracks a fork** (`ianabel/autodiff`, branch
-  `eigen-5-singlerange`); `git submodule update --remote` reverts it to an
-  upstream that does not build against Eigen 5.
-* **With clang, the libstdc++ version is part of the configuration**: no
-  `std::bind_front` into `std::function`, and no `std::format` of a whole
-  container (libstdc++ 15 only). A build error that splits CI by compiler is
-  almost always the standard library. `docs/dev/build.md` has the local
-  reproduction, and the g++-14.2 miscompilation behind the gcc 14.3 floor.
+* **Eigen 3.4.x and 5.0.x are both supported**, and `extern/autodiff` tracks a
+  fork for it; **with clang, the libstdc++ version is part of the
+  configuration.** A build error that splits CI by compiler is almost always the
+  standard library. `docs/dev/build.md` has the version-branching rule, the fork,
+  the local reproduction and the gcc floor.
 
 ## Known limitations
 
-Deliberate and documented; `Tests/README.md` and `TODO` have the full versions.
+Deliberate and documented. `Tests/README.md` and `TODO` have the full versions.
 
-* **No regression reference carries adjoint output**, so the regression
-  driver's adjoint comparison prints `SKIPPING`. `WriteAdjoints = true` writes
-  `G`, `G_p` and `z` into the netCDF output, but `AdjointTestProblem.ref.nc` was
-  generated without it. The gradients themselves are verified through
-  `PyRunner::getAdjointGradients` in `python/Tests/test_adjoint.py` and
-  `test_adjoint_aux.py`, and `z` through `test_adjoint_on_demand.py`.
+* **No regression reference carries adjoint output**, so the regression driver
+  makes no adjoint comparison and says nothing about it. The gradients are
+  verified through `PyRunner::getAdjointGradients` in `python/Tests/test_adjoint.py`
+  and `test_adjoint_aux.py`, and `z` through `test_adjoint_on_demand.py`.
 * **A tier-2 field model cannot be written in Python.** `FieldModel` has no
   pybind11 class, so a Python run couples a field's own unknowns only through a
   C++ model named in the dict; `manta.EquilibriumModel` (`PyEquilibriumModel.hpp`)
-  is tiers 0 and 1 written in Python. The equilibrium object a Python `Solve`
-  returns is held in a `PyEquilibrium`, which takes the GIL to drop it, since
-  the last reference may go from a C++ frame.
+  is tiers 0 and 1 written in Python.
 * **There is no C++ mirror plasma.** `python-physics/mirror-plasma` is the
   implementation, and its own suite is not run by the `python` CTest test
   (`pytest.ini` is `testpaths = python/Tests`). `PhysicsCases/MagneticFields`

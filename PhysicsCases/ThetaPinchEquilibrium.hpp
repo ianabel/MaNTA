@@ -95,7 +95,7 @@ public:
     void Geometry(VectorRef out, Vector const &psi, Position x, Time t) override;
     void dGeometry_dpsi(MatrixRef out, Vector const &psi, Position x, Time t) override;
 
-    void FieldResidualPrime(GlobalStateMatrix &dR, GlobalStateMatrix &dRdot,
+    void FieldResidualPrime(FunctionalDerivativeArray &dR, FunctionalDerivativeArray &dRdot,
                             MatrixRef dRdpsi, MatrixRef dRddpsidt,
                             Vector const &psi, Vector const &dpsidt,
                             GlobalState const &states, std::vector<Position> const &points,

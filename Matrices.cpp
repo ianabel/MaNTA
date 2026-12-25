@@ -143,7 +143,8 @@ void SystemSolver::dSourcedsigma_Mat( Matrix& dSourcedsigmaMatrix, DGSoln const&
 	DerivativeSubMatrix( dSourcedsigmaMatrix, &TransportSystem::dSources_dsigma, Y, I );
 }
 
-void SystemSolver::dSources_dScalars_Mat(Matrix &mat, PhysicsNodes const &nodes, Index intervalIndex,
+void SystemSolver::dSources_dScalars_Mat(Matrix &mat, PhysicsNodes const &nodes,
+										 GlobalDerivativeArray const *dSource, Index intervalIndex,
 										 Time tEval)
 {
 	Interval const &I(grid[intervalIndex]);
@@ -180,12 +181,23 @@ void SystemSolver::dSources_dScalars_Mat(Matrix &mat, PhysicsNodes const &nodes,
 	Values dSdS(nScalars);
 	Matrix nodal(nScalars, nNodes);
 
+	//
+	// The nodal values come out of the batched source derivative when the case
+	// supplied them there -- the same evaluation, at the same nodes and state,
+	// that the rest of the source's Jacobian was built from -- and from the
+	// pointwise hook only when it did not.
 	for (Index XVar = 0; XVar < nVars; XVar++)
 	{
+		const bool batched = dSource != nullptr && (*dSource)[XVar].hasScalarDerivatives();
 		for (Index m = 0; m < nNodes; ++m)
 		{
-			dSdS.setZero();
 			const Index g = intervalIndex * nNodes + m;
+			if (batched)
+			{
+				nodal.col(m) = (*dSource)[XVar].Scalars().col(g);
+				continue;
+			}
+			dSdS.setZero();
 			problem->dSources_dScalars(XVar, dSdS, nodes.states[g], nodes.points[g], tEval);
 			nodal.col(m) = dSdS;
 		}
@@ -534,7 +546,7 @@ for(Index Aux = 0; Aux < nAux; Aux++)
 		}
 	}
 }
-void SystemSolver::dAux_Mat(Eigen::Ref<Matrix> mat, GlobalStateMatrix& dAux, DGSoln const &Y, Index intervalIndex)
+void SystemSolver::dAux_Mat(Eigen::Ref<Matrix> mat, GlobalDerivativeArray& dAux, DGSoln const &Y, Index intervalIndex)
 {
   Interval const &I( grid[intervalIndex] );
   // Assert Mat.shape == ( nAux * ( k + 1 ), ( 3 * nVars + nAux ) * ( k + 1 ) )

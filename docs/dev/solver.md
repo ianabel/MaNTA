@@ -423,9 +423,77 @@ touching it:
   estimate's `enrichedSolver`, which never initialises, clamps too.
   `NonNegative` is refused with `tauScaling = "Diffusive"` (`resolveBounds`): the
   face kappa and the nodal `d tau / dy` differencing do not see the clamp.
+* **The NewtonStep loop also shortens steps towards a bound**
+  (`boundStepFactor`, applied in `guardNewtonCorrection` after
+  `limitNewtonCorrection`): the whole correction is scaled so that no checked
+  value covers more than `BoundStepFraction` (tau, default 0.9) of its distance
+  to the limit. It is closed-form on the nodal values and on `u*`, both linear in
+  the state; under `WholeCell` the cell minimum is held to the same rule by
+  halving. **The trap is the convergence test**: a shortened correction is the
+  guard's size, not the distance left, so `nlsConvTest` returns *continue* on
+  any iteration the guard modified (`nlsStepModified`), measures the rate afresh
+  from the next whole correction (`nlsRateBase`), and a damped step reports its
+  unguarded norm as `firstCorrection`, the loop's gauge for an undamped attempt.
+  `a_shortened_correction_never_ends_a_steady_solve` pins it: a linear problem
+  whose steady state breaches, where the shortened corrections contract tenfold
+  per iteration and the unflagged test accepts a state that solves nothing.
+  `maxNewtonStep`'s clipped corrections set the same flag. IDA, `IDACalcIC` and
+  KINSOL do not have the rule: shortening IDA's corrector would bias its rate and
+  error estimates, and neither `SunLinSolWrapper::Solve` nor KINSOL sees the
+  iterate a correction is taken from (`NEWTON-GUARDRAIL-PLAN.md` §6 has what a
+  KINSOL step hook would take).
 * **Inert when unused, checked by `cmp`.** Every entry point returns on an
   empty `boundedVars` / `clampedVars`, and no wrapper is attached. Re-run the
   regression-config byte comparison after touching any of it.
+
+## Newton step limits (`maxNewtonStep`)
+
+`FieldSpec`, `ScalarSpec` and `AuxSpec` take an optional `maxNewtonStep`
+(`max_newton_step=` from Python). `resolveNewtonStepLimits` (in `Bounds.cpp`,
+run beside `resolveBounds` in `initialize`) lays a per-DOF vector over the
+solution layout through a `DGSoln` view: the limit on a variable's u
+coefficients and its lambda entries, an aux's coefficients and a scalar's entry,
+`+inf` elsewhere. The basis is nodal, so a limit on coefficients is a limit at
+the nodes. `limitNewtonCorrection` clips each component in place.
+
+* **It runs wherever a solve takes a Newton correction**: in
+  `SunLinSolWrapper::Solve`, which covers IDA's corrector, `IDACalcIC` and
+  KINSOL, and in `nlsLSolve` for the NewtonStep loop. Not in the
+  consistent-derivative builder, which calls `solveJacEq` directly and is not
+  a Newton correction of y.
+* **Componentwise, not a scaling of the whole step.** On GF1 the runaway was
+  one ambipolar-potential DOF with a correction of 1e5 against O(1)
+  everywhere else; scaling the whole step to fit would have stopped the solve.
+* **A NaN component is left NaN** (`abs(NaN) > L` is false), so a correction
+  that is not a number still fails the step.
+* **The NewtonStep test does not converge on a clipped correction**: clipping
+  sets `nlsStepModified`, as the bound rule does (see "Bounds" above).
+* **Inert when unused, checked by `cmp`**: the vector is empty unless the case
+  declares a limit, and `limitNewtonCorrection` returns at once.
+
+## A derivative that is not finite (`NonFiniteJacobian`)
+
+`updateMatricesForJacSolve` checks every derivative array the case returned
+(`firstNonFinite` in `State.hpp`: one `allFinite` per block, the search only on
+failure) before tau or a factorisation reads it: the physics derivatives, the
+scalar coupling's `dG`/`dGdot`, a field model's `dR`/`dRdot`/`dRdpsi`. Nothing
+the solver computes from them is checked; from finite inputs it can be
+non-finite only by overflow.
+
+* **Why at the input and not on the correction:** a NaN in the Jacobian need
+  not reach the correction. The reference BLAS skips a column whose multiplier
+  is zero, and on `OvershootingSource` with a NaN dS/du the NewtonStep loop
+  "converged" on its correction at |F| = 6520.
+* **Each path answers it as a state outside the domain.** IDA's `JacSetup`
+  returns 1 (recoverable; IDA cuts h). `nlsLSetup`/`nlsLSolve` return 1, and the
+  NewtonStep loop undoes the step that led there (the same branch as a NaN
+  residual: "no finite Jacobian at the last step's result: undone"), or rejects
+  the step with dt / 4 when there is nothing to undo. `SteadyJacSetup` returns
+  1, KINSOL ends with `KIN_LSETUP_FAIL`, and the loop takes that as a rejected
+  step when `nonFiniteJacobian` says why. Anywhere else -- the objective
+  estimate, the consistent-derivative builder -- it propagates with its message.
+* **The derivative record is invalid while a build is in progress**, so a build
+  that throws in the field rows leaves no record claiming to be at this state.
 
 ## Restarts and initial conditions
 

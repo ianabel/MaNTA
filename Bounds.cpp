@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <stdexcept>
 
 void SystemSolver::clampForPhysics(PhysicsNodes &nodes) const
@@ -52,8 +53,8 @@ void SystemSolver::clampForPhysics(PhysicsNodes &nodes) const
             }
 }
 
-void SystemSolver::zeroClampedDerivatives(PhysicsNodes const &nodes, GlobalStateMatrix &dSigma,
-                                          GlobalStateMatrix &dSource, GlobalStateMatrix &dAux) const
+void SystemSolver::zeroClampedDerivatives(PhysicsNodes const &nodes, GlobalDerivativeArray &dSigma,
+                                          GlobalDerivativeArray &dSource, GlobalDerivativeArray &dAux) const
 {
     for (auto const &[v, p] : nodes.clamped)
     {
@@ -171,6 +172,88 @@ std::optional<SystemSolver::BoundViolation> SystemSolver::boundViolation(DGSoln 
         }
     }
     return worst;
+}
+
+// The fraction-to-the-boundary rule (interior-point methods' standard step
+// rule; IPOPT's tau is max(0.99, 1 - mu)). Declared in SystemSolver.hpp, where
+// the rule is stated; applied by nlsLSolve in SteadyState.cpp.
+double SystemSolver::boundStepFactor(DGSoln const &U, DGSoln const &D) const
+{
+    if (!boundStepRuleActive())
+        return 1.0;
+
+    const bool star = superconvergent;
+    const Index nPer = star ? k + 2 : k + 1;
+    const double tau = boundStepFraction;
+
+    manta::PolynomialMinimum const *minimum = nullptr;
+    if (boundCheck == BoundCheck::WholeCell)
+    {
+        auto &slot = star ? starMinimum : basisMinimum;
+        if (!slot)
+            slot = std::make_unique<manta::PolynomialMinimum>(
+                NodalBasis::getBasis(star ? k + 1 : k).getNodes());
+        minimum = slot.get();
+    }
+
+    // The checked values of variable v in cell i, of the state and of the
+    // correction: the same linear map applied to each.
+    Vector v(nPer), d(nPer);
+    auto values = [&](Index var, Index i)
+    {
+        if (star)
+        {
+            v = postprocessor->B11(i) * U.q(var).getCoeff(i).second +
+                postprocessor->B12(i) * U.u(var).getCoeff(i).second;
+            d = postprocessor->B11(i) * D.q(var).getCoeff(i).second +
+                postprocessor->B12(i) * D.u(var).getCoeff(i).second;
+        }
+        else
+        {
+            v = U.u(var).getCoeff(i).second;
+            d = D.u(var).getCoeff(i).second;
+        }
+    };
+
+    double lambda = 1.0;
+    for (Index var : boundedVars)
+        for (Index i = 0; i < nCells; ++i)
+        {
+            values(var, i);
+            for (Index m = 0; m < nPer; ++m)
+            {
+                const double slack = v(m) - boundLimit[var];
+                // Written so that a NaN in either sets nothing.
+                if (d(m) < 0.0 && slack > 0.0)
+                    lambda = std::min(lambda, tau * slack / -d(m));
+            }
+        }
+
+    if (minimum != nullptr && lambda > 0.0)
+    {
+        // Fifty-two halvings take any lambda in (0, 1] below one ulp of it.
+        constexpr int MAX_HALVINGS = 52;
+        Vector trial(nPer);
+        for (Index var : boundedVars)
+            for (Index i = 0; i < nCells; ++i)
+            {
+                values(var, i);
+                const double slack = minimum->minimum(v).value - boundLimit[var];
+                if (!(slack > 0.0))
+                    continue;
+                int halvings = 0;
+                for (; halvings < MAX_HALVINGS; ++halvings)
+                {
+                    trial = v + lambda * d;
+                    if (minimum->minimum(trial).value - boundLimit[var] >= (1.0 - tau) * slack)
+                        break;
+                    lambda *= 0.5;
+                }
+                if (halvings == MAX_HALVINGS)
+                    return 0.0;
+            }
+    }
+    return lambda;
 }
 
 std::string SystemSolver::describe(BoundViolation const &b) const
@@ -324,4 +407,60 @@ std::string SystemSolver::boundRejectionNote(long since) const
         return {};
     return std::format(" {} states were refused for breaching a bound; the last: {}.",
                        nBoundRejections - since, describe(*lastBoundBreach));
+}
+
+// Newton step limits: FieldSpec/ScalarSpec/AuxSpec::maxNewtonStep, described in
+// SystemSpec.hpp. A per-DOF vector in the solution's own layout -- built through
+// a DGSoln view so that the layout has one authority -- holding each DOF's limit,
+// +inf where there is none. The basis is nodal, so a cell's coefficients are its
+// nodal values and a limit on them is a limit at each node. lambda, u's trace,
+// shares u's limit.
+void SystemSolver::resolveNewtonStepLimits()
+{
+    newtonStepLimit.clear();
+    nLimitedCorrections = 0;
+    SystemSpec const &spec = problem->spec();
+    if (!spec.anyNewtonStepLimit())
+        return;
+
+    newtonStepLimit.assign(DGSoln::getDoF(nVars, nCells, k, nScalars, nAux, nField),
+                           std::numeric_limits<double>::infinity());
+    DGSoln limit(nVars, grid, k, newtonStepLimit.data(), nScalars, nAux, nField);
+    for (Index v = 0; v < nVars; ++v)
+        if (auto const &L = spec.variables[v].maxNewtonStep)
+        {
+            for (Index i = 0; i < nCells; ++i)
+                limit.u(v).getCoeff(i).second.setConstant(*L);
+            limit.lambda(v).setConstant(*L);
+        }
+    for (Index a = 0; a < nAux; ++a)
+        if (auto const &L = spec.aux[a].maxNewtonStep)
+            for (Index i = 0; i < nCells; ++i)
+                limit.Aux(a).getCoeff(i).second.setConstant(*L);
+    for (Index s = 0; s < nScalars; ++s)
+        if (auto const &L = spec.scalars[s].maxNewtonStep)
+            limit.Scalar(s) = *L;
+}
+
+long SystemSolver::limitNewtonCorrection(N_Vector correction)
+{
+    if (newtonStepLimit.empty())
+        return 0;
+    const size_t n = newtonStepLimit.size();
+    if (static_cast<size_t>(N_VGetLength(correction)) != n)
+        throw std::logic_error(std::format("A Newton correction of length {} where the step limits "
+                                           "were built for {}: resolveNewtonStepLimits was not run for "
+                                           "this layout.",
+                                           N_VGetLength(correction), n));
+    double *d = N_VGetArrayPointer(correction);
+    long clipped = 0;
+    for (size_t j = 0; j < n; ++j)
+        // Written so that a NaN fails the test and is left as it is.
+        if (std::abs(d[j]) > newtonStepLimit[j])
+        {
+            d[j] = std::copysign(newtonStepLimit[j], d[j]);
+            ++clipped;
+        }
+    nLimitedCorrections += clipped;
+    return clipped;
 }

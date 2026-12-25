@@ -84,7 +84,7 @@ BOOST_AUTO_TEST_CASE(dR_dpsi_is_the_identity_and_dR_dstate_is_minus_the_weights)
     const Time t = 0.0;
     auto [states, points, weights] = sampleExactOnNodes(Grid(0.0, 1.0, 8), 2, t);
 
-    GlobalStateMatrix dR(1), dRdot(1);
+    FunctionalDerivativeArray dR(1), dRdot(1);
     dR.add(8, 2, 1, 0, 0);
     dRdot.add(8, 2, 1, 0, 0);
     Matrix dRdpsi = Matrix::Zero(1, 1), dRddpsidt = Matrix::Zero(1, 1);
@@ -199,7 +199,7 @@ BOOST_AUTO_TEST_CASE(the_vector_models_dR_dpsi_is_L_and_dR_dstate_matches_the_ha
     // behind a repeated value.
     Vector weights = Vector::LinSpaced(N, 1.0, 5.0);
 
-    GlobalStateMatrix dR(N), dRdot(N);
+    FunctionalDerivativeArray dR(N), dRdot(N);
     for (Index m = 0; m < N; ++m)
     {
         dR.add(N, 0, 1, 0, 0);

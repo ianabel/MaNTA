@@ -9,7 +9,7 @@
 //
 //  * Several builders exist in *pairs* -- one taking a pointer-to-member and
 //    evaluating the physics per node, one reading precomputed batched values
-//    out of a GlobalStateMatrix. The batched forms are what the solver actually
+//    out of a GlobalDerivativeArray. The batched forms are what the solver actually
 //    calls; the per-node forms are the older, simpler code. Where they compute
 //    the same quantity they must produce the same matrix, and that equivalence
 //    is a far stronger check than either one against a hand-built reference.
@@ -200,8 +200,8 @@ struct MatrixFixture
     // Reproduce the batched derivative evaluation that updateMatricesForJacSolve
     // performs, so the batched builders can be driven the same way the solver
     // drives them.
-    void computeBatched(GlobalStateMatrix &dSigma, GlobalStateMatrix &dSource,
-                        GlobalStateMatrix &dAux)
+    void computeBatched(GlobalDerivativeArray &dSigma, GlobalDerivativeArray &dSource,
+                        GlobalDerivativeArray &dAux)
     {
         const Index nVars = problem.getNumVars();
         const Index nScalars = problem.getNumScalars();
@@ -259,7 +259,7 @@ BOOST_AUTO_TEST_SUITE(system_solver_matrix_tests)
 
 BOOST_AUTO_TEST_CASE(derivative_sub_matrix_overloads_agree)
 {
-    // The solver calls the batched (GlobalStateMatrix) overload; the per-node
+    // The solver calls the batched (GlobalDerivativeArray) overload; the per-node
     // (pointer-to-member) overload is what NLqMat/NLuMat/dSourced*_Mat use.
     // Both implement the same formula, so they must produce bit-comparable
     // matrices for every block and every cell. If the batched path ever picks
@@ -268,23 +268,23 @@ BOOST_AUTO_TEST_CASE(derivative_sub_matrix_overloads_agree)
     const Index nVars = f.problem.getNumVars();
     const Index dof = nVars * (MatrixFixture::k + 1);
 
-    GlobalStateMatrix dSigma(nVars), dSource(nVars), dAux(f.problem.getNumAux());
+    GlobalDerivativeArray dSigma(nVars), dSource(nVars), dAux(f.problem.getNumAux());
     f.computeBatched(dSigma, dSource, dAux);
 
     struct Case
     {
         const char *name;
-        std::vector<Eigen::Ref<Matrix>> (GlobalStateMatrix::*slice)(Index);
-        GlobalStateMatrix *src;
+        std::vector<Eigen::Ref<Matrix>> (GlobalDerivativeArray::*slice)(Index);
+        GlobalDerivativeArray *src;
         void (TransportSystem::*fn)(Index, VectorRef, const State &, Position, Time);
     };
 
     const Case cases[] = {
-        {"dSigma/dq", &GlobalStateMatrix::Derivative, &dSigma, &TransportSystem::dSigmaFn_dq},
-        {"dSigma/du", &GlobalStateMatrix::Variable, &dSigma, &TransportSystem::dSigmaFn_du},
-        {"dS/dsigma", &GlobalStateMatrix::Flux, &dSource, &TransportSystem::dSources_dsigma},
-        {"dS/dq", &GlobalStateMatrix::Derivative, &dSource, &TransportSystem::dSources_dq},
-        {"dS/du", &GlobalStateMatrix::Variable, &dSource, &TransportSystem::dSources_du},
+        {"dSigma/dq", &GlobalDerivativeArray::Derivative, &dSigma, &TransportSystem::dSigmaFn_dq},
+        {"dSigma/du", &GlobalDerivativeArray::Variable, &dSigma, &TransportSystem::dSigmaFn_du},
+        {"dS/dsigma", &GlobalDerivativeArray::Flux, &dSource, &TransportSystem::dSources_dsigma},
+        {"dS/dq", &GlobalDerivativeArray::Derivative, &dSource, &TransportSystem::dSources_dq},
+        {"dS/du", &GlobalDerivativeArray::Variable, &dSource, &TransportSystem::dSources_du},
     };
 
     for (auto const &c : cases)
@@ -372,7 +372,7 @@ BOOST_AUTO_TEST_CASE(d_sources_d_scalars_mat_is_the_projected_derivative)
     for (Index cell = 0; cell < MatrixFixture::nCells; ++cell)
     {
         Matrix mat(nVars * (k + 1), nScalars);
-        f.sys.dSources_dScalars_Mat(mat, nodes, cell, 0.0);
+        f.sys.dSources_dScalars_Mat(mat, nodes, nullptr, cell, 0.0);
 
         Interval const &I = f.grid[cell];
         auto const &basis = f.sys.yJac.getBasis();
@@ -399,6 +399,85 @@ BOOST_AUTO_TEST_CASE(d_sources_d_scalars_mat_is_the_projected_derivative)
     }
 }
 
+// The source-scalar coupling taken out of the batched source derivative rather
+// than asked for point by point. The default dSources fills the per-point block
+// from the case's own dSources_dScalars at the same nodes, so the two routes
+// must agree bit for bit; anything else means the block's (scalar, point)
+// layout and the nodes' (cell, node) flattening disagree.
+BOOST_AUTO_TEST_CASE(the_batched_scalar_block_gives_the_pointwise_coupling)
+{
+    MatrixFixture f;
+    const Index nVars = f.problem.getNumVars();
+    const Index nScalars = f.problem.getNumScalars();
+    const Index k = MatrixFixture::k;
+
+    GlobalDerivativeArray dSigma(nVars), dSource(nVars), dAux(f.problem.getNumAux());
+    f.computeBatched(dSigma, dSource, dAux);
+    for (Index var = 0; var < nVars; ++var)
+        BOOST_TEST_REQUIRE(dSource[var].hasScalarDerivatives());
+
+    const auto nodes = f.sys.physicsNodesAt(f.sys.yJac, 0.0);
+    for (Index cell = 0; cell < MatrixFixture::nCells; ++cell)
+    {
+        Matrix pointwise(nVars * (k + 1), nScalars), batched(nVars * (k + 1), nScalars);
+        f.sys.dSources_dScalars_Mat(pointwise, nodes, nullptr, cell, 0.0);
+        f.sys.dSources_dScalars_Mat(batched, nodes, &dSource, cell, 0.0);
+        BOOST_TEST((batched - pointwise).cwiseAbs().maxCoeff() == 0.0);
+    }
+}
+
+// And the block is what is read when it is there. Doubled, it must give twice
+// the pointwise coupling -- the projection is linear -- which it cannot if the
+// solver quietly asks dSources_dScalars instead.
+BOOST_AUTO_TEST_CASE(a_supplied_scalar_block_is_used_in_place_of_the_hook)
+{
+    MatrixFixture f;
+    const Index nVars = f.problem.getNumVars();
+    const Index nScalars = f.problem.getNumScalars();
+    const Index k = MatrixFixture::k;
+
+    GlobalDerivativeArray dSigma(nVars), dSource(nVars), dAux(f.problem.getNumAux());
+    f.computeBatched(dSigma, dSource, dAux);
+    for (Index var = 0; var < nVars; ++var)
+        dSource[var].Scalars() *= 2.0;
+
+    const auto nodes = f.sys.physicsNodesAt(f.sys.yJac, 0.0);
+    for (Index cell = 0; cell < MatrixFixture::nCells; ++cell)
+    {
+        Matrix pointwise(nVars * (k + 1), nScalars), batched(nVars * (k + 1), nScalars);
+        f.sys.dSources_dScalars_Mat(pointwise, nodes, nullptr, cell, 0.0);
+        f.sys.dSources_dScalars_Mat(batched, nodes, &dSource, cell, 0.0);
+        BOOST_TEST((batched - 2.0 * pointwise).cwiseAbs().maxCoeff() < 1e-12);
+    }
+}
+
+// A record whose block was never filled -- a batched case that does not supply
+// it -- is the pointwise path, not a zero coupling.
+BOOST_AUTO_TEST_CASE(an_empty_scalar_block_falls_back_to_the_pointwise_hook)
+{
+    MatrixFixture f;
+    const Index nVars = f.problem.getNumVars();
+    const Index nScalars = f.problem.getNumScalars();
+    const Index nAux = f.problem.getNumAux();
+    const Index k = MatrixFixture::k;
+
+    GlobalDerivativeArray dSource(nVars);
+    for (Index var = 0; var < nVars; ++var)
+        dSource.add(MatrixFixture::nCells, k, nVars, nScalars, nAux);
+    for (Index var = 0; var < nVars; ++var)
+        BOOST_TEST_REQUIRE(!dSource[var].hasScalarDerivatives());
+
+    const auto nodes = f.sys.physicsNodesAt(f.sys.yJac, 0.0);
+    for (Index cell = 0; cell < MatrixFixture::nCells; ++cell)
+    {
+        Matrix pointwise(nVars * (k + 1), nScalars), batched(nVars * (k + 1), nScalars);
+        f.sys.dSources_dScalars_Mat(pointwise, nodes, nullptr, cell, 0.0);
+        f.sys.dSources_dScalars_Mat(batched, nodes, &dSource, cell, 0.0);
+        BOOST_TEST((batched - pointwise).cwiseAbs().maxCoeff() == 0.0);
+        BOOST_TEST(pointwise.cwiseAbs().maxCoeff() > 0.0);
+    }
+}
+
 // ------------------------------------------------- the auxiliary couplings --
 
 BOOST_AUTO_TEST_CASE(d_phi_mat_and_d_sourced_phi_mat_agree_for_a_constant_derivative)
@@ -412,7 +491,7 @@ BOOST_AUTO_TEST_CASE(d_phi_mat_and_d_sourced_phi_mat_agree_for_a_constant_deriva
     const Index nAux = f.problem.getNumAux();
     const Index k = MatrixFixture::k;
 
-    GlobalStateMatrix dSigma(nVars), dSource(nVars), dAux(nAux);
+    GlobalDerivativeArray dSigma(nVars), dSource(nVars), dAux(nAux);
     f.computeBatched(dSigma, dSource, dAux);
 
     for (Index i = 0; i < MatrixFixture::nCells; ++i)
@@ -448,7 +527,7 @@ BOOST_AUTO_TEST_CASE(d_aux_mat_overloads_agree)
     const Index k = MatrixFixture::k;
     const Index cols = (3 * nVars + nAux) * (k + 1);
 
-    GlobalStateMatrix dSigma(nVars), dSource(nVars), dAux(nAux);
+    GlobalDerivativeArray dSigma(nVars), dSource(nVars), dAux(nAux);
     f.computeBatched(dSigma, dSource, dAux);
 
     for (Index i = 0; i < MatrixFixture::nCells; ++i)
@@ -481,7 +560,7 @@ BOOST_AUTO_TEST_CASE(d_aux_mat_puts_each_derivative_in_the_right_column_block)
     const Index cols = (3 * nVars + nAux) * (k + 1);
     const Index cell = 1;
 
-    GlobalStateMatrix dSigma(nVars), dSource(nVars), dAux(nAux);
+    GlobalDerivativeArray dSigma(nVars), dSource(nVars), dAux(nAux);
     f.computeBatched(dSigma, dSource, dAux);
 
     Matrix mat(nAux * (k + 1), cols);

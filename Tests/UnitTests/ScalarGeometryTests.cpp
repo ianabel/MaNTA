@@ -163,7 +163,7 @@ public:
                (w.array() * xs.array().square() * g.array().square() * u.array()).sum();
     }
 
-    void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &, GlobalState const &y, GlobalState const &,
+    void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &, GlobalState const &y, GlobalState const &,
                       std::vector<Position> const &x, Values const &w, Matrix const &, Time) override
     {
         scalarGPrimeCalls.push_back({x, y.GeometryMatrix()});

@@ -75,7 +75,11 @@ only when that changes, warm-starts it from the last, and fills `State::geom`
 from it in `evaluateGeometry`. `FieldModelEquilibrium` runs any `FieldModel`
 that way -- Newton on its rows alone -- and is what `geometrySourceFromConfig`
 attaches for `"consistent"`. Four things are load-bearing. **The cache is dropped in
-`initialize()`'s unconditional part**, the `RF_cellwise` trap again: deleting
+`initialize()`'s unconditional part**, with its twin `outputEquilibriumCache`,
+which is what everything outside the residual and the Jacobian reads
+(`geometryAt`: output, diagnostics, a case's initial reads) so that none of
+them replaces the solve's warm start -- output is written at IDA's
+interpolated states, which the solve never evaluated. That is the `RF_cellwise` trap again: deleting
 that moves a reused theta-pinch run by 1.6e-8, and
 `a_reused_tier_zero_theta_pinch_solver_matches_a_fresh_one_bit_for_bit` is the
 guard (the manufactured field's linear row lands on the same bits from any warm
@@ -280,7 +284,7 @@ coincide and otherwise a second `Geometry` call on the *same* cached equilibrium
 `InitialScalarDerivative` has a four-argument overload carrying `t`, which the
 Python trampoline overrides to hand the same state (`TransportSystem::nodalStates`).
 The scalar rows' coupling comes from `ScalarGPrime` itself: its `dG` has
-geometry rows (`GlobalStateMatrix::add(..., nGeom)`), so a `manta.jax` case,
+geometry rows (`FunctionalDerivativeArray::add(..., nGeom)`), so a `manta.jax` case,
 whose gradient is over a state that now carries `Geometry`, returns
 `dG_s/d(geometry)` with no change of its own. That is read out as
 `ScalarCouplingDerivatives::dGdGeometry` at tiers 1 and 2 and enters as C's
@@ -301,6 +305,59 @@ misses by orders more, and tier 1 is pinned to tier 2 with psi eliminated,
 scalars and all. **The adjoint is refused**: the coupled adjoint solves do not
 border the scalars and `solveBorderedAdjoint` does not couple the field, so a
 gradient would drop the share crossing between them with `G` exact.
+
+**A model that moves its own mesh** (MEQ's AS-4). `EquilibriumModel::Adapt`
+and `EquilibriumModel::WriteRestart` are optional, and a model overriding
+neither runs byte for byte as it did. `Adapt` is called only under
+`AdaptEquilibrium` and only from `SystemSolver::adaptEquilibrium`, which has
+exactly two call sites: an accepted step at an output time (`Solver.cpp`'s
+march loop, after `WriteTimeslice` and before the steady test) and the start of
+a resumed steady slice (`solveSteadyState(resume)`, above the dispatch, so
+NewtonStep, Objective and KINSOL all get it). Never from a residual, a Jacobian
+build, `IDACalcIC` or KINSOL.
+
+Three things are load-bearing in the fix-up. **`equilibriumCache` is replaced,
+not dropped**: its key is the state's bytes and the time and carries no mesh
+generation, so a drop would miss at the same `Y`, solve again, and do it from a
+null warm start. **`outputEquilibriumCache` and `reducedBlocks` are dropped**:
+the first is the one most likely to hold the old generation at this very state,
+since an output-time adapt is taken from it, and the second holds a
+`shared_ptr` to the equilibrium its blocks were built on. **Everything is built
+into locals first**, so a throwing `Adapt` -- how MEQ reports a session that is
+not adaptive -- leaves every cache as it was.
+
+**No Jacobian is forced out of the way between steady slices**, contrary to
+MaNTA's own 2026-12-15 reply to MEQ. `SUNNonlinSolSolve` is handed
+`callLSetup = SUNTRUE`, and SUNDIALS' Newton runs `LSetup` at the start of
+every nonlinear solve, so every continuation step -- the first of a resumed
+slice included -- begins with `steadyJacSetup`. `NewtonJacobianReuse` governs
+reuse *within* a step, and an adapt never lands inside one.
+`an_adapt_between_slices_leaves_no_stale_jacobian` pins that invariant.
+
+**A time march reinitialises IDA after an adapt**, which exposed a counter bug
+older than this work. `IDAReInit` zeroes IDA's counters; the `t0` site
+*assigned* what they held into two carry-overs and carried no step count at
+all. Assignment is right exactly once from zero, which is all it ever was when
+`t0` held the only reinit in a run. `accumulateCountersForReinit()` adds,
+carries the steps too, and is now the only way this is done.
+
+That change is a no-op on every path that exists without `AdaptEquilibrium`,
+which is worth knowing before anyone goes hunting for a regression: the `t0`
+reinit runs inside `initialize()`, before any `IDASolve`, and `IDACalcIC` does
+not touch `ida_nst`, so the step count it now carries is zero; the other two
+carry-overs are zeroed just above, and `x += v` from zero is `x = v`. The
+byte-identity run over the regression configs says the same thing
+independently. What the change buys is the *second* reinit, which an adapting
+march takes at every output time it moves at, and which assignment would have
+silently thrown the earlier segments away at.
+
+**`EquilibriumSpec::writesRestart` is not tidiness.** `writeModelRestart` hands
+the model the equilibrium at the restart state through `outputEquilibriumAt`,
+which *solves* when neither cache is at it -- which is every run with
+`WriteGeometry` off, whose output path asks the model for nothing. Without the
+flag every tier-0 run paid an extra equilibrium solve to build a restart the
+default `WriteRestart` discarded;
+`write_geometry_off_asks_nothing_for_output` is what caught it.
 
 **The restart test's oracle is the raw netCDF array, not `getSolution()`.**
 `yJac` is filled through `DGSoln::copy`, which is the function that carries the

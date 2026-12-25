@@ -90,7 +90,8 @@ With a :doc:`field model <field_coupling>` attached, both ``<stem>.nc`` and
   the way a global scalar is;
 * one **spatial variable per geometry slot**, from the spec's ``geometry``,
   sampled at the same ``OutputPoints`` positions as ``u`` at every output time —
-  these *are* functions of :math:`x`, so they are written the way ``u`` is;
+  these *are* functions of :math:`x`, so they are written the way ``u`` is —
+  unless ``WriteGeometry = false``;
 * a group attribute ``label``, the spec's name for the spatial coordinate its
   geometry is expressed against. MaNTA does not interpret it; recording it is
   what lets a reader know what the run's :math:`x` meant.
@@ -1008,7 +1009,10 @@ was frozen at ``t_initial``, as above. A fixed label is what separates the
 answer from the initial condition in the file — the alternatives do not, since
 the solver's clock never leaves ``t_initial`` on this path, and ``run_ss()``
 calls the solver with ``tFinal = 0``. So read a steady run's answer as *the last
-slice*, and do not difference the two for a rate of change.
+slice*, and do not difference the two for a rate of change. Only the stamp is
+``1``: what the slice evaluates — a case's ``writeDiagnostics`` and a field or
+equilibrium model's geometry — is evaluated at ``t_initial``, where the solve
+froze its inputs and where the ``.restart.nc`` records the same state.
 
 ``WriteDatFile`` output follows the same shape: two blocks, the second being the
 converged state.
@@ -1025,7 +1029,10 @@ Note two things about it: ``dYdt`` is still the ``t_initial`` derivative, since
 only a converged solve zeroes it, so a diagnostic hook differentiating it there
 is reading the initial condition's rate of change; and **nothing in the file
 distinguishes a failed last slice from a converged one** — the exception, the
-logged error and the exit status do.
+logged error and the exit status do. Writing that slice can fail in its own
+right, in a diagnostic hook for instance; that error is logged and the files are
+closed, and the error the run raises is still the solve's. A time-marching run
+whose ``IDASolve`` fails does the same with the state at which IDA stopped.
 
 **Running out of rejected steps is not a failure.** A solve that has had more
 than ``MaxRejectedSteps`` continuation steps rejected stops, logs a warning with
@@ -1501,15 +1508,29 @@ failure, with the physics not called --- and a step whose result breaches is
 **not taken**. What each solver does with that:
 
 ``SteadyStateTest = "NewtonStep"`` (the default)
-   A damped continuation step's result is checked before it is accepted. If it
+   Each Newton correction is first scaled so that it covers at most the fraction
+   ``BoundStepFraction`` (default 0.9) of the distance from the iterate to the
+   bound, at every value the bound is checked at --- the fraction-to-the-boundary
+   rule of interior-point methods. The whole correction is scaled, so its
+   direction is kept. A correction the rule shortened never ends the solve: near
+   a bound it can be arbitrarily small with the iterate far from converged, so
+   the convergence test waits for a correction the rule left whole. The rule
+   changes the path of the iteration and never the solution it converges to.
+   The steady statistics report ``shortened_steps`` and
+   ``smallest_step_factor``, and ``SteadyStateStepDiagnostics`` marks each step
+   that shortened any. ``BoundStepFraction = 1`` turns the rule off.
+
+   A damped continuation step's result is still checked before it is accepted. If it
    breaches, ``Y`` goes back to where the step started and the step counts as a
    rejection: ``dt`` is cut by four, towards ``MaxRejectedSteps``. An undamped
    attempt whose iterate or result breaches fails like any other, and
    continuation carries on damped. Checking before acceptance is cheaper than
    discovering the breach at the next step and undoing it, which is what a
-   non-finite residual costs: on the saturating-sink fixture of
-   ``VariableBoundTests.cpp`` the bounded solve takes 11 continuation steps,
-   the same as the unbounded one, against 14 through the undo.
+   non-finite residual costs. On the saturating-sink fixture of
+   ``VariableBoundTests.cpp``, whose first damped step would take the profile
+   far below zero, the solve takes 8 continuation steps with the rule, one of
+   them shortened and none refused; 11 with the rule off, three refused; and 14
+   when the breach is found only at the next step and undone.
 
 ``SteadyStateTest = "Residual"``
    KINSOL answers a refused residual by halving its Newton step, up to five
@@ -1565,14 +1586,17 @@ until it is good enough:
    MaxPolynomialDegree = 12       # where to give up
    MaxDegreeIncrement = 3         # most degrees to add at once (the default)
 
-On ``AdjointPoster`` at 6 cells that is four solves — ``k`` = 2, 5, 8, 10 —
-taking the estimated error 2.1e-3, 8.6e-6, 1.6e-8, 2.0e-10.
+On ``AdjointPoster`` at 6 cells, at the default ``tau = 1``, that is four
+solves — ``k`` = 2, 5, 8, 11 — taking the estimated error 4.2e-2, 1.7e-4,
+3.2e-7, 6.8e-10. The error against the case's closed-form steady state is
+1.8–2.7 times the estimate at every level, ending at 1.3e-9; see the sixth point
+below for why that ratio depends on ``tau``.
 
 That is the default target, the solution. ``AdaptationTarget = "Objective"``
 measures each level by the objectives instead — each one's estimated
 discretisation error against its share of ``ObjectiveTolerance`` — and is
 described, with what it costs and whether it meets its tolerance, in
-:ref:`adaptivity-objective`. The estimate below, and the fourth of the points
+:ref:`adaptivity-objective`. The estimate below, and the fourth and sixth of the points
 after it, are the solution target's; the rest holds for both.
 
 The estimate is the gap between the solution and its own postprocessing,
@@ -1581,8 +1605,8 @@ eq. 15). Every level reports two aggregates:
 
 .. code-block:: text
 
-   k = 2: relative L2 error 2.103e-03 (variable 0), absolute 1.244e-03,
-          worst cell 2.535e-03 at cell 1
+   k = 2: relative L2 error 4.178e-02 (variable 0), absolute 2.454e-02,
+          worst cell 5.062e-02 at cell 1
 
 The **relative L2 error** drives the decision, because it is the quantity the
 benchmarks quote. The **worst cell** is the binding constraint on a *single*
@@ -1598,14 +1622,14 @@ is deliberate: :math:`u^*`'s observed rate is not dependable enough to calibrate
 against — see :doc:`superconvergence`.
 
 ``MaxDegreeIncrement`` then caps each step, at 3 by default. The rule is free to
-ask for a large jump from a coarse first solve — the run above asked for +7 from
+ask for a large jump from a coarse first solve — the run above asked for +8 from
 ``k`` = 2 — and taking it would clear most of the budget without reporting
 anything on the way. The cap costs solves and buys a legible trajectory; when it
 binds, the run says so::
 
-   raising k from 2 to 5 (the rule asked for +7, capped at +3)
+   raising k from 2 to 5 (the rule asked for +8, capped at +3)
 
-Five things worth knowing:
+Six things worth knowing:
 
 * **Each level is a new evaluation plan** for the physics case, so the case has to
   be able to follow one: it declares ``RegridPolicy::InPlace``, or the
@@ -1634,6 +1658,19 @@ Five things worth knowing:
   :math:`(1-x)^{1/3}` at the upper boundary, and the estimate falls only like
   :math:`1/k`. A graded mesh is the answer to that, not a higher degree; the
   *worst cell* line tells you where to put one.
+* **The estimate depends on** ``tau``; **the error hardly does.** :math:`E`
+  sees only the part of :math:`u_h`'s error that the postprocessing removes.
+  That part grows as ``tau`` falls, and the rest, which :math:`u^*` shares,
+  barely moves. On ``AdjointPoster`` at 6 cells :math:`E` falls roughly as
+  ``1/tau`` between 0.1 and 20 while the error changes by less than ten. So a
+  large ``tau`` makes the estimate optimistic and the loop stops short of its
+  tolerance: at ``tau = 20`` it stops at ``k`` = 10 with an error of 1.1e-8
+  against a target of 1e-9, and with ``tauScaling = "Diffusive"`` (``tau`` ≈
+  50–220 there) at ``k`` = 9 with 6.9e-9. At ``tau = 0.1`` the estimate matches
+  the error to 5%, but the error itself is larger and it takes a fifth solve.
+  Under a large or diffusively scaled ``tau``, set ``DegreeTolerance`` below the
+  accuracy you need. ``python-examples/paper-figures/degree_loop.py`` reproduces
+  these numbers.
 
 Each level writes output, so the files left behind are the final level's. Levels
 after the first start from the previous one's solution, projected onto the new

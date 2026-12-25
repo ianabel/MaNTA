@@ -16,7 +16,7 @@ struct FieldModelState : public Equilibrium
     // equilibrium is handed back const, and this is a cache of quantities it
     // already determines.
     mutable bool linearised = false;
-    mutable GlobalStateMatrix dR{0};
+    mutable FunctionalDerivativeArray dR{0};
     mutable Matrix dRdpsi, dRddpsidt;
     mutable std::vector<Position> geometryPoints;
     mutable std::vector<Matrix> dGdpsi;
@@ -88,7 +88,7 @@ std::unique_ptr<Equilibrium> FieldModelEquilibrium::Solve(GlobalState const &sta
 
     // dR/d(state) comes with dR/dpsi and is not wanted here, but
     // FieldResidualPrime needs somewhere zeroed to write it.
-    GlobalStateMatrix dR(nField), dRdot(nField);
+    FunctionalDerivativeArray dR(nField), dRdot(nField);
     for (Index f = 0; f < nField; ++f)
     {
         dR.add(states.zeroedLike());
@@ -141,8 +141,8 @@ void FieldModelEquilibrium::linearise(Equilibrium const &e, GlobalState const &s
 
     if (!s.linearised)
     {
-        s.dR = GlobalStateMatrix(nField);
-        GlobalStateMatrix dRdot(nField);
+        s.dR = FunctionalDerivativeArray(nField);
+        FunctionalDerivativeArray dRdot(nField);
         for (Index f = 0; f < nField; ++f)
         {
             s.dR.add(states.zeroedLike());

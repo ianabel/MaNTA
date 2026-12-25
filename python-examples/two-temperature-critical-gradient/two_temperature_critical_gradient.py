@@ -39,10 +39,11 @@ Jacobian is genuinely coupled.
 **The heating is chosen to keep the steady state off the kink.** chi has a
 square-root threshold, so d chi/d q diverges just above it, and a Newton
 iteration whose answer sits there struggles. With H = (1, 2) the ion gradient
-is 0.0054 above its threshold, and the steady-state solvers need 40-50 times
-the visits they need at H = (2, 3); started from the constant-chi steady state
-instead of the initial condition below, they stall outright. Time marching is
-indifferent to it. README.md has the numbers.
+is 0.0054 above its threshold, and the steady-state solvers need 2.5-7 times
+the visits they need at H = (2, 3) (Newton 73 against 11, PseudoTransient 33
+against 13); started from the constant-chi steady state instead of the initial
+condition below, they still converge, in 67 and 27. Time marching pays less
+for it, 268 against 173. README.md has the numbers.
 
 **With exchange** (`exchange=True`) a linear steady state needs T_e - T_i to be
 a constant delta, which forces g_i = g_e = g. Choose H_i, nu and delta; then g

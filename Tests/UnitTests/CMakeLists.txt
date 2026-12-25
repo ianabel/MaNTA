@@ -51,11 +51,14 @@ set(MANTA_TEST_SOURCES
   FieldAdjointTests.cpp
   FieldDoFLayoutTests.cpp
   FieldJacobianTests.cpp
+  EquilibriumAdaptTests.cpp
   EquilibriumTests.cpp
   FieldModelSpecTests.cpp
   EquilibriumRegistryTests.cpp
   FieldRegistryTests.cpp
+  GeneralBoundaryTests.cpp
   GeometryDerivativeTests.cpp
+  GlobalStateDerivativeTests.cpp
   GridTests.cpp
   IntegratorTest.cpp
   LocalTauTests.cpp

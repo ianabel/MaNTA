@@ -283,7 +283,7 @@ public:
         return y.Scalars()(0) - mass(y, weights);
     }
 
-    void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &, GlobalState const &,
+    void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &, GlobalState const &,
                       GlobalState const &, std::vector<Position> const &,
                       Values const &weights, Matrix const &, Time) override
     {
@@ -326,7 +326,7 @@ public:
         return ydot.Scalars()(0) - mass(y, weights);
     }
 
-    void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot, GlobalState const &,
+    void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot, GlobalState const &,
                       GlobalState const &, std::vector<Position> const &,
                       Values const &weights, Matrix const &, Time) override
     {
@@ -604,7 +604,7 @@ public:
         return ydot.Scalars()(1) - weighted(y, 1, x, w, 1) - y.Scalars()(0);
     }
 
-    void ScalarGPrime(GlobalStateMatrix &dG, GlobalStateMatrix &dGdot, GlobalState const &,
+    void ScalarGPrime(FunctionalDerivativeArray &dG, FunctionalDerivativeArray &dGdot, GlobalState const &,
                       GlobalState const &, std::vector<Position> const &x, Values const &w,
                       Matrix const &, Time) override
     {

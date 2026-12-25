@@ -5,7 +5,9 @@
 #include <sundials/sundials_nonlinearsolver.h>
 #include <sundials/sundials_types.h>		/* defs of sunrealtype, sunindextype  */
 #include <nvector/nvector_serial.h>
+#include <algorithm>
 #include <exception>
+#include <stdexcept>
 #include <filesystem>
 
 #include "PyIntegrator.hpp"
@@ -54,6 +56,19 @@ class FieldModel;
 // and the opaque answer the solver caches from it.
 class EquilibriumModel;
 class Equilibrium;
+
+// A derivative the case returned for the Jacobian is NaN or infinite. Thrown by
+// updateMatricesForJacSolve before any of it reaches a factorisation, naming
+// the derivative and the point. Each solve path answers it as it answers a
+// state outside the case's domain -- IDA cuts its step, the NewtonStep loop
+// undoes the step that led there, KINSOL's is a rejected step -- since that is
+// what it almost always is: a state at which the residual is still finite but
+// some derivative of it has overflowed.
+class NonFiniteJacobian : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
 
 class SystemSolver
 {
@@ -120,7 +135,9 @@ class SystemSolver
         // the initial condition in every case, and reads as the flag it is.
         //
         // So a steady run's .nc holds exactly two slices: t = 0, the initial
-        // condition, and t = 1, the answer. docs/running.rst says so.
+        // condition, and t = 1, the answer. docs/running.rst says so. Only the
+        // stamp is 1: the answer's geometry and diagnostics are evaluated at
+        // t0, where the solve froze its inputs and the restart file is written.
         static constexpr double STEADY_STATE_TIME = 1.0;
 
         void setSteadyMode(SteadyMode mode) { steadyMode = mode; };
@@ -160,6 +177,32 @@ class SystemSolver
         enum class BoundCheck { Nodal, WholeCell };
         void setBoundCheck(BoundCheck c) { boundCheck = c; };
         BoundCheck getBoundCheck() const { return boundCheck; };
+
+        // The fraction-to-the-boundary rule of the NewtonStep loop: a Newton
+        // correction may cover at most the fraction tau of the distance from
+        // the iterate to a bounded variable's limit, at every value the bound
+        // is checked at, and the whole correction is scaled to fit. tau = 1
+        // turns the rule off and leaves refusal alone. In (0, 1].
+        void setBoundStepFraction(double tau)
+        {
+            if (!(tau > 0.0 && tau <= 1.0))
+                throw std::invalid_argument("BoundStepFraction must be in (0, 1].");
+            boundStepFraction = tau;
+        };
+        double getBoundStepFraction() const { return boundStepFraction; };
+
+        // The largest lambda in [0, 1] for which U + lambda D leaves each
+        // checked value of a bounded variable at least (1 - tau) of its present
+        // distance to the limit: tau (v - l) / (-d) over the values that D
+        // lowers, the nodal values or u* being linear in the state. Under
+        // WholeCell the minimum of each cell's interpolant is held to the same
+        // rule, by halving lambda; that minimum is concave in lambda, so the
+        // lambdas it admits are an interval from zero and one cell's halving
+        // never undoes another's. A value already at or past its limit, or a NaN,
+        // sets nothing: refusal deals with those. 1 when no variable is bounded
+        // or tau = 1.
+        double boundStepFactor(DGSoln const &U, DGSoln const &D) const;
+        bool boundStepRuleActive() const { return !boundedVars.empty() && boundStepFraction < 1.0; };
 
         // A breach, the worst one in the state it was found in: variable, place
         // and amount. `limit` is eps for a Positive variable (which needs
@@ -538,6 +581,11 @@ class SystemSolver
             long residualEvals = 0; // every residual call the step made, merit included
             long jacBuilds = 0;     // updateMatricesForJacSolve calls, this step
             long jacSolves = 0;     // solveJacEq calls, this step
+            long limitedCorrections = 0; // correction components clipped (maxNewtonStep), this step
+            // NewtonStep only: corrections the fraction-to-the-boundary rule
+            // scaled down (BoundStepFraction), and the smallest factor applied.
+            long shortenedSteps = 0;
+            double smallestStepFactor = 1.0;
 
             // NewtonStep only. A step is one SUNNonlinSol solve; `undamped` marks
             // one taken at dt = infinity, the only kind that can end the solve.
@@ -586,6 +634,9 @@ class SystemSolver
             long residualEvals = 0; // every residual call, KINSOL's and the merit function's
             long jacBuilds = 0;     // updateMatricesForJacSolve calls
             long jacSolves = 0;     // solveJacEq calls
+            long limitedCorrections = 0; // correction components clipped (maxNewtonStep)
+            long shortenedSteps = 0;     // corrections scaled by BoundStepFraction (NewtonStep)
+            double smallestStepFactor = 1.0; // ... and the smallest factor among them
 
             // The last undamped Newton correction, as NewtonStep tests it: its
             // WRMS norm in the error weights, and ss times that. A NewtonStep
@@ -620,6 +671,9 @@ class SystemSolver
                 newtonIters += s.newtonIters;
                 kinFuncEvals += s.kinFuncEvals;
                 kinJacEvals += s.kinJacEvals;
+                limitedCorrections += s.limitedCorrections;
+                shortenedSteps += s.shortenedSteps;
+                smallestStepFactor = std::min(smallestStepFactor, s.smallestStepFactor);
             }
         };
         void readKinStats(SteadyStepStats &s) const;
@@ -843,6 +897,12 @@ class SystemSolver
         // .nc behind.
         void closeOutputFiles();
 
+        // What a failed run writes before its error propagates: `write`, then
+        // every output file closed. Never throws. The caller is about to rethrow
+        // the run's own failure, and a throw from here would replace it with an
+        // output error and leave the files open, so one is logged and dropped.
+        void writeBeforeFailing(std::function<void()> const &write) noexcept;
+
         // Copy the current state into yJac, which is where "the solution" is
         // read from: `y` is a non-owning view over Y and dangles after
         // destroySundials(). finishRun() does this at the end of a run; a
@@ -854,6 +914,15 @@ class SystemSolver
         // SteadyState.cpp reach them through the user_data pointer.
         int steadyResidual(N_Vector u, N_Vector fval);
         void steadyJacSetup(N_Vector u);
+        // Clips each component of a Newton correction to its unknown's
+        // maxNewtonStep (SystemSpec.hpp, "Newton step limits"), in place, and
+        // returns how many it clipped. A no-op returning 0 when the case limits
+        // nothing. A NaN component is left NaN, so a correction that is not a
+        // number still fails. Public for SunLinSolWrapper.
+        long limitNewtonCorrection(N_Vector correction);
+        // Records that a steady solve's Jacobian build met NonFiniteJacobian,
+        // for the loop to say why it rejected or undid a step.
+        void noteNonFiniteJacobian(std::string_view what);
 
         // The four SUNNonlinSol callbacks of a NewtonStep solve, public for the
         // same reason. Each catches what it calls, since SUNDIALS reaches them
@@ -862,6 +931,9 @@ class SystemSolver
         int nlsLSetup();
         int nlsLSolve(N_Vector b);
         int nlsConvTest(SUNNonlinearSolver NLS, N_Vector del, double tol, N_Vector ewt);
+        // maxNewtonStep, then the fraction-to-the-boundary rule, on the
+        // correction in nlsTmp; sets nlsStepModified when either acted.
+        void guardNewtonCorrection();
 
         // The merit function the whole steady solve is measured against: the
         // *undamped* residual at the current Y, so it does not vanish simply by
@@ -977,7 +1049,8 @@ class SystemSolver
         void resetCoeffs();
 
         // Creates the MX cellwise matrices used at each Jacobian iteration
-        // Factorization of these matrices is done here
+        // Factorization of these matrices is done here. Throws
+        // NonFiniteJacobian when a derivative the case returned is not finite.
         void updateMatricesForJacSolve();
 
         // dF/dt at fixed (Y, Y') and time tEval: the residual's explicit time
@@ -1278,6 +1351,11 @@ class SystemSolver
         // change what a configuration setting only WriteDatFile does.
         void setWriteOutput(bool in) { writeOutput = in; };
 
+        // Whether that output carries the field or equilibrium model's geometry
+        // slots. Off, the model's group keeps its label and the field's
+        // unknowns, and no Geometry call is made for output.
+        void setWriteGeometry(bool in) { writeGeometry = in; };
+
         // The plain-text .dat files are a gnuplot convenience, not the primary
         // output -- netCDF is. Both default to off so a run writes only its
         // .nc; ask for them explicitly when you want to plot.
@@ -1446,8 +1524,24 @@ class SystemSolver
             return equilibriumModel != nullptr && equilibriumCoupling == EquilibriumCoupling::Reduced;
         };
 
-        // Equilibrium solves this run: one per distinct transport input.
+        // Equilibrium solves this run: one per distinct transport input the
+        // residual and the Jacobian read.
         long getEquilibriumSolves() const { return equilibriumSolves; };
+        // Equilibrium solves made for reads outside the solve (geometryAt) at a
+        // state the solve itself had not reached: output, diagnostics.
+        long getOutputEquilibriumSolves() const { return outputEquilibriumSolves; };
+
+        // MEQ's AS-4. Whether the solver offers the equilibrium model a safe
+        // point to move its own mesh at (EquilibriumModel::Adapt). Off by
+        // default, and deliberately not inferred from the model: a model whose
+        // own configuration is not adaptive is entitled to throw when asked, so
+        // a solver that asked unbidden would break every non-adaptive coupled
+        // run. initialize() refuses it with no equilibrium model attached.
+        void setAdaptEquilibrium(bool on) { adaptEquilibriumAtSafePoints = on; };
+        bool getAdaptEquilibrium() const { return adaptEquilibriumAtSafePoints; };
+        // Adapts this run that moved the mesh. A call that returned null -- the
+        // model kept its mesh -- is not one of these.
+        long getEquilibriumAdapts() const { return equilibriumAdapts; };
 
         // Why no adjoint is solved for a system with global scalars and a
         // source of geometry. geometrySourceFor refuses a configured run with
@@ -1456,9 +1550,15 @@ class SystemSolver
         static std::string scalarGeometryAdjointRefusal();
 
         // The geometry slots at x for the state Y, from whichever of the field
-        // model and the equilibrium is attached; empty with neither. What the
-        // case's diagnostics and the netCDF field group read.
+        // model and the equilibrium is attached; empty with neither. What
+        // everything outside the residual and the Jacobian reads -- the case's
+        // diagnostics and initial reads, the netCDF field group -- so an
+        // equilibrium comes from outputEquilibriumAt, never from the solve's
+        // cache.
         void geometryAt(VectorRef out, DGSoln const &Y, Position x, Time t);
+        // The same at many points, (slots, points), in one Geometry call for an
+        // equilibrium.
+        Matrix geometryAt(DGSoln const &Y, std::vector<Position> const &points, Time t);
 
         // How the coupled Jacobian is solved once a field model is attached.
         // Iterative is block Gauss-Seidel and is the default; Exact is the
@@ -1752,6 +1852,12 @@ class SystemSolver
         // Adjoint vectors
         std::vector<Matrix> adjoint_CEBlocks;
         std::vector<Matrix> adjoint_CGBlocks;
+        // H with a general end's rows added, for factoriseAdjointTrace. The
+        // static H_cellwise holds only those rows' tau terms, so transposing it
+        // would drop the rows' lambda derivatives. Left empty when no end is
+        // general, and the trace factorisation then reads H_cellwise as before,
+        // so nothing changes for a case without one.
+        std::vector<Matrix> adjoint_H_cellwise;
         std::vector<Vector> G_y;
         Vector adjoint_lambdas;
         std::vector<Vector> adjoint_squ;
@@ -2091,6 +2197,13 @@ class SystemSolver
         // SuppressAlgebraicError was set explicitly.
         double errorWeightedNorm(N_Vector v, N_Vector ewt) const;
 
+        // A Newton correction expressed in the error weights `ewt`, and the
+        // cosine of the angle between two such corrections. The reversal
+        // safeguard in steadyNewtonSolve compares successive corrections this
+        // way, so which way round the weights go is the whole content of it.
+        static void stepInErrorWeights(N_Vector ycor, N_Vector ewt, N_Vector out);
+        static double cosineBetween(N_Vector a, N_Vector b);
+
         SUNNonlinearSolver steadyNLS = nullptr;
         N_Vector nlsYcor = nullptr; // the correction SUNNonlinSol iterates on
         N_Vector nlsU = nullptr;    // uPrev + ycor: the state Sys last evaluated
@@ -2102,6 +2215,23 @@ class SystemSolver
         double nlsSS = 20.0;
         double nlsOldNorm = 0.0;
         double nlsPrevNorm = 0.0;
+        // The iteration the rate estimate is measured from: 0, or the first
+        // whole correction after one that maxNewtonStep or the bound rule
+        // modified, whose norm says nothing about the iteration's rate.
+        int nlsRateBase = 0;
+        bool nlsRateValid = false;
+        // Set by nlsLSolve when it clipped or scaled this iteration's
+        // correction, with the norm the correction had before: such a
+        // correction is not the distance to the solution, so the test must not
+        // converge on it.
+        bool nlsStepModified = false;
+        double nlsFullNorm = std::numeric_limits<double>::quiet_NaN();
+        // The fraction-to-the-boundary rule: tau, the corrections it scaled
+        // (monotonic, like nLimitedCorrections) and the smallest factor since
+        // the current continuation step began.
+        double boundStepFraction = 0.9;
+        long nShortenedSteps = 0;
+        double nlsMinStepFactor = 1.0;
         bool nlsStrictDivergence = false;
         // A damped continuation step is one Newton iteration, accepted as it
         // stands (Kelley and Keyes's pseudo-transient continuation): the test
@@ -2155,6 +2285,18 @@ class SystemSolver
         // Y was put back: the step is then not converged, and the loop treats
         // it as it treats any other.
         bool nlsBoundRejected = false;
+        // Set by noteNonFiniteJacobian: a Jacobian build in this step (or this
+        // KINSol call) met a derivative that is not finite. Per step.
+        bool nonFiniteJacobian = false;
+
+        // Per DOF, the largest change a Newton correction may make
+        // (limitNewtonCorrection); +inf for an unlimited DOF, and empty when the
+        // case limits nothing. Built per run by resolveNewtonStepLimits, since
+        // the layout follows the mesh and the degree. The count of clipped
+        // components is monotonic, like nJacSolves.
+        std::vector<double> newtonStepLimit;
+        long nLimitedCorrections = 0;
+        void resolveNewtonStepLimits();
 
         // IDA's nonlinear solver when a variable is bounded: SUNDIALS' Newton,
         // wrapped so that a converged corrector whose result breaches a bound is
@@ -2279,8 +2421,8 @@ class SystemSolver
         // The clamp's derivative is zero below zero: d(anything)/du is zeroed
         // at every clamped point, so the Jacobian is that of the residual the
         // physics was actually evaluated for.
-        void zeroClampedDerivatives(PhysicsNodes const &nodes, GlobalStateMatrix &dSigma,
-                                    GlobalStateMatrix &dSource, GlobalStateMatrix &dAux) const;
+        void zeroClampedDerivatives(PhysicsNodes const &nodes, GlobalDerivativeArray &dSigma,
+                                    GlobalDerivativeArray &dSource, GlobalDerivativeArray &dAux) const;
         // Resolve the margins against the tolerances, and refuse what cannot
         // run with a bound. Called from initialize()'s unconditional part.
         void resolveBounds();
@@ -2304,7 +2446,7 @@ class SystemSolver
         struct AdjointParameterDerivatives
         {
             PhysicsNodes nodes;
-            GlobalStateMatrix dSigmadp, dSourcedp, dAuxdp;
+            GlobalDerivativeArray dSigmadp, dSourcedp, dAuxdp;
             std::vector<Matrix> dScalarGdp, dFieldRdp;
         };
         AdjointParameterDerivatives adjointParameterDerivatives();
@@ -2327,7 +2469,7 @@ class SystemSolver
         // the adjoint (at alpha = 0) apply one evaluation differently.
         struct FieldCouplingDerivatives
         {
-            GlobalStateMatrix dR{0}, dRdot{0};
+            FunctionalDerivativeArray dR{0}, dRdot{0};
             Matrix dRdpsi, dRddpsidt;
             std::vector<Matrix> A1;
             // A1's scalar rows, (nScalars, nField): dG_s/d(geometry) at the
@@ -2350,7 +2492,7 @@ class SystemSolver
         struct ScalarCouplingDerivatives
         {
             std::vector<Matrix> v;
-            GlobalStateMatrix dG{0}, dGdot{0};
+            FunctionalDerivativeArray dG{0}, dGdot{0};
             Matrix dGdGeometry;
         };
 
@@ -2369,7 +2511,7 @@ class SystemSolver
             std::vector<double> stateDot;
             Time t = 0.0;
             double alpha = 0.0;   // what the forward build applied; see applyFieldCoupling
-            GlobalStateMatrix dSigma{0}, dSource{0}, dAux{0};
+            GlobalDerivativeArray dSigma{0}, dSource{0}, dAux{0};
             FieldCouplingDerivatives field;
             ScalarCouplingDerivatives scalar;
             ReducedBlocks reduced;
@@ -2502,10 +2644,10 @@ class SystemSolver
         // is a different operator's. dSourceDot_vals is left empty unless some
         // variable declares sourceReadsTimeDerivatives.
         PhysicsNodes evaluatePhysicsDerivatives(DGSoln const &Y, DGSoln const &Ydot, Time tEval,
-                                                GlobalStateMatrix &dSigma_vals,
-                                                GlobalStateMatrix &dSource_vals,
-                                                GlobalStateMatrix &dAux_vals,
-                                                GlobalStateMatrix &dSourceDot_vals);
+                                                GlobalDerivativeArray &dSigma_vals,
+                                                GlobalDerivativeArray &dSource_vals,
+                                                GlobalDerivativeArray &dAux_vals,
+                                                GlobalDerivativeArray &dSourceDot_vals);
 
         // One cell's Jacobian block, [ sigma | q | u | aux ] by
         // [ sigma | q | u | aux ], from derivative blocks evaluatePhysicsDerivatives
@@ -2522,10 +2664,10 @@ class SystemSolver
         // evaluatePhysicsDerivatives leaves when no variable declares
         // sourceReadsTimeDerivatives -- contributes nothing and costs nothing.
         Matrix assembleCellMatrix(Index i, DGSoln const &Y,
-                                  GlobalStateMatrix &dSigma_vals,
-                                  GlobalStateMatrix &dSource_vals,
-                                  GlobalStateMatrix &dAux_vals,
-                                  GlobalStateMatrix &dSourceDot_vals, double alphaValue);
+                                  GlobalDerivativeArray &dSigma_vals,
+                                  GlobalDerivativeArray &dSource_vals,
+                                  GlobalDerivativeArray &dAux_vals,
+                                  GlobalDerivativeArray &dSourceDot_vals, double alphaValue);
 
         // Refuse a run whose effective mass matrix, X - (dS/d(udot)) M, is
         // singular, and warn about one that is close to it.
@@ -2546,8 +2688,16 @@ class SystemSolver
         // caller's storage rather than into the members, so that the adjoint can
         // assemble its own alpha = 0 copy from the same evaluation without
         // disturbing the forward solve's.
+        //
+        // `dSource` is the batched source derivative just evaluated at `nodes`
+        // (ComputePhysicsDerivatives' second record). Where a variable's record
+        // carries its per-point scalar block -- the default dSources fills it
+        // from dSources_dScalars, and a batched case may supply it directly --
+        // v is built from that; where it is empty, or `dSource` is null, the
+        // case is asked for dSources_dScalars point by point.
         ScalarCouplingDerivatives evaluateScalarCoupling(DGSoln const &Y, DGSoln const &Ydot,
-                                                         PhysicsNodes const &nodes, Time tEval);
+                                                         PhysicsNodes const &nodes, Time tEval,
+                                                         GlobalDerivativeArray const *dSource);
         void applyScalarCoupling(ScalarCouplingDerivatives const &d, double alphaValue,
                                  std::vector<DGSoln> &v_map, std::vector<DGSoln> &w_map,
                                  Matrix &N_out);
@@ -2714,29 +2864,6 @@ class SystemSolver
         void allocateScalarWorkVectors();
         void freeScalarWorkVectors();
 
-        // The whole Jacobian, densely, in the solution vector's own ordering:
-
-        // The central-difference step: cbrt(eps) scaled by |t|. That is the
-        // exponent that balances a *central* difference's truncation against its
-        // round-off; sqrt(eps) is the one-sided choice and costs 2.5 decimal
-        // places here. See the note on the definition.
-        static double timeDifferenceStep(Time tEval);
-
-        // dF/dt at fixed state, by central difference of residual() in t alone.
-        // This is the whole right-hand side of the algebraic-derivative solve, and
-        // it is the only place the explicit time dependence of the boundary data,
-        // the flux, the sources and the aux constraint enters -- none of which has
-        // an analytic derivative anywhere in the tree.
-        //
-        // Exactly zero, bit for bit, for an autonomous case: residual() is a
-        // function of t only through those, so the two evaluations return
-        // identical vectors rather than nearly identical ones.
-        //
-        // Puts RF_cellwise and L_global back at tEval however it returns -- both
-        // residual() calls leave them at tEval - h, and they are what the forward
-        // residual reads.
-        Vector differenceResidualInTime(Time tEval, double h);
-
         void NLqMat(Matrix &, DGSoln const &, Index);
         void NLuMat(Matrix &, DGSoln const &, Index);
         void NLphiMat(Matrix &, DGSoln const &, Index);
@@ -2782,7 +2909,12 @@ class SystemSolver
         // function for both schemes: the scalars do not enter the
         // postprocessing, so the superconvergent case needs no chain matrix,
         // only the star nodes and A9.
-        void dSources_dScalars_Mat(Matrix &, PhysicsNodes const &nodes, Index, Time);
+        //
+        // The nodal dS/dmu comes from `dSource[var]`'s per-point scalar block
+        // when it is filled, and from the pointwise hook otherwise; see
+        // evaluateScalarCoupling.
+        void dSources_dScalars_Mat(Matrix &, PhysicsNodes const &nodes,
+                                   GlobalDerivativeArray const *dSource, Index, Time);
 
         // d(sigma_hat_i, S_i, G_a)/d(geometry) at every physics node of the
         // grid: one (nGeom, nNodes) matrix per variable in `sigma` and
@@ -2851,7 +2983,7 @@ class SystemSolver
         void dPhi_Mat(Matrix &, std::vector<Eigen::Ref<Matrix>> const dX_dZ, DGSoln const &, Index );
 
         void dAux_Mat(Eigen::Ref<Matrix>, DGSoln const &, Index );
-        void dAux_Mat(Eigen::Ref<Matrix>, GlobalStateMatrix&, DGSoln const &, Index );
+        void dAux_Mat(Eigen::Ref<Matrix>, GlobalDerivativeArray&, DGSoln const &, Index );
 
         // Takes the nodal values of one dg/dZ, batched, and weights them. The
         // pointwise sibling that took a member-function pointer and integrated it
@@ -2871,8 +3003,13 @@ class SystemSolver
 
         double resNorm = 0.0; // Exclusively for unit testing purposes
 
-        double dt;
-        double t0, t, jt;
+        // Zero, which is t_initial's default, rather than left uninitialised: a
+        // SystemSolver built directly, as the unit tests build one, need not call
+        // setInitialTime, and setInitialConditions evaluates the boundary data at
+        // t0. An indeterminate t0 there made the initial condition NaN whenever
+        // the stack happened to hold one -- on one CI leg, now and then.
+        double dt = 0.0;
+        double t0 = 0.0, t = 0.0, jt = 0.0;
 
         // Really we should do init in the constructor and not need this flag. TODO
         bool initialised = false;
@@ -2907,8 +3044,60 @@ class SystemSolver
                 return effectiveBoundaryCondition(problem->upperBoundaryCondition(var));
         }
 
+        // A general end: one whose rows are TraceRow or FluxRow
+        // (SystemSpec.hpp). The static matrices hold only the rows' tau terms
+        // there -- a general row has a = b = d = 0, so initialiseMatrices and
+        // assembleTauBlocks assemble exactly `tau (u - lambda)` in its trace row,
+        // and L_global nothing -- and the rest is assembled from the state:
+        //
+        //   * residual: addBoundaryRows adds n Phi to a flux row, and replaces a
+        //     trace row with Psi;
+        //   * Jacobian: applyBoundaryRowJacobian adds n dPhi to the boundary
+        //     cell's CG_cellwise and H_jac_cellwise rows for that face, and
+        //     replaces a trace row's with dPsi/dlambda;
+        //   * dF/dt: addBoundaryRows with timeDerivative, from dc/dt or the hook.
+        //
+        // The cell rows see lambda through C and E as at any non-Dirichlet end.
+        struct BoundaryFace
+        {
+                Index cell;     // the boundary cell
+                Index face;     // index of the face's trace, 0 or nCells
+                Index side;     // the face's side of that cell: 0 lower, 1 upper
+                Position x;     // where it is
+                double normal;  // outward: -1 lower, +1 upper
+        };
+        BoundaryFace boundaryFace(BoundarySide side) const;
+        // The face State the rows are evaluated at (TransportSystem::BoundaryRows).
+        State boundaryFaceState(DGSoln const &Y, BoundarySide side, Time t) const;
+        // Every row at the end, from the coefficients or the hook: entries for
+        // variables whose row is not general are zero.
+        Vector boundaryRows(State const &face, BoundarySide side, Time t, bool timeDerivative) const;
+        BoundaryRowJacobian boundaryRowJacobian(State const &face, BoundarySide side, Time t) const;
+        void addBoundaryRows(DGSoln const &Y, Time t, DGSoln &res, bool timeDerivative = false) const;
+        void applyBoundaryRowJacobian(DGSoln const &Y, Time t);
+        // One end's rows written into one boundary cell's trace blocks, which
+        // are indexed as CG_cellwise and H_jac_cellwise are. Split out of
+        // applyBoundaryRowJacobian so the adjoint can apply the same rows to
+        // copies of its own: assembleAdjointOperator builds from a fresh
+        // evaluation and never runs updateMatricesForJacSolve, so the forward
+        // Jacobian's copies can hold another state's derivatives -- which for a
+        // row whose derivative depends on the state is a wrong gradient beside
+        // a correct G, the failure the "both or neither" rule exists to stop.
+        void addBoundaryRowJacobian(DGSoln const &Y, Time t, BoundarySide side,
+                                    Matrix &CG, Matrix &H) const;
+        // d(trace row)/dp for one variable's boundary datum, the factor that
+        // pairs with z_lambda in accumulateAdjointGradients. A Neumann or Mixed
+        // datum enters through L_global, a general end's through its own row;
+        // a Dirichlet one does not come here at all, it goes through F_p.
+        double boundaryRowDp(BoundarySide side, Index var, Index pIndex, Time t) const;
+        // Refuses an end whose rows leave a combination of traces undetermined,
+        // and warns of a linear one that is anti-dissipative. At the state the
+        // run starts from, since a hook row's derivative depends on it.
+        void checkBoundaryRows(DGSoln const &Y, Time t) const;
+
         // Text output is opt-in; netCDF is what a run produces by default.
         bool writeOutput = true;
+        bool writeGeometry = true;
         bool writeDatFile = false;
         bool writeDebugDatFiles = false;
 
@@ -2974,6 +3163,35 @@ class SystemSolver
         // The cached equilibrium if Y and t are the ones it was solved for, and
         // a new one -- solved, cached and returned -- if not.
         Equilibrium const &equilibriumAt(DGSoln const &Y, Time t);
+
+        // The equilibrium for a read outside the solve: the solve's own when it
+        // is at Y and t, otherwise one solved for these reads alone, warm-started
+        // from the solve's and cached apart from it. Output is written at
+        // states the solve never evaluated -- IDA's interpolated output times --
+        // and solving those into equilibriumCache would replace the solve's
+        // warm start, so a run would take different steps with output on than
+        // with it off. This way it takes the same ones, bit for bit.
+        Equilibrium const &outputEquilibriumAt(DGSoln const &Y, Time t);
+        EquilibriumCache outputEquilibriumCache;
+        long outputEquilibriumSolves = 0;
+
+        // MEQ's AS-4: offer the model a safe point to move its own mesh at.
+        //
+        // **Only from a safe point** -- an accepted step at an output time
+        // (Solver.cpp's march loop), or the start of a resumed steady slice
+        // (SteadyState.cpp). Never from a residual, a Jacobian build,
+        // IDACalcIC or KINSOL, so an adapt can never fall between a residual
+        // and the Jacobian that linearises it.
+        //
+        // Returns true when the mesh moved, and then the caller must also
+        // discard what *it* built on the old equilibrium: in a time march
+        // IDA's factorisation, through consistentAlgebraicDerivatives and
+        // IDAReInit; in a steady solve the kept Newton factorisation. What
+        // this function itself discards is everything the solver holds -- see
+        // its definition for why the cache is replaced rather than dropped.
+        bool adaptEquilibrium(DGSoln const &Y, Time t);
+        bool adaptEquilibriumAtSafePoints = false;
+        long equilibriumAdapts = 0;
 
         // The refusals setFieldModel and setEquilibriumModel share: a case that
         // reads no geometry, an output group colliding with a name the file
@@ -3120,7 +3338,7 @@ class SystemSolver
         // cell), as dkh(v, p * perCell + m): what the Jacobian chains d tau / dy
         // through.
         Matrix nodalKappaOverH(std::vector<Position> const &points,
-                               GlobalStateMatrix &dSigma_vals, Matrix *dkh = nullptr) const;
+                               GlobalDerivativeArray &dSigma_vals, Matrix *dkh = nullptr) const;
         // nodalKappaOverH at the state Y: one batched ComputePhysicsDerivatives on
         // the physics nodes.
         Matrix nodalKappaOverHAt(DGSoln const &Y, Time tEval);
@@ -3161,7 +3379,7 @@ class SystemSolver
         // difference in each component of the nodal state -- every node at once,
         // since kappa at a node depends only on that node's state.
         TauJacobian nodalTauJacobian(DGSoln const &Y, PhysicsNodes const &nodes,
-                                     GlobalStateMatrix &dSigma_vals, Matrix &kh, Time tEval);
+                                     GlobalDerivativeArray &dSigma_vals, Matrix &kh, Time tEval);
 
         // Set both copies of tau from Y, for a frozen tau. Under TauKappa::Nodal,
         // from the last Jacobian build's kappa when there is one.
@@ -3187,8 +3405,15 @@ class SystemSolver
         NetCDFIO nc_output;
         NetCDFIO restart_file;
         void initialiseNetCDF(std::string const &fname, size_t nOut);
-        void WriteTimeslice(double tNew);
+        // A slice stamped tLabel in the file, its geometry and diagnostics
+        // evaluated at tEval. The two differ only on a steady solve, whose
+        // slice is stamped STEADY_STATE_TIME and whose physics is at t0.
+        void WriteTimeslice(double tLabel, Time tEval);
         void WriteRestartFile(std::string const &fname, N_Vector const &Y, N_Vector const &dYdt, size_t nOut);
+        // The equilibrium model's own restart data, beside the file above:
+        // <base>.restart.<model name lowercased>.nc. Nothing without a model,
+        // and nothing from a model that has never solved. See its definition.
+        void writeModelRestart(std::string const &baseName);
         void WriteAdjoints();
 
         // The field model's own netCDF group: one time series per FieldDOF, one
@@ -3200,7 +3425,7 @@ class SystemSolver
         // Both take the file, because the same group is written to <stem>.nc and
         // to <stem>.restart.nc, and both take the time, because geometry is a
         // function of (psi, x, t) and the two files are written at different
-        // times: the t0 slice against t0, a timeslice against its own tNew, the
+        // times: the t0 slice against t0, a timeslice against its own tEval, the
         // restart file against the time the run reached.
         void initialiseFieldOutput(NetCDFIO &file, Time tEval);
         void writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval);
@@ -3219,12 +3444,24 @@ class SystemSolver
         bool restartWasProjected = false;
         double initial_residual_norm = std::numeric_limits<double>::quiet_NaN();
         bool calcICRan = false;
-        // What IDA had counted when initialize() handed it the consistent
-        // algebraic derivatives: IDAReInit clears IDA's counters, so without
-        // these the run's totals -- and anything asking whether IDACalcIC did
-        // any work -- would leave out the IDACalcIC that ran before it.
+        // What IDA had counted before each IDAReInit: IDAReInit clears IDA's
+        // counters, so without these the run's totals -- and anything asking
+        // whether IDACalcIC did any work -- would leave out the IDACalcIC that
+        // ran before the first one, and every segment before the last.
+        //
+        // There used to be exactly one reinit in a run, at t0, and these were
+        // assigned rather than added, which is the same thing from zero. An
+        // equilibrium that adapts reinitialises at every output time it moves
+        // the mesh at, so they are accumulated now, through
+        // accumulateCountersForReinit(), and the step count is carried too --
+        // it never was, so a second reinit would have reported only the steps
+        // since the last one as the run's total.
+        long idaStepsBeforeReinit = 0;
         long idaResidualEvalsBeforeReinit = 0;
         long idaJacobianSetupsBeforeReinit = 0;
+        // Add what IDA has counted so far to the three above. Call immediately
+        // before IDAReInit, never after: IDAReInit is what zeroes them.
+        void accumulateCountersForReinit();
         double steady_state_tol = 1e-3;
 
 #ifdef PHYSICS_DEBUG
