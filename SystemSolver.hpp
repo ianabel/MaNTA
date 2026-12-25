@@ -5,6 +5,7 @@
 #include <sundials/sundials_nonlinearsolver.h>
 #include <sundials/sundials_types.h>		/* defs of sunrealtype, sunindextype  */
 #include <nvector/nvector_serial.h>
+#include <algorithm>
 #include <exception>
 #include <stdexcept>
 #include <filesystem>
@@ -176,6 +177,32 @@ class SystemSolver
         enum class BoundCheck { Nodal, WholeCell };
         void setBoundCheck(BoundCheck c) { boundCheck = c; };
         BoundCheck getBoundCheck() const { return boundCheck; };
+
+        // The fraction-to-the-boundary rule of the NewtonStep loop: a Newton
+        // correction may cover at most the fraction tau of the distance from
+        // the iterate to a bounded variable's limit, at every value the bound
+        // is checked at, and the whole correction is scaled to fit. tau = 1
+        // turns the rule off and leaves refusal alone. In (0, 1].
+        void setBoundStepFraction(double tau)
+        {
+            if (!(tau > 0.0 && tau <= 1.0))
+                throw std::invalid_argument("BoundStepFraction must be in (0, 1].");
+            boundStepFraction = tau;
+        };
+        double getBoundStepFraction() const { return boundStepFraction; };
+
+        // The largest lambda in [0, 1] for which U + lambda D leaves each
+        // checked value of a bounded variable at least (1 - tau) of its present
+        // distance to the limit: tau (v - l) / (-d) over the values that D
+        // lowers, the nodal values or u* being linear in the state. Under
+        // WholeCell the minimum of each cell's interpolant is held to the same
+        // rule, by halving lambda; that minimum is concave in lambda, so the
+        // lambdas it admits are an interval from zero and one cell's halving
+        // never undoes another's. A value already at or past its limit, or a NaN,
+        // sets nothing: refusal deals with those. 1 when no variable is bounded
+        // or tau = 1.
+        double boundStepFactor(DGSoln const &U, DGSoln const &D) const;
+        bool boundStepRuleActive() const { return !boundedVars.empty() && boundStepFraction < 1.0; };
 
         // A breach, the worst one in the state it was found in: variable, place
         // and amount. `limit` is eps for a Positive variable (which needs
@@ -555,6 +582,10 @@ class SystemSolver
             long jacBuilds = 0;     // updateMatricesForJacSolve calls, this step
             long jacSolves = 0;     // solveJacEq calls, this step
             long limitedCorrections = 0; // correction components clipped (maxNewtonStep), this step
+            // NewtonStep only: corrections the fraction-to-the-boundary rule
+            // scaled down (BoundStepFraction), and the smallest factor applied.
+            long shortenedSteps = 0;
+            double smallestStepFactor = 1.0;
 
             // NewtonStep only. A step is one SUNNonlinSol solve; `undamped` marks
             // one taken at dt = infinity, the only kind that can end the solve.
@@ -604,6 +635,8 @@ class SystemSolver
             long jacBuilds = 0;     // updateMatricesForJacSolve calls
             long jacSolves = 0;     // solveJacEq calls
             long limitedCorrections = 0; // correction components clipped (maxNewtonStep)
+            long shortenedSteps = 0;     // corrections scaled by BoundStepFraction (NewtonStep)
+            double smallestStepFactor = 1.0; // ... and the smallest factor among them
 
             // The last undamped Newton correction, as NewtonStep tests it: its
             // WRMS norm in the error weights, and ss times that. A NewtonStep
@@ -639,6 +672,8 @@ class SystemSolver
                 kinFuncEvals += s.kinFuncEvals;
                 kinJacEvals += s.kinJacEvals;
                 limitedCorrections += s.limitedCorrections;
+                shortenedSteps += s.shortenedSteps;
+                smallestStepFactor = std::min(smallestStepFactor, s.smallestStepFactor);
             }
         };
         void readKinStats(SteadyStepStats &s) const;
@@ -896,6 +931,9 @@ class SystemSolver
         int nlsLSetup();
         int nlsLSolve(N_Vector b);
         int nlsConvTest(SUNNonlinearSolver NLS, N_Vector del, double tol, N_Vector ewt);
+        // maxNewtonStep, then the fraction-to-the-boundary rule, on the
+        // correction in nlsTmp; sets nlsStepModified when either acted.
+        void guardNewtonCorrection();
 
         // The merit function the whole steady solve is measured against: the
         // *undamped* residual at the current Y, so it does not vanish simply by
@@ -2159,6 +2197,13 @@ class SystemSolver
         // SuppressAlgebraicError was set explicitly.
         double errorWeightedNorm(N_Vector v, N_Vector ewt) const;
 
+        // A Newton correction expressed in the error weights `ewt`, and the
+        // cosine of the angle between two such corrections. The reversal
+        // safeguard in steadyNewtonSolve compares successive corrections this
+        // way, so which way round the weights go is the whole content of it.
+        static void stepInErrorWeights(N_Vector ycor, N_Vector ewt, N_Vector out);
+        static double cosineBetween(N_Vector a, N_Vector b);
+
         SUNNonlinearSolver steadyNLS = nullptr;
         N_Vector nlsYcor = nullptr; // the correction SUNNonlinSol iterates on
         N_Vector nlsU = nullptr;    // uPrev + ycor: the state Sys last evaluated
@@ -2170,6 +2215,23 @@ class SystemSolver
         double nlsSS = 20.0;
         double nlsOldNorm = 0.0;
         double nlsPrevNorm = 0.0;
+        // The iteration the rate estimate is measured from: 0, or the first
+        // whole correction after one that maxNewtonStep or the bound rule
+        // modified, whose norm says nothing about the iteration's rate.
+        int nlsRateBase = 0;
+        bool nlsRateValid = false;
+        // Set by nlsLSolve when it clipped or scaled this iteration's
+        // correction, with the norm the correction had before: such a
+        // correction is not the distance to the solution, so the test must not
+        // converge on it.
+        bool nlsStepModified = false;
+        double nlsFullNorm = std::numeric_limits<double>::quiet_NaN();
+        // The fraction-to-the-boundary rule: tau, the corrections it scaled
+        // (monotonic, like nLimitedCorrections) and the smallest factor since
+        // the current continuation step began.
+        double boundStepFraction = 0.9;
+        long nShortenedSteps = 0;
+        double nlsMinStepFactor = 1.0;
         bool nlsStrictDivergence = false;
         // A damped continuation step is one Newton iteration, accepted as it
         // stands (Kelley and Keyes's pseudo-transient continuation): the test
