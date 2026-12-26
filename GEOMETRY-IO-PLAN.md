@@ -33,8 +33,8 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | step | what | state |
 |---|---|---|
 | 0 | steady-state output time; output failures masking solver failures | **built**, PR #103 |
-| 1 | the geometry plan: every point set announced to the source in advance | design |
-| 2 | geometry output: one batched call per write, off the run's cache, slots selectable | design |
+| 1 | the geometry plan: every point set announced to the source in advance | design; planned task by task in `GEOMETRY-OUTPUT-PLAN.md` |
+| 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **half built** by `477f96d` (2026-12-03), two days after this was written and without reference to it: the batched call, the separate output cache and `WriteGeometry` are on `main`. `OutputGeometry`, slot selection and the fill-value guard are not. `GEOMETRY-OUTPUT-PLAN.md` §1 has the full accounting, **and D2 and §1.1 below should be read through it** |
 | 3 | a geometry source's own output group | design |
 | 4 | declared case outputs, handed geometry | design |
 | 5 | initial state with geometry (two-stage) | design |
@@ -43,13 +43,21 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 8 | the transposed boundary coupling, for adjoints | design |
 
 Steps 0-2 fix the immediate failure: a coupled run with output on fails at its
-first write. Steps 5 and 6 are what the mirror case needs for its physics.
+first write. **That failure is still live at `main` 110af91** -- `477f96d` made
+it one refused call a slice instead of 103,243, which is the same refusal -- and
+only step 1's announcement fixes it. Steps 5 and 6 are what the mirror case needs
+for its physics.
 
 ---
 
 ## 1. The problem
 
 ### 1.1 Output fails, and is expensive when it does not
+
+> **Stale in part since `477f96d` (2026-12-03).** The call count below, the
+> warm-start defect and "there is no switch" are all answered on `main`; the
+> refusal is not. `GEOMETRY-OUTPUT-PLAN.md` §1 says which is which, and is the
+> authority where this section and the code disagree.
 
 `initialiseFieldOutput` and `writeFieldTimeslice` (`NetCDFIO.cpp:244-300`)
 write each geometry slot as a variable on the output grid, `OutputPoints`
