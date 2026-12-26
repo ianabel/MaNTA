@@ -253,10 +253,13 @@ void SystemSolver::initialiseNetCDF(std::string const &NetcdfOutputFile, size_t 
 //
 // The group, its label and the geometry slots come from whichever source of
 // geometry is attached; only a field model has DOFs to write. Geometry is read
-// through geometryAt on `y` at every output point at once: one Geometry call a
-// slice, on the solve's equilibrium when it is at this state and on one solved
-// for the output otherwise (outputEquilibriumAt). Without writeGeometry the
-// slots are left out and nothing is asked of the model.
+// through geometryForOutput on `y` -- one OutputGeometry call a written state,
+// at every chosen slot and every output point together, cached per state and
+// grid so the last slice and the restart file share it, and on the solve's
+// equilibrium when it is at this state or on one solved for the output
+// otherwise (outputEquilibriumAt). Without writeGeometry the slots are left
+// out and nothing is asked of the model; GeometryOutputSlots chooses among
+// them, and a slot left out is not asked for either.
 namespace
 {
 struct FieldOutputSpec

@@ -633,6 +633,12 @@ The solver holds the answer as a **cache, not as unknowns**:
   makes for the failure paths. The solution is not optional; the output is.
   A model that cannot serve the output grid costs its user fill values in one
   group of one file, not a solve.
+
+  The guard covers the *model's* slots. A case's own ``writeDiagnostics`` reads
+  geometry at the output points too, through the pointwise provider it is
+  handed, and a refusal there is the case's own error and still ends the run.
+  That is the reason the output grid is announced at all: a source that honours
+  the plan has no occasion to refuse.
 * **No adjoint** is solved through it, and a run asking for one -- or for the
   ``"Objective"`` steady test, which needs one -- is refused. A gradient with
   the field frozen would be wrong by the field's share: a third of the

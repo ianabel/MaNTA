@@ -1060,6 +1060,11 @@ What follows is the proposal as written.
 
 ### Step 7. Neumann and Mixed data with geometry at tiers 1 and 2
 
+> **Superseded by `BOUNDARY-CONDITIONS-PLAN.md` D7.** That plan's step 6 does
+> this work, on its own general-boundary primitive rather than on this one.
+> Steps 6 and 8 here are unchanged by it.
+
+
 * A trace-row coupling block, carried through the condensation and every
   coupled solve.
 * Tests: the step-6 tests with a Neumann end, and a Mixed end with `a != 0`, at
@@ -1167,6 +1172,14 @@ timing race.
    the solver's nodes?** The nodes cost MEQ nothing, since those lines are
    served anyway. The output grid matches every transport profile's axis, and
    costs one extraction pass per slice. Or both, behind a key.
+
+   **Settled by building D2's recommendation** (`GEOMETRY-OUTPUT-PLAN.md`
+   task 4): the output grid, in one `OutputGeometry` call a written state, at
+   the slots `GeometryOutputSlots` chooses — so the pass costs the slots that
+   are read and no others, and a model that cannot serve the grid at all gets
+   fill values rather than a failed run. The nodes are not written; nothing
+   asked for them, and the question can be reopened as a key if something
+   does.
 2. **Should `AtOutput` points be extracted on every `Solve`** (cheap output,
    costlier residuals) **or only at output?** That is MEQ's choice. The plan
    carries the information either way; say if MaNTA should have a preference.
@@ -1195,6 +1208,20 @@ timing race.
 ## 9. Found while reading
 
 Broken or inconsistent now, independent of this design:
+
+0. **`printOnNodes` solves an equilibrium at the residual vector.** In a
+   `PHYSICS_DEBUG` build, `.dydt.dat` and `.res.dat` are written by
+   `printOnNodes(out, t, res)` / `(out, t, dYdt)`
+   (`Solver.cpp:625, 631, 1329, 1330, 1358, 1363`), and it calls
+   `evaluateGeometry` on that vector as if it were a state
+   (`SystemSolver.cpp`, `printOnNodes`). So MaNTA asks the model to solve an
+   equilibrium at a residual, prints geometry from the answer, **and leaves it
+   in `equilibriumCache`** — the next real lookup then misses and warm-starts
+   from nonsense. Debug-only and older than this design; found by the review of
+   `GEOMETRY-OUTPUT-PLAN.md`, and left alone there because fixing it means
+   deciding what geometry a residual print should show. The geometry plan does
+   announce those points, so a model that honours the plan is not *refused*;
+   it is merely asked something meaningless.
 
 1. **Steady output evaluates geometry and diagnostics at `t = 1`.**
    * `WriteTimeslice(STEADY_STATE_TIME)` (`Solver.cpp:1186, 1375`) passes the

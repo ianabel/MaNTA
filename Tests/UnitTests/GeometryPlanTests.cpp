@@ -181,6 +181,12 @@ struct Options
     // exercises the output path does.
     bool writeOutput = true;
     bool faceTau = false;
+    // Tier 1: the equilibrium coupled through its response, which adds the
+    // coupling points to the plan.
+    bool reduced = false;
+    // Only a PHYSICS_DEBUG build acts on it, and then printOnNodes evaluates
+    // geometry at the basis nodes.
+    bool writeDebugDatFiles = false;
 };
 
 EquilibriumRun makeEquilibriumRun(Options o = {})
@@ -192,7 +198,8 @@ EquilibriumRun makeEquilibriumRun(Options o = {})
     r.sys = std::make_unique<SystemSolver>(*r.grid, k, r.problem.get());
     SystemSolver &sys = *r.sys;
     sys.setTau(1.0);
-    sys.setEquilibriumModel(r.model);
+    sys.setEquilibriumModel(r.model, o.reduced ? SystemSolver::EquilibriumCoupling::Reduced
+                                               : SystemSolver::EquilibriumCoupling::Consistent);
     sys.resetCoeffs();
     sys.setInputFile("geometry_plan");
     sys.setOutputCadence(0.5);
@@ -202,6 +209,7 @@ EquilibriumRun makeEquilibriumRun(Options o = {})
     sys.setTolerances({1e-10}, 1e-8);
     sys.setWriteOutput(o.writeOutput);
     sys.setWriteDatFile(false);
+    sys.setWriteDebugDatFiles(o.writeDebugDatFiles);
     sys.setSuperconvergent(o.superconvergent);
     sys.setWriteGeometry(o.writeGeometry);
     if (o.faceTau)
@@ -465,6 +473,10 @@ BOOST_AUTO_TEST_CASE(every_geometry_call_is_announced)
             for (bool writeOutput : {false, true})
                 for (bool steady : {false, true})
                 {
+                    // WriteDebugDatFiles is on throughout: in a PHYSICS_DEBUG
+                    // build it adds printOnNodes' basis-node evaluation, which
+                    // nothing else in the matrix reaches, and in an ordinary
+                    // build it changes nothing.
                     const std::string label =
                         std::string("tier 0") + (superconvergent ? " sc" : "") +
                         (faceTau ? " faceTau" : "") + (writeOutput ? " output" : "") +
@@ -473,7 +485,8 @@ BOOST_AUTO_TEST_CASE(every_geometry_call_is_announced)
                     EquilibriumRun r = makeEquilibriumRun({.superconvergent = superconvergent,
                                                            .steady = steady,
                                                            .writeOutput = writeOutput,
-                                                           .faceTau = faceTau});
+                                                           .faceTau = faceTau,
+                                                           .writeDebugDatFiles = true});
                     const GeometryPlan plan = r.sys->geometryPlan();
                     {
                         CapturedOutput quiet;
@@ -481,6 +494,23 @@ BOOST_AUTO_TEST_CASE(every_geometry_call_is_announced)
                     }
                     checkEveryAskIsAnnounced(plan, r.model->asked, label);
                 }
+}
+
+// Tier 1 adds the coupling points, which no other configuration reaches: the
+// response is differenced, so the model is asked at the input points as well as
+// the geometry points, and the plan has to say so.
+BOOST_AUTO_TEST_CASE(a_reduced_equilibrium_is_asked_only_where_the_plan_says)
+{
+    for (bool superconvergent : {false, true})
+    {
+        EquilibriumRun r = makeEquilibriumRun({.superconvergent = superconvergent, .reduced = true});
+        const GeometryPlan plan = r.sys->geometryPlan();
+        {
+            CapturedOutput quiet;
+            r.sys->runSolver(0.1);
+        }
+        checkEveryAskIsAnnounced(plan, r.model->asked, superconvergent ? "tier 1 sc" : "tier 1");
+    }
 }
 
 // The same, at tier 2, where geometry is a function of psi and the solver asks
@@ -514,6 +544,19 @@ BOOST_AUTO_TEST_CASE(a_field_model_is_asked_only_where_the_plan_says)
         BOOST_TEST_REQUIRE(model->plans.size() == 1u);
         checkEveryAskIsAnnounced(plan, model->asked,
                                  superconvergent ? "tier 2 sc" : "tier 2");
+
+        // And the output cache's key covers psi. A field model's geometry is a
+        // function of psi alone, which lives past lambda and the scalars: a key
+        // built from the cell blocks -- the right key for an equilibrium, and
+        // the tempting one to copy -- would exclude the whole of what the
+        // answer depends on, and two writes at one time would silently share
+        // the first one's geometry.
+        const std::vector<Position> pts{0.25, 0.75};
+        const Matrix before = sys.geometryForOutput(sys.yJac, 0.1, pts);
+        sys.yJac.Field(0) += 1.0;
+        const Matrix after = sys.geometryForOutput(sys.yJac, 0.1, pts);
+        BOOST_TEST((before - after).cwiseAbs().maxCoeff() > 0.0,
+                   "the output geometry did not change when psi did");
     }
 }
 

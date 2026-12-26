@@ -1191,15 +1191,15 @@ class SystemSolver
         // rather than by a formula for them.
         EvaluationPlan evaluationPlanFor(Grid const &grid, unsigned int k) const;
 
-        // Where the *source* of geometry is asked, as the two plans above say
-        // where the case is. Built from the same discretisation, so the two
-        // agree on the nodes by construction rather than by two copies of the
-        // arithmetic. Empty when no field or equilibrium model is attached.
         // The geometry slots to write, by name, overriding the spec's own
         // choice. An empty vector writes none.
         void setGeometryOutputSlots(std::vector<std::string> names) { geometryOutputSlotNames = std::move(names); }
         std::vector<Index> const &getGeometryOutputSlots() const { return geometryOutputSlots; }
 
+        // Where the *source* of geometry is asked, as the two plans above say
+        // where the case is. Built from the same discretisation, so the two
+        // agree on the nodes by construction rather than by two copies of the
+        // arithmetic. Empty when no field or equilibrium model is attached.
         GeometryPlan geometryPlan() const { return geometryPlanFor(grid, k); }
         GeometryPlan geometryPlanFor(Grid const &grid, unsigned int k) const;
 
@@ -3523,7 +3523,11 @@ class SystemSolver
 
         std::filesystem::path inputFilePath;
         double dt0 = 0.0; // initial dt for CalcIC
-        int nOut;
+        // ConfigSchema's OutputPoints default. Given one because geometryPlan()
+        // is public and reads it, so a caller that asks a freshly built solver
+        // for its plan before setNOutput would otherwise read an indeterminate
+        // value.
+        int nOut = 301;
         double min_step_size;
 
         int getErrorWeights( N_Vector y, N_Vector ewt );

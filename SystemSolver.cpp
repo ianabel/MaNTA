@@ -1,4 +1,3 @@
-#include "ConfigSchema.hpp"
 #include "SystemSolver.hpp"
 #include "util/ParallelFor.hpp"
 #include <sundials/sundials_nvector.h>
@@ -12,12 +11,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <numeric>
 #include <exception>
 #include <format>
 #include <ostream>
 #include <print>
 
+#include "ConfigSchema.hpp"
 #include "FieldModel.hpp"
 #include "EquilibriumModel.hpp"
 #include "State.hpp"
@@ -330,6 +329,7 @@ void SystemSolver::setEquilibriumModel(std::shared_ptr<EquilibriumModel> model, 
     nGeom = equilibriumModel ? equilibriumModel->nGeometry() : (fieldModel ? fieldModel->nGeometry() : 0);
     equilibriumCache = {};
     outputEquilibriumCache = {};
+    outputGeometryCache = {};
 }
 
 // See the declaration. The input is compared byte for byte, not to a tolerance:
@@ -435,6 +435,7 @@ bool SystemSolver::adaptEquilibrium(DGSoln const &Y, Time t)
 
     equilibriumCache = std::move(adapted);
     outputEquilibriumCache = {};
+    outputGeometryCache = {};
     reducedBlocks = {};
     // Every other holder of the equilibrium just superseded, and for the same
     // reason: each is keyed on the state's bytes with no mesh generation in the
@@ -490,9 +491,6 @@ Matrix SystemSolver::geometryAt(DGSoln const &Y, std::vector<Position> const &po
     return g;
 }
 
-// See the declaration. One call a written state, through the hook a model may
-// override to serve points it never solved at, and off the output equilibrium
-// so that writing cannot move the run.
 // See the declaration. Called from initialize(), where the model is attached
 // and the configuration is in: a name that matches nothing is refused there,
 // before a step is taken, rather than at the first write.
@@ -530,13 +528,23 @@ void SystemSolver::resolveGeometryOutputSlots()
     }
 }
 
+// See the declaration. One call a written state, through the hook a model may
+// override to serve points it never solved at, and off the output equilibrium
+// so that writing cannot move the run.
 Matrix const &SystemSolver::geometryForOutput(DGSoln const &Y, Time t,
                                               std::vector<Position> const &points)
 {
-    const size_t n = static_cast<size_t>(nCells) * static_cast<size_t>((3 * nVars + nAux) * (k + 1));
+    if (Y.data() == nullptr)
+        throw std::logic_error("geometryForOutput: the state has no memory mapped, so it cannot key the cache");
+
+    // The whole vector, not the cell blocks: unlike an equilibrium, which is a
+    // function of geometryInputAt and so of the cell blocks alone, a field
+    // model's geometry is a function of psi -- which lives past lambda and the
+    // scalars, outside any shorter key. getDoF() is the one authority on that
+    // length (CLAUDE.md), and keying on all of it costs one memcmp a write.
+    const size_t n = static_cast<size_t>(Y.getDoF());
     if (outputGeometryCache.valid && outputGeometryCache.t == t &&
         outputGeometryCache.points == points && outputGeometryCache.input.size() == n &&
-        Y.data() != nullptr &&
         std::memcmp(outputGeometryCache.input.data(), Y.data(), n * sizeof(double)) == 0)
         return outputGeometryCache.g;
 
@@ -1086,8 +1094,15 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
     //
     // geometryInputAt, which an equilibrium model is handed as its own input,
     // evaluates no geometry at all: it is evalOnNodes with the scalars dropped.
-    if (superconvergent && nScalars > 0)
-        add(GeometryCadence::EverySolve, "scalarStatesAt(): the basis nodes, for the scalar constraints",
+    //  * printOnNodes(): the same nodes again, unconditionally, when a
+    //    PHYSICS_DEBUG build is asked for the .dydt.dat and .res.dat files.
+    //    physics_debug is a compile-time constant and WriteDebugDatFiles is a
+    //    key, so the plan stays a function of the configuration. (debugDat
+    //    itself is not readable here: initialize() computes it after the plan
+    //    is delivered.)
+    if (superconvergent && (nScalars > 0 || (physics_debug && writeDebugDatFiles)))
+        add(GeometryCadence::EverySolve,
+            "scalarStatesAt() and, in a PHYSICS_DEBUG build, printOnNodes(): the basis nodes",
             basisNodes);
 
     // faceStates(): both faces of every cell, one-sided, so each interior face
