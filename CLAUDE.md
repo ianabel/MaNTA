@@ -112,8 +112,9 @@ cost real time here, and none of them announces itself.
   commit and `git merge-base --is-ancestor origin/main HEAD`.
 
 * **`git add -A` sweeps up untracked local files.** `.gitignore` covers `build/`,
-  `build-*/` and run output (`*.nc`, `*.dat`), but not the machine-local files
-  that accumulate in a working tree — `Makefile.local` is one. Stage by name.
+  `build-*/`, run output (`*.nc`, `*.dat`) and the machine-local build settings
+  (`CMakeUserPresets.json`, `/Makefile.local`), but it cannot anticipate every
+  scratch file a working tree accumulates. Stage by name.
 
 * **A conflict resolved by splicing strings damages prose in ways nothing
   compiles.** Two reached `main` that way: a `Solver.cpp` comment joined
