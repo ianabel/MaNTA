@@ -8,6 +8,10 @@ Tests/UnitTests/UnitTests
 *.nc
 !*.ref.nc
 CMakeUserPresets.json
+# Machine-local build settings, like CMakeUserPresets.json above: written per
+# checkout, never committed. Anchored with a leading slash for the reason given
+# under "Local scratch" below -- an unanchored pattern matches at every depth.
+/Makefile.local
 *.o
 *.so
 sundials/
