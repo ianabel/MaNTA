@@ -1,16 +1,19 @@
 # Geometry in the initial, boundary and output hooks — design
 
-A plan, not a description of the code: **step 0 is built, steps 1-8 are not.**
-Written 2026-12-01 against `main` at b3f4ba8 (PR #102, scalars beside geometry,
-just merged), from reading the code only. Step 0 was built the next day, in
-PR #103 (b3fb22d, "Evaluate a steady slice at t0; keep a failed run's own
-error"), before this plan reached `main`; §5 records what it took and where its
-tests are. Nothing else here has been built since, which was checked against
-`main` at 89c6a0d on 2026-12-25: `GeometryPlan`, `geometryPlan()`,
-`prepareGeometry`, `OutputGeometry` and declared case outputs are all absent. No build, test or run was made for it, so
-**nothing below is measured**. Every "costs N calls" is arithmetic from the
-code. Every claim that something changes or does not change a run is a
-prediction that its step's tests must confirm before it is trusted.
+A plan, not a description of the code: **steps 0-2 are built, steps 3-8 are
+not.** Written 2026-12-01 against `main` at b3f4ba8 (PR #102, scalars beside
+geometry, just merged), from reading the code only. Step 0 was built the next
+day, in PR #103 (b3fb22d), before this plan reached `main`; §5 records what it
+took. Steps 1 and 2 were built on 2026-12-26 in PR #136, whose own plan
+(`GEOMETRY-OUTPUT-PLAN.md`) records what that took and the four corrections its
+tests forced.
+
+**Steps 3-8 were never built and nothing in them is measured.** Every "costs N
+calls" in them is arithmetic from the code as it stood on 2026-12-01, and
+PR #136 moved some of that code: **§10 is the survey of this file against the
+code of 2026-12-26**, and is the authority wherever this file and §10 disagree.
+Every claim that something changes or does not change a run is a prediction that
+its step's tests must confirm before it is trusted.
 
 Ian's request, 2026-12-01:
 
@@ -42,10 +45,15 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | design |
 | 8 | the transposed boundary coupling, for adjoints | design |
 
-Steps 0-2 fix the immediate failure: a coupled run with output on fails at its
-first write. **That failure is still live at `main` 110af91** -- `477f96d` made
-it one refused call a slice instead of 103,243, which is the same refusal -- and
-only step 1's announcement fixes it. Steps 5 and 6 are what the mirror case needs
+Steps 0-2 fixed the immediate failure: a coupled run with output on failed at
+its first write. **That failure was live until PR #136 merged on 2026-12-26**
+-- `477f96d` had made it one refused call a slice instead of 103,243, which is
+the same refusal -- and step 1's announcement is what fixed it.
+
+A residue survives: a C++ case deriving from `AutodiffTransportSystem` with
+`nAux > 0` still makes `nAux x nOut` single-point, all-slot `Geometry` calls on
+every write, through `fillGeometry` and the pointwise provider. Step 4's batched
+`outputSlice()` is what removes it. Steps 5 and 6 are what the mirror case needs
 for its physics.
 
 ---
@@ -492,7 +500,14 @@ For an algebraic `psi` it is as good as `psi0`, because `IDACalcIC` holds
     converge.
 
   It is a cheap *addition* on top of D5 (iterate from `eq0` rather than from
-  vacuum, default 0 passes). Q4 asks whether to build it.
+  vacuum, default 0 passes). Q4 asked whether to build it.
+
+  **Reversed by Ian's ruling of 2026-12-26 (§8 Q4): build it, as the opt-in
+  branch.** The three problems above stand and are not answered -- they are why
+  the loop is opt-in, why a steady solve takes no passes, and why it ships beside
+  a measurement of the gap it is meant to close. What changes is the default: a
+  case gives `u0` in its evolved variables with no geometry at all, and only a
+  case that states `n_i` instead of `V'<n_i>` asks for passes.
 * *Geometry in the pointwise hooks at the Gauss points.* That is 30 points a
   cell, which MEQ refuses, and it costs `3 nVars x 30 nCells x (k + 1)` Python
   calls. Interpolating geometry onto them is the same objection as in D1.
@@ -996,6 +1011,19 @@ What follows is the proposal as written.
   formed, the derived `q0`, the plan sites (`OncePerRun`, basis nodes), the
   info line measuring `eq0` against `Solve(u0)`, the trampolines, and
   `manta.jax`.
+* **The opt-in Picard loop** (§8 Q4): the spec flag a case sets to state its
+  profiles instead of its contents, `InitialGeometryIterations`, the convergence
+  and no-contraction tests in the run's WRMS norm, the warning path, the
+  pass counter reset in `initialize()`'s unconditional part, and no passes on a
+  steady solve. The plan must announce the **upper bound** on the basis-node
+  extraction: how many passes a run takes is a function of the run, which a plan
+  may not be, so a run that converges in one pass announces points it asks for
+  once.
+* **The restart warm start** (§8 Q3), through `WriteRestart`: the missing
+  reader, the same pair on `FieldModel`, and the `writesRestart` gate split so
+  that the save is unconditional while the equilibrium-at-the-restart-state cost
+  stays gated. The Python chain -- trampoline, binding, `.pyi`,
+  `__init__.py` -- is named here because its failure is silent.
 * Tests:
   * `the_initial_state_is_formed_on_the_initial_equilibrium`. A fixture model
     whose `InitialEquilibrium` from a profile `p(x)` gives `V'(x)` in closed
@@ -1072,6 +1100,16 @@ What follows is the proposal as written.
   the negative control.
 
 ### Step 8. The transposed boundary coupling
+
+> **Ships in step 6's PR, not its own** (survey, §10.1). Not because the
+> both-or-neither rule forces it -- a refusal would be legal, and there is
+> precedent at three points -- but because `assembleAdjointOperator` rebuilds
+> `A1` from the forward blocks at `alpha = 0` and transposes wholesale. Put the
+> Dirichlet geometry term where it naturally goes, in `A1_cellwise` and `A_g`,
+> and the transposition arrives free; shipping a refusal instead means writing
+> it, testing it at three points, then deleting it. Keep the refusal only as the
+> fallback: if the term turns out not to fit those blocks, step 8 is a real
+> transposition and the two are genuinely separable.
 
 * `A1^T` boundary entries and `A_g^T` face columns in
   `assembleAdjointOperator`, materialised so a test can zero them. The step-6
@@ -1181,21 +1219,124 @@ timing race.
    asked for them, and the question can be reopened as a key if something
    does.
 2. **Should `AtOutput` points be extracted on every `Solve`** (cheap output,
-   costlier residuals) **or only at output?** That is MEQ's choice. The plan
-   carries the information either way; say if MaNTA should have a preference.
-3. **Restart warm start.** Should an equilibrium model persist its warm start in
-   the restart file (`saveWarmStart(ModelOutput&)` /
-   `loadWarmStart(NcGroup)`), so a restart's first `Solve` is not a cold
-   content-driven one? The stage-3 note is the reason to suspect MEQ needs it.
+   costlier residuals) **or only at output?**
+
+   **Settled, 2026-12-26: only at output.** That is also what PR #136 built --
+   `geometryForOutput` is reached from the two writers and nowhere else -- so the
+   decision and the code already agree. A model may still extract them earlier if
+   it wants to; the plan carries the information either way.
+3. **Restart warm start.** Should an equilibrium model persist its warm start,
+   so a restart's first `Solve` is not a cold content-driven one? The stage-3
+   note is the reason to suspect MEQ needs it.
+
+   **Settled, 2026-12-26: yes, in step 5's scope, through the `WriteRestart`
+   hook that already exists** -- not a new `saveWarmStart`/`loadWarmStart` pair,
+   and not a second file. Ian's ruling: the geometry model exposes a "save state
+   so we can restart" function; every model exposes it; one capable of efficient
+   cold starts may leave it a no-op. `WriteRestart` already is that function, and
+   its default comment already says exactly that.
+
+   Three things are missing, and they are step 5's work:
+
+   * **There is no reader.** Nothing reads `<base>.restart.<name>.nc` back. The
+     save half shipped in PR #117/#119 without the load half, which is why a
+     restarted coupled run is cold today even for a model that wrote its state.
+   * **`FieldModel` has no restart hook at all**, so tier 2 can save nothing.
+   * **The `writesRestart` gate defaults off**, and that has already bitten:
+     `meq.manta` must set `writes_restart = True` or the hook never fires, which
+     took three goes to make reachable from Python.
+
+   The gate is not tidiness. Its comment records a measured cost: writing a
+   model's restart hands it the equilibrium *at the restart state*, and when
+   neither cache holds that state -- every run with `WriteGeometry` off -- that
+   is an extra equilibrium solve, which
+   `write_geometry_off_asks_nothing_for_output` pins. **A warm start does not pay
+   it**, being state the model already holds when its last solve finished and
+   needing no equilibrium at any particular state. So the save may be
+   unconditional while the gate stays on the part that needs an equilibrium
+   handed to it.
+
+   Step 5's checklist must name the Python chain explicitly -- trampoline,
+   binding, `.pyi`, `__init__.py` re-export -- because that is the chain that
+   took three attempts and whose failure is silent.
 4. **The fixed-point option at t0** (`InitialGeometryIterations`, default 0,
    iterating from `eq0`): build it in step 5, or leave it until a case needs it?
+
+   **Settled, 2026-12-26, and the question was the wrong shape.** Ian's ruling
+   restates D5 rather than choosing an option inside it:
+
+   * The default is that **geometry runs from the evolved variables**. A case
+     gives `u0` in the `{u_i}` it evolves, with no geometry; the model's geometry
+     follows from that state. No iteration, no two stages.
+   * **Every physics case must give an initial guess before it has a geometry.**
+     A contract, not a default.
+   * A case whose initial condition is naturally `n_i` rather than `V'<n_i>` is
+     supported **only** by the iterated mechanism and must **opt in**. On opt-in,
+     MaNTA Picard-iterates the model's geometry hook against the case's
+     state-from-geometry hook to reach a consistent `t0` state.
+   * **A steady solve defaults to no iterations.** It converges to the consistent
+     state regardless; the cost of starting inconsistent there is Newton steps,
+     never correctness.
+
+   So D5's two-stage path becomes the opt-in branch rather than the default, and
+   `InitialGeometryIterations` is how a case asks for passes. Build the loop.
+
+   **One warning, from the survey.** Each Picard pass is a cold, content-driven
+   equilibrium solve -- exactly the operation the stage-3 note records stalling at
+   0.18 of its first residual in MEQ. The loop built for the coupled case is made
+   out of the thing that case is worst at, so the first case to opt in may find
+   one pass costs more than the inconsistency it removes. Step 5 therefore also
+   builds the **measurement**: one info line a run giving the WRMS gap between
+   `eq0` and `Solve(u0)` at the basis nodes. That line is the only evidence that
+   can say whether a pass is worth paying for. §10.2 records which case would
+   violate the contract, and why none does today.
 5. **Is a Dirichlet datum enough for the mirror case** at tiers 1 and 2, or are
-   step 7's Neumann and Mixed data needed soon? Its inner boundary's condition
-   decides.
-6. **Which `u` do declared outputs see under `Superconvergent`?** The proposal
-   is `u*` with the clamp, as the physics does, so a derived flux in the file
-   is the flux the run used. The alternative is `u_h`, as the `u` profile is
-   written.
+   step 7's Neumann and Mixed data needed soon?
+
+   **Settled, 2026-12-26: Neumann and Mixed are required, not optional.** Ian:
+   tokamak cases at tier 1/2 will certainly use them, mirrors may. The route is
+   unchanged -- `BOUNDARY-CONDITIONS-PLAN.md` D7 still supersedes step 7 -- and
+   the survey found a reason stronger than either plan gave.
+
+   **The linear general row.** A general end can be declared with coefficients
+   instead of supplied by a hook (`BoundaryCondition::fluxRow(a, b, d)`,
+   `isLinearRow()`); for a linear row the solver assembles the row itself and
+   takes its datum `c` from `LowerBoundary`/`UpperBoundary`. So a Neumann end
+   re-declared as `fluxRow(zeros, e_i, zeros)` keeps its datum in exactly the
+   geometry-reading hook step 6 is already building, needs no `BoundaryRows`
+   override, and therefore does **not** wait on `BOUNDARY-CONDITIONS` step 4's
+   unbuilt autodiff and `manta.jax` halves. `a_diagonal_flux_row_is_mixed` pins
+   that such a row reproduces Mixed, and `manta.FluxRow` is bound, stubbed and
+   re-exported today.
+
+   Both routes must build the same new thing -- a geometry column on a trace row,
+   carried through the condensation and every coupled solve -- but on the D7 route
+   it is one block on `BoundaryRowJacobian`, written through
+   `addBoundaryRowJacobian`, which is already the single place both the forward
+   Jacobian and the adjoint take their boundary-row derivatives. One write serves
+   both, so "both or neither" is satisfied by construction.
+
+   **The cost to accept:** a case re-declares `Neumann` as `FluxRow(...)` at the
+   ends that read geometry. One line in the spec, and it changes that case's
+   output byte for byte. No regression `.conf` exercises the mirror case.
+6. **Which `u` do declared outputs see under `Superconvergent`?**
+
+   **Settled, 2026-12-26: `u*` with the clamp, as the physics does**, so a
+   derived flux in the file is the flux the run used. Ian: `u*` is only useful on
+   a superconvergent run and is no better than `u_h` on a normal one -- so a
+   non-superconvergent run's outputs see `u_h`.
+
+   State the rule as **"outputs see exactly what the physics saw"** rather than as
+   a condition to re-derive. `physicsNodesAt` already switches on
+   `superconvergent`, and that is the predicate to follow.
+
+   **The trap is live.** `postprocessor` is built whenever
+   `k >= 1 && massFromHook`, which is most normal runs, and `NetCDFIO` already
+   writes a `u_star` variable under a bare `if (postprocessor)` -- so a
+   non-superconvergent `k >= 1` run today ships a `u_star` group its physics never
+   used. An implementer who copies that idiom into step 4 gets `u*` in outputs on
+   runs whose physics used `u_h`, which inverts this ruling rather than merely
+   wasting effort.
 7. **Names.** `BoundaryValue`, `InitialState`, `InitialProfiles`,
    `OutputGeometry`, `GeometryOutputSlots`, the group `Outputs`. All follow the
    UpperCamelCase rule; change them before step 1 if any reads wrong.
@@ -1285,3 +1426,154 @@ On MEQ's side:
 13. `star_points()` (`manta.py:75-84`) duplicates
     `Postprocessor::starPointsOn` operation for operation, because bit-equal
     points are required. Step 1's plan removes the need.
+
+---
+
+## 10. Survey against the code of 2026-12-26
+
+Steps 1 and 2 landed in PR #136 and moved code this file describes. Two agents
+read the two halves of steps 3-8 against `main` at 487194a, and a third
+re-opened the files to check them. This section is the authority wherever it and
+the body of this file disagree; the body is kept as written, since it is the
+argument the rulings in §8 were made against.
+
+**Citations in the body are pre-#136 and have drifted.** The survey checked
+about sixty `file:line` claims and corrected ten. Treat every line number in
+§§1-9 as needing re-checking before it is acted on.
+
+### 10.1 The PR order, and what can actually run at once
+
+Nine PRs, in this order. P0 first because without it the first lane to land
+rewrites three shared surfaces and the second rebases through conflicts that
+have nothing to do with its own change.
+
+0. **P0, shared precursor.** `FieldModelEquilibrium` forwards `prepareGeometry`
+   and `OutputGeometry` to its wrapped `FieldModel` (see §10.3), plus the
+   merge-surface edits: the `py::class_<EquilibriumModel>` chain terminator on
+   its own line, all four new boolean fields pre-added to `GeometryPlanTests`'
+   `Options`, and a defaulted `everySiteUsed` escape on
+   `checkEveryAskIsAnnounced`. All inert.
+1. **P1, step 4b's batched provider and `outputSlice()`**, plus the
+   geometry-less `ScalarG` fix (§10.3). The only change in either lane that
+   removes a cost live on `main`. It deliberately moves written bytes, so it
+   goes early and alone, **before anyone else's `cmp` baseline is taken**.
+2. **P2, steps 6 + 8 together.** Dirichlet boundary values with geometry and the
+   adjoint in one PR. The longest pole, and the tier-1/2 capability §8 Q5 made
+   mandatory.
+3. **P3, step 4a:** Profile outputs only. Needs no new `NetCDFIO` primitive.
+4. **P4, step 3:** the model's own output group. Collides with P3 only inside
+   `WriteTimeslice` and `initialiseFieldOutput`, so sequence those two.
+5. **P5, step 5a:** the initial state with geometry, C++ core. First PR to edit
+   the superconvergent basis-node gate in `geometryPlanFor`, and the first to
+   need a third `GeometryCadence`.
+6. **P6, step 4b':** Total outputs and the basis-node widening. The *other*
+   editor of that same gate; must follow P5 and cannot overlap it.
+7. **P7, `BOUNDARY-CONDITIONS` step 6:** Neumann and Mixed through the linear
+   flux row. Depends on P2, and is the only change in either plan that breaks
+   `solveTransportAdjoint`'s stated invariant that the trace rows' right-hand
+   side is identically zero -- so it goes alone and re-states that contract.
+8. **P8, the Python halves of everything**, and one `stubs-update`.
+
+**Concurrency is two sustained, three at the peak**, and the ceiling is not code
+overlap:
+
+* `python/manta/_manta.pyi` is committed and regenerated wholesale, and its
+  `__all__` is one sorted line. Any two in-flight PRs that bind anything
+  conflict there, and hand-merging a generated stub is how it silently stops
+  matching the module. **Never resolve a `.pyi` conflict by hand: rebase, then
+  rebuild the `stubs-update` target.** That alone is why P8 exists.
+* The superconvergent basis-node gate in `geometryPlanFor` has exactly one
+  editor per lane, with different intent. P5 and P6 cannot overlap at all.
+* The `cmp` proof is against a moving `main`. P1 changes a written time series,
+  so the moment it lands every other branch rebuilds its baseline. P1 is a
+  barrier for everyone's evidence, not just its own merge.
+
+The merge point does not parallelise: `main` is protected with `strict: true`,
+so each PR must be up to date before it merges, and a full `ctest` plus a build
+plus two `cmp` runs is 30-45 minutes on the critical path whatever else is
+happening. **Concurrency buys author throughput, not merge throughput.** Each
+live worktree also needs its own build directory, and `cmp` needs a build of
+`main` beside it -- two worktrees is four build trees plus SUNDIALS.
+
+### 10.2 Which case violates "an initial guess before geometry"
+
+§8 Q4 makes it a contract that every physics case gives an initial guess with no
+geometry. **No case in the tree violates it, and exactly one satisfies it by
+carrying a private geometry of its own.**
+
+`python-physics/mirror-plasma` builds every initial value out of the geometry:
+the profile shape is a cosine **in major radius**, `R = MagneticField.R_x(x)/a`,
+and the angular momentum is `omega R^2 n0` with `omega = sqrt(Te) M0 / R`. Its
+`InitialAuxValue` goes through `MirrorPlasmaState.from_state`, which reads
+`VPrime` and `dRdx`. Its `LowerBoundary` and `UpperBoundary` are literally
+`InitialValue(index, 0.0)` and `(index, 1.0)`, so the boundary data reads
+geometry by the same route.
+
+This is intrinsic, not sloppiness: `Rmin` and `Rmax` are metres and the edge
+values are stated at a wall radius, while `x` is the coordinate the equilibrium
+*produces*. Asking that case for a profile in `x` with no geometry asks it to
+state a real-space condition in a coordinate it does not yet know -- §1.3's
+chicken-and-egg in its physical form.
+
+It complies today because `params.MagneticField` is the case's **own analytic
+field**, a fixed map it builds in its own constructor. It violates the contract
+the moment that field becomes MEQ's, which is what tier-1/2 coupling does. So
+the opt-in branch of §8 Q4 exists for precisely the case that currently
+satisfies the contract by carrying a private geometry -- and when it moves onto
+MEQ its initial guess becomes "use my analytic field", a sensible seed that one
+Picard pass replaces. It is not starting from nothing.
+
+Two consequences. **The same case needs step 6 for the same reason it needs
+step 5**: shipping step 5 alone leaves it able to form a `t0` state it cannot
+then hold at the wall. And a clean counterexample exists:
+`ThetaPinchDiffusion` sets `readsGeometry = true` and throws from every
+geometry-blind hook, yet takes its initial value from an analytic profile in `x`
+with no geometry at all. Geometry-dependent physics with a geometry-free initial
+condition is not a contradiction.
+
+### 10.3 Defects found, independent of this design
+
+14. **`FieldModelEquilibrium` forwards neither `prepareGeometry` nor
+    `OutputGeometry`** to the `FieldModel` it wraps. It overrides only `Solve`,
+    `Geometry`, `applyResponse`, `applyResponseTranspose` and `resetForRun`, so
+    a tier-2 model wrapped as a tier-0/1 equilibrium receives neither the
+    geometry plan nor the batched output hook. A gap left by PR #136, which
+    neither its review nor the review commissioned for it caught. P0.
+15. **The diagnostics writers call `ScalarG` with a geometry-less state.**
+    `AutodiffTransportSystem`'s `initialiseDiagnostics` and `writeDiagnostics`
+    build the state with `evalOnNodes`, which carries no geometry rows, while
+    the residual path uses `scalarStatesAt`. For a case with a geometry-reading
+    scalar constraint that is an out-of-range `State::geom(i)` read in a
+    non-DEBUG build. It is in the output path and fixing it changes a written
+    time series, so it cannot ride along silently. P1.
+16. **The restart file re-enters `initialiseFieldOutput`.** That function serves
+    both the slice file and the restart file, on its own freshly built grid. A
+    step-3 output hook hung off it would fire initialise, write, finalise, then
+    initialise again -- and would write the model's group into
+    `<base>.restart.nc`, which contradicts D4's own principle that derived
+    output stays out of the restart file. One decision is needed for both.
+17. **`NetCDFIO` writes `u_star` under a bare `if (postprocessor)`**, so a
+    non-superconvergent `k >= 1` run ships a `u_star` group its physics never
+    used. Pre-existing; §8 Q6 says why it must not be copied.
+
+### 10.4 Still open
+
+These were raised by the survey and have no ruling yet.
+
+* **May a declared output read geometry slots that `GeometryOutputSlots`
+  dropped?** Asking the model for all `nGeom` rows whenever a case declares
+  outputs charges MEQ for the slots its spec marked `output = false` and undoes
+  the point of PR #136's slot selection; serving only the written slots makes
+  `State::geom`'s indexing configuration-dependent, which is a trap.
+* **Do declared case outputs get fill values, or end the run?** D4 points at
+  D2's rule, but what shipped draws the line at the *model's* slots: a refusal
+  reached through a case's own code ends the run. Declared outputs are the
+  case's code written by MaNTA's hand, and fill values would let a case compute
+  an output from `9.97e36`.
+* **Is `initialStateReadsGeometry` per case or per variable?** D5 assumes the
+  hook fills everything, which makes the `InitialProjection` evaluation-plan
+  site disappear on that path. A case wanting geometry for one content variable
+  and the pointwise hook for three has no way to say so.
+* **Names.** `InitialProfiles` collides with `AutodiffTransportSystem`'s member
+  of the same name. §8 Q7 says settle names before anything binds them, and a
+  bound Python name is worse to rename after release.
