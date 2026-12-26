@@ -71,6 +71,22 @@ public:
         g = shaped(f(held(e), asArray(points)), g.rows(), g.cols(), "Geometry");
     }
 
+    // Optional: a model that defines no OutputGeometry keeps the base default,
+    // which is Geometry with the wanted rows selected -- today's behaviour, and
+    // the reason a model that cannot serve the output grid is no worse off than
+    // it was. A model that can (MEQ, from its snapshot) overrides it.
+    void OutputGeometry(MatrixRef out, Equilibrium const &e, std::vector<Position> const &points,
+                        std::vector<Index> const &slots) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "OutputGeometry"))
+        {
+            out = shaped(f(held(e), asArray(points), slots), out.rows(), out.cols(), "OutputGeometry");
+            return;
+        }
+        EquilibriumModel::OutputGeometry(out, e, points, slots);
+    }
+
     void applyResponse(MatrixRef dg, Equilibrium const &e, GlobalState const &states, GlobalState const &dp,
                        std::vector<Position> const &inputPoints, Vector const &weights, Time t,
                        std::vector<Position> const &geometryPoints) override
@@ -128,6 +144,24 @@ public:
     }
 
     void resetForRun() override { PYBIND11_OVERRIDE(void, EquilibriumModel, resetForRun, ); }
+
+    // Optional, like responseStep and Adapt: a model that defines no
+    // prepareGeometry falls through to the base's no-op rather than being told
+    // it must define one. get_override, not required().
+    void prepareGeometry(std::shared_ptr<const GeometryPlan> plan) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "prepareGeometry"))
+        {
+            // By value, not as the shared_ptr: GeometryPlan is bound with
+            // pybind's default holder, and a plan is a small value type whose
+            // copy is a snapshot the model cannot invalidate. One copy a
+            // delivery, which is once a run.
+            f(*plan);
+            return;
+        }
+        EquilibriumModel::prepareGeometry(std::move(plan));
+    }
 
     // MEQ's AS-4. Optional, like responseStep: a model that defines no Adapt
     // keeps the base's "the mesh did not move", rather than being told it must

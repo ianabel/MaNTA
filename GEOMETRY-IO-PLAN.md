@@ -33,8 +33,8 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | step | what | state |
 |---|---|---|
 | 0 | steady-state output time; output failures masking solver failures | **built**, PR #103 |
-| 1 | the geometry plan: every point set announced to the source in advance | design |
-| 2 | geometry output: one batched call per write, off the run's cache, slots selectable | design |
+| 1 | the geometry plan: every point set announced to the source in advance | **built** (`GEOMETRY-OUTPUT-PLAN.md` tasks 1-3): `GeometryPlan.hpp`, `geometryPlanFor`, `prepareGeometry` on both models and the Python trampoline, and `every_geometry_call_is_announced` holding both directions. Two corrections to the design are recorded in §1.2 below |
+| 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **built**: the batched call, the separate output cache and `WriteGeometry` by `477f96d` (2026-12-03, two days after this was written and without reference to it); `OutputGeometry`, `FieldSlot::output`, the `GeometryOutputSlots` key and the fill-value guard by `GEOMETRY-OUTPUT-PLAN.md` tasks 4-6. **D2 and §1.1 below are the design, not the code**; `GEOMETRY-OUTPUT-PLAN.md` §1 and §1.2 have the accounting |
 | 3 | a geometry source's own output group | design |
 | 4 | declared case outputs, handed geometry | design |
 | 5 | initial state with geometry (two-stage) | design |
@@ -43,13 +43,21 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 8 | the transposed boundary coupling, for adjoints | design |
 
 Steps 0-2 fix the immediate failure: a coupled run with output on fails at its
-first write. Steps 5 and 6 are what the mirror case needs for its physics.
+first write. **That failure is still live at `main` 110af91** -- `477f96d` made
+it one refused call a slice instead of 103,243, which is the same refusal -- and
+only step 1's announcement fixes it. Steps 5 and 6 are what the mirror case needs
+for its physics.
 
 ---
 
 ## 1. The problem
 
 ### 1.1 Output fails, and is expensive when it does not
+
+> **Stale in part since `477f96d` (2026-12-03).** The call count below, the
+> warm-start defect and "there is no switch" are all answered on `main`; the
+> refusal is not. `GEOMETRY-OUTPUT-PLAN.md` §1 says which is which, and is the
+> authority where this section and the code disagree.
 
 `initialiseFieldOutput` and `writeFieldTimeslice` (`NetCDFIO.cpp:244-300`)
 write each geometry slot as a variable on the output grid, `OutputPoints`
@@ -1052,6 +1060,11 @@ What follows is the proposal as written.
 
 ### Step 7. Neumann and Mixed data with geometry at tiers 1 and 2
 
+> **Superseded by `BOUNDARY-CONDITIONS-PLAN.md` D7.** That plan's step 6 does
+> this work, on its own general-boundary primitive rather than on this one.
+> Steps 6 and 8 here are unchanged by it.
+
+
 * A trace-row coupling block, carried through the condensation and every
   coupled solve.
 * Tests: the step-6 tests with a Neumann end, and a Mixed end with `a != 0`, at
@@ -1159,6 +1172,14 @@ timing race.
    the solver's nodes?** The nodes cost MEQ nothing, since those lines are
    served anyway. The output grid matches every transport profile's axis, and
    costs one extraction pass per slice. Or both, behind a key.
+
+   **Settled by building D2's recommendation** (`GEOMETRY-OUTPUT-PLAN.md`
+   task 4): the output grid, in one `OutputGeometry` call a written state, at
+   the slots `GeometryOutputSlots` chooses — so the pass costs the slots that
+   are read and no others, and a model that cannot serve the grid at all gets
+   fill values rather than a failed run. The nodes are not written; nothing
+   asked for them, and the question can be reopened as a key if something
+   does.
 2. **Should `AtOutput` points be extracted on every `Solve`** (cheap output,
    costlier residuals) **or only at output?** That is MEQ's choice. The plan
    carries the information either way; say if MaNTA should have a preference.
@@ -1187,6 +1208,20 @@ timing race.
 ## 9. Found while reading
 
 Broken or inconsistent now, independent of this design:
+
+0. **`printOnNodes` solves an equilibrium at the residual vector.** In a
+   `PHYSICS_DEBUG` build, `.dydt.dat` and `.res.dat` are written by
+   `printOnNodes(out, t, res)` / `(out, t, dYdt)`
+   (`Solver.cpp:625, 631, 1329, 1330, 1358, 1363`), and it calls
+   `evaluateGeometry` on that vector as if it were a state
+   (`SystemSolver.cpp`, `printOnNodes`). So MaNTA asks the model to solve an
+   equilibrium at a residual, prints geometry from the answer, **and leaves it
+   in `equilibriumCache`** — the next real lookup then misses and warm-starts
+   from nonsense. Debug-only and older than this design; found by the review of
+   `GEOMETRY-OUTPUT-PLAN.md`, and left alone there because fixing it means
+   deciding what geometry a residual print should show. The geometry plan does
+   announce those points, so a model that honours the plan is not *refused*;
+   it is merely asked something meaningless.
 
 1. **Steady output evaluates geometry and diagnostics at `t = 1`.**
    * `WriteTimeslice(STEADY_STATE_TIME)` (`Solver.cpp:1186, 1375`) passes the

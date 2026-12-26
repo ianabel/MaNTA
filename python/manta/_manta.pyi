@@ -7,7 +7,7 @@ import enum
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['AdjointProblem', 'Aux', 'Bound', 'BoundaryCondition', 'BoundaryKind', 'BoundarySide', 'Dirichlet', 'EquilibriumModel', 'EquilibriumResponse', 'EquilibriumSpec', 'EvaluationCadence', 'EvaluationEntry', 'EvaluationKind', 'EvaluationPlan', 'EvaluationSite', 'Field', 'FluxRow', 'GeometryDerivatives', 'GeometrySlot', 'Grid', 'Mixed', 'Neumann', 'Regrid', 'Runner', 'Scalar', 'State', 'StateField', 'SteadyOutcome', 'SystemSpec', 'TomlValue', 'TraceRow', 'TransportSystem', 'getNodes', 'getPhysicsNodes', 'getPhysicsWeights', 'load_physics_plugin', 'numbered_spec', 'physics_cases', 'registerEquilibriumModel', 'registerPhysicsCase', 'run']
+__all__: list[str] = ['AdjointProblem', 'Aux', 'Bound', 'BoundaryCondition', 'BoundaryKind', 'BoundarySide', 'Dirichlet', 'EquilibriumModel', 'EquilibriumResponse', 'EquilibriumSpec', 'EvaluationCadence', 'EvaluationEntry', 'EvaluationKind', 'EvaluationPlan', 'EvaluationSite', 'Field', 'FluxRow', 'GeometryCadence', 'GeometryDerivatives', 'GeometryPlan', 'GeometrySite', 'GeometrySlot', 'Grid', 'Mixed', 'Neumann', 'Regrid', 'Runner', 'Scalar', 'State', 'StateField', 'SteadyOutcome', 'SystemSpec', 'TomlValue', 'TraceRow', 'TransportSystem', 'getNodes', 'getPhysicsNodes', 'getPhysicsWeights', 'load_physics_plugin', 'numbered_spec', 'physics_cases', 'registerEquilibriumModel', 'registerPhysicsCase', 'run']
 class AdjointProblem:
     spatialParameters: bool
     def __init__(self) -> None:
@@ -223,12 +223,20 @@ class EquilibriumModel:
         """
         Offered a safe point to move the model's own mesh at, under AdaptEquilibrium. Return the equilibrium on the new mesh, or the one you were handed (or None) to say nothing moved. Raise if this model's own configuration is not adaptive. The base says nothing moved.
         """
+    def OutputGeometry(self, equilibrium: typing.Any, points: typing.Any, slots: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        """
+        The geometry the output file is written from: rows `slots`, in that order, at each of `points`, as a (len(slots), len(points)) array. Asked once a written state, at the plan's AtOutput points, which no residual visits -- so a model that keeps a snapshot can serve them without solving again. The base calls Geometry and selects the rows.
+        """
     def WriteRestart(self, equilibrium: typing.Any, path: str) -> None:
         """
         Write the model's own state beside MaNTA's restart file, at the given path. Called only when the spec sets writesRestart, since handing the model the equilibrium at the restart state can cost a solve. The base writes nothing.
         """
     def __init__(self, spec: EquilibriumSpec) -> None:
         ...
+    def prepareGeometry(self, plan: GeometryPlan) -> None:
+        """
+        Told every point this run will ask for geometry at, before it asks at any of them: plan.pointsAt(manta.GeometryCadence.EverySolve) for the points wanted on every Solve, and AtOutput for the output grid. Set up whatever you serve them from here; MaNTA never asks anywhere else, so you may refuse any point the plan does not cover. The base does nothing.
+        """
     def resetForRun(self) -> None:
         ...
     def responseStep(self) -> float:
@@ -538,6 +546,43 @@ class Field:
     @source_reads_time_derivatives.setter
     def source_reads_time_derivatives(self, arg0: bool) -> None:
         ...
+class GeometryCadence:
+    """
+    Members:
+    
+      EverySolve
+    
+      AtOutput
+    """
+    AtOutput: typing.ClassVar[GeometryCadence]  # value = <GeometryCadence.AtOutput: 1>
+    EverySolve: typing.ClassVar[GeometryCadence]  # value = <GeometryCadence.EverySolve: 0>
+    __members__: typing.ClassVar[dict[str, GeometryCadence]]  # value = {'EverySolve': <GeometryCadence.EverySolve: 0>, 'AtOutput': <GeometryCadence.AtOutput: 1>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
 class GeometryDerivatives:
     """
     Members:
@@ -578,6 +623,46 @@ class GeometryDerivatives:
     @property
     def value(self) -> int:
         ...
+class GeometryPlan:
+    def asksForGeometry(self) -> bool:
+        ...
+    def covers(self, x: typing.SupportsFloat | typing.SupportsIndex, cadence: GeometryCadence) -> bool:
+        """
+        Whether this point was announced at this cadence. MaNTA undertakes never to ask for geometry anywhere else, so a model may refuse any point for which this is False.
+        """
+    def pointsAt(self, cadence: GeometryCadence) -> numpy.typing.NDArray[numpy.float64]:
+        """
+        Every point of that cadence, each once and ascending: what a model freezes. EverySolve is asked on every Solve; AtOutput only when a slice or a restart file is written.
+        """
+    def sitesOf(self, cadence: GeometryCadence) -> list[GeometrySite]:
+        ...
+    @property
+    def grid(self) -> Grid:
+        ...
+    @property
+    def k(self) -> int:
+        ...
+    @property
+    def nGeom(self) -> int:
+        ...
+    @property
+    def sites(self) -> list[GeometrySite]:
+        ...
+    @property
+    def superconvergent(self) -> bool:
+        ...
+class GeometrySite:
+    def __repr__(self) -> str:
+        ...
+    @property
+    def cadence(self) -> GeometryCadence:
+        ...
+    @property
+    def points(self) -> numpy.typing.NDArray[numpy.float64]:
+        ...
+    @property
+    def use(self) -> str:
+        ...
 class GeometrySlot:
     """
     One geometry slot an equilibrium model supplies: the only channel from the field into the transport physics, read there as State.geom.
@@ -585,9 +670,17 @@ class GeometrySlot:
     description: str
     name: str
     units: str
-    def __init__(self, name: str, description: str = '', units: str = '') -> None:
+    def __init__(self, name: str, description: str = '', units: str = '', output: bool = True) -> None:
         ...
     def __repr__(self) -> str:
+        ...
+    @property
+    def output(self) -> bool:
+        """
+        Whether this slot belongs in the output file, unless the GeometryOutputSlots key says otherwise. A slot left out is not written and not asked for.
+        """
+    @output.setter
+    def output(self, arg0: bool) -> None:
         ...
 class Grid:
     @typing.overload

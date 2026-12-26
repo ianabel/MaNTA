@@ -16,6 +16,7 @@
 #include <ostream>
 #include <print>
 
+#include "ConfigSchema.hpp"
 #include "FieldModel.hpp"
 #include "EquilibriumModel.hpp"
 #include "State.hpp"
@@ -328,6 +329,7 @@ void SystemSolver::setEquilibriumModel(std::shared_ptr<EquilibriumModel> model, 
     nGeom = equilibriumModel ? equilibriumModel->nGeometry() : (fieldModel ? fieldModel->nGeometry() : 0);
     equilibriumCache = {};
     outputEquilibriumCache = {};
+    outputGeometryCache = {};
 }
 
 // See the declaration. The input is compared byte for byte, not to a tolerance:
@@ -433,6 +435,7 @@ bool SystemSolver::adaptEquilibrium(DGSoln const &Y, Time t)
 
     equilibriumCache = std::move(adapted);
     outputEquilibriumCache = {};
+    outputGeometryCache = {};
     reducedBlocks = {};
     // Every other holder of the equilibrium just superseded, and for the same
     // reason: each is keyed on the state's bytes with no mesh generation in the
@@ -486,6 +489,105 @@ Matrix SystemSolver::geometryAt(DGSoln const &Y, std::vector<Position> const &po
     else if (equilibriumModel)
         equilibriumModel->Geometry(g, outputEquilibriumAt(Y, t), points);
     return g;
+}
+
+// See the declaration. Called from initialize(), where the model is attached
+// and the configuration is in: a name that matches nothing is refused there,
+// before a step is taken, rather than at the first write.
+void SystemSolver::resolveGeometryOutputSlots()
+{
+    geometryOutputSlots.clear();
+    if (!fieldModel && !equilibriumModel)
+        return;
+
+    std::vector<FieldSlot> const &slots =
+        fieldModel ? fieldModel->getSpec().geometry : equilibriumModel->getSpec().geometry;
+
+    if (!geometryOutputSlotNames)
+    {
+        for (Index g = 0; g < static_cast<Index>(slots.size()); ++g)
+            if (slots[g].output)
+                geometryOutputSlots.push_back(g);
+        return;
+    }
+
+    for (std::string const &name : *geometryOutputSlotNames)
+    {
+        const auto it = std::ranges::find(slots, name, &FieldSlot::name);
+        if (it == slots.end())
+        {
+            std::vector<std::string_view> names;
+            for (FieldSlot const &s : slots)
+                names.push_back(s.name);
+            const std::string_view near = ConfigSchema::nearestOf(name, names);
+            throw std::invalid_argument(
+                "GeometryOutputSlots asks for \"" + name + "\", which the model has no slot called." +
+                (near.empty() ? "" : " Did you mean \"" + std::string(near) + "\"?"));
+        }
+        geometryOutputSlots.push_back(static_cast<Index>(it - slots.begin()));
+    }
+}
+
+// See the declaration. One call a written state, through the hook a model may
+// override to serve points it never solved at, and off the output equilibrium
+// so that writing cannot move the run.
+Matrix const &SystemSolver::geometryForOutput(DGSoln const &Y, Time t,
+                                              std::vector<Position> const &points)
+{
+    if (Y.data() == nullptr)
+        throw std::logic_error("geometryForOutput: the state has no memory mapped, so it cannot key the cache");
+
+    // The whole vector, not the cell blocks: unlike an equilibrium, which is a
+    // function of geometryInputAt and so of the cell blocks alone, a field
+    // model's geometry is a function of psi -- which lives past lambda and the
+    // scalars, outside any shorter key. getDoF() is the one authority on that
+    // length (CLAUDE.md), and keying on all of it costs one memcmp a write.
+    const size_t n = static_cast<size_t>(Y.getDoF());
+    if (outputGeometryCache.valid && outputGeometryCache.t == t &&
+        outputGeometryCache.points == points && outputGeometryCache.input.size() == n &&
+        std::memcmp(outputGeometryCache.input.data(), Y.data(), n * sizeof(double)) == 0)
+        return outputGeometryCache.g;
+
+    std::vector<Index> const &slots = geometryOutputSlots;
+    Matrix g = Matrix::Zero(static_cast<Eigen::Index>(slots.size()),
+                            static_cast<Eigen::Index>(points.size()));
+
+    // The bargain finishRun makes for the adjoint and writeBeforeFailing makes
+    // for the failure paths: the solution is not optional, the output is. A
+    // model that cannot serve the output grid -- which is points no residual
+    // visits, so a model may genuinely have nothing there -- costs its user
+    // fill values in one group of one file, not a run. The failure is reported
+    // with the model's name, the time and the model's own message, because a
+    // fill value in a file says nothing by itself.
+    try
+    {
+        // Nothing chosen is nothing asked for: a model that pays per slot per
+        // point pays nothing at all for a run that writes no geometry.
+        if (slots.empty())
+            ;
+        else if (fieldModel)
+            fieldModel->OutputGeometry(g, Vector(Y.getField()), points, slots, t);
+        else if (equilibriumModel)
+            equilibriumModel->OutputGeometry(g, outputEquilibriumAt(Y, t), points, slots);
+    }
+    catch (std::exception const &e)
+    {
+        std::string const &name = fieldModel ? fieldModel->getSpec().name : equilibriumModel->getSpec().name;
+        if (outputGeometryFailures++ == 0)
+            std::print(stderr,
+                       "Warning: {} could not supply geometry for the output at t = {:g}: {}\n"
+                       "         Those values are written as the netCDF fill value; the run continues.\n"
+                       "         Further failures are counted and reported in the run summary.\n",
+                       name, t, e.what());
+        g.setConstant(NetCDFDoubleFill);
+    }
+
+    outputGeometryCache.input.assign(Y.data(), Y.data() + n);
+    outputGeometryCache.t = t;
+    outputGeometryCache.points = points;
+    outputGeometryCache.g = std::move(g);
+    outputGeometryCache.valid = true;
+    return outputGeometryCache.g;
 }
 
 // See the declaration for why this is once per residual rather than once per
@@ -932,6 +1034,136 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     // initialiseMatrices() of a solver's first run and no other.
     add(Kind::MassMatrix, Entry::Pointwise, Cadence::OncePerSolver, (k + 1) * (k + 1),
         gaussPerCell, gauss);
+
+    return plan;
+}
+
+// See the declaration. The geometry counterpart of evaluationPlanFor, built
+// from the same discretisation: where the *source* is asked, not where the case
+// is. Tight as well as complete -- a point set appears only under the
+// configuration that actually asks for it, because a set a model freezes and is
+// never asked for is a cost it pays on every Solve for nothing.
+GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kPlan) const
+{
+    GeometryPlan plan;
+    plan.grid = gridPlan;
+    plan.k = kPlan;
+    plan.superconvergent = superconvergent;
+    plan.nGeom = nGeom;
+
+    // Nothing supplies geometry, so nothing is ever asked for it. An empty plan,
+    // which initialize() has no one to deliver.
+    if (!fieldModel && !equilibriumModel)
+        return plan;
+
+    const Index kk = kPlan;
+    const Index cells = gridPlan.getNCells();
+
+    auto add = [&plan](GeometryCadence cadence, std::string use, std::vector<Position> points)
+    { plan.sites.push_back({cadence, std::move(use), std::move(points)}); };
+
+    // The same construction evaluationPlanFor makes, for the same reason: a
+    // level this solver's y need not be at.
+    std::vector<Position> basisNodes;
+    {
+        const NodalBasis basis = NodalBasis::getBasis(kk);
+        Vector const &nodes = basis.getNodes();
+        basisNodes.reserve(cells * (kk + 1));
+        for (Index i = 0; i < cells; ++i)
+            for (Index j = 0; j < kk + 1; ++j)
+                basisNodes.push_back(gridPlan[i].fromRef(nodes(j)));
+    }
+    const std::vector<Position> physicsNodes =
+        superconvergent ? Postprocessor::starPointsOn(gridPlan, kk) : basisNodes;
+
+    // physicsNodesAt(): the metric the physics is evaluated on, at every
+    // residual, every Jacobian build and both initial-condition sweeps.
+    add(GeometryCadence::EverySolve, "physicsNodesAt(): the metric the physics is evaluated on",
+        physicsNodes);
+
+    // scalarStatesAt(): the basis nodes, which a scalar constraint integrating
+    // over the device reads (a mirror's V'). Two conditions, both of them
+    // narrower than they look, and every_geometry_call_is_announced found the
+    // second by announcing a set no run asked for:
+    //
+    //  * under the superconvergent scheme only -- without it the physics nodes
+    //    *are* the basis nodes, and scalarStatesAt copies the geometry already
+    //    evaluated rather than asking for it again;
+    //  * with global scalars only -- scalarStatesAt is reached from ScalarGPrime
+    //    and the two scalar-constraint sites, each of them behind nScalars > 0.
+    //
+    // geometryInputAt, which an equilibrium model is handed as its own input,
+    // evaluates no geometry at all: it is evalOnNodes with the scalars dropped.
+    //  * printOnNodes(): the same nodes again, unconditionally, when a
+    //    PHYSICS_DEBUG build is asked for the .dydt.dat and .res.dat files.
+    //    physics_debug is a compile-time constant and WriteDebugDatFiles is a
+    //    key, so the plan stays a function of the configuration. (debugDat
+    //    itself is not readable here: initialize() computes it after the plan
+    //    is delivered.)
+    if (superconvergent && (nScalars > 0 || (physics_debug && writeDebugDatFiles)))
+        add(GeometryCadence::EverySolve,
+            "scalarStatesAt() and, in a PHYSICS_DEBUG build, printOnNodes(): the basis nodes",
+            basisNodes);
+
+    // faceStates(): both faces of every cell, one-sided, so each interior face
+    // is asked for twice -- once from the cell below and once from the cell
+    // above. Only a tau scaling that evaluates faces reaches it.
+    if (tauEvaluatesFaces())
+    {
+        std::vector<Position> faces;
+        faces.reserve(2 * cells);
+        for (Index i = 0; i < cells; ++i)
+        {
+            faces.push_back(gridPlan[i].x_l);
+            faces.push_back(gridPlan[i].x_u);
+        }
+        add(GeometryCadence::EverySolve, "faceStates(): both faces of every cell", std::move(faces));
+    }
+
+    // updateReducedBlocks(): the points a tier-1 model's response is taken at.
+    // couplingPoints is the physics points, and the model's own input points as
+    // well when a scalar constraint reads geometry under the superconvergent
+    // scheme -- which is a runtime fact (scalar.dGdGeometry), so the plan
+    // announces the union whenever that configuration could reach it. Under the
+    // superconvergent scheme the basis nodes are announced above in any case, so
+    // this adds a use rather than a point set.
+    if (reducedCoupling())
+    {
+        std::vector<Position> coupling = physicsNodes;
+        if (superconvergent && nScalars > 0)
+            coupling.insert(coupling.end(), basisNodes.begin(), basisNodes.end());
+        add(GeometryCadence::EverySolve, "updateReducedBlocks(): the tier-1 coupling points",
+            std::move(coupling));
+    }
+
+    // The output grid, which the slice file and the restart file build from nOut
+    // with the same formula -- so one set, not two, and it has to be this
+    // arithmetic in this order to agree with them bit for bit.
+    //
+    // Gated on WriteOutput and *not* on WriteGeometry, which is less obvious
+    // than it looks and was found by a model that refuses what it was not
+    // promised. WriteGeometry governs the model's own slots in the field group,
+    // and with it off nothing asks the model for those. It does not govern a
+    // *case's* diagnostics: AutodiffTransportSystem writes its AuxG by calling
+    // fillGeometry at each output point in turn (AutodiffTransportSystem.cpp),
+    // which reaches the geometry provider and so the model, one point at a
+    // time, whenever a slice is written. So the output points can be asked for
+    // with WriteGeometry off, and a plan that left them out would have the
+    // model refuse a point MaNTA had undertaken never to ask at. Announced
+    // under WriteOutput, they cover both.
+    //
+    // nOut == 1 makes no grid at all (the formula divides by nOut - 1), which is
+    // a pre-existing edge the output path shares.
+    if (writeOutput && nOut > 1)
+    {
+        std::vector<Position> outputGrid(static_cast<size_t>(nOut));
+        for (int i = 0; i < nOut; ++i)
+            outputGrid[static_cast<size_t>(i)] =
+                gridPlan.lowerBoundary() +
+                i * (gridPlan.upperBoundary() - gridPlan.lowerBoundary()) / (nOut - 1);
+        add(GeometryCadence::AtOutput, "the output grid: every slice, and the restart file",
+            std::move(outputGrid));
+    }
 
     return plan;
 }

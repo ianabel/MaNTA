@@ -58,6 +58,7 @@ set(MANTA_TEST_SOURCES
   FieldRegistryTests.cpp
   GeneralBoundaryTests.cpp
   GeometryDerivativeTests.cpp
+  GeometryPlanTests.cpp
   GlobalStateDerivativeTests.cpp
   GridTests.cpp
   IntegratorTest.cpp

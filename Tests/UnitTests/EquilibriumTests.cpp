@@ -98,6 +98,49 @@ public:
     std::vector<size_t> geometryPoints;
 };
 
+/// Two geometry slots, one of which the model does not publish: the spec's own
+/// answer to what belongs in a file, which the configuration may override.
+/// Records the slots it is asked for, which is how a dropped slot is seen to
+/// cost nothing rather than merely to be left out of the file.
+class TwoSlotEquilibrium : public IntegralEquilibrium
+{
+public:
+    TwoSlotEquilibrium()
+    {
+        spec.geometry.push_back({"hidden", "a slot the model keeps to itself", "1", false});
+    }
+
+    void Geometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points) override
+    {
+        Matrix one = Matrix::Zero(1, static_cast<Eigen::Index>(points.size()));
+        IntegralEquilibrium::Geometry(one, e, points);
+        g.row(0) = one.row(0);
+        g.row(1).setConstant(2.0);
+    }
+
+    void OutputGeometry(MatrixRef out, Equilibrium const &e, std::vector<Position> const &points,
+                        std::vector<Index> const &slots) override
+    {
+        askedFor.push_back(slots);
+        EquilibriumModel::OutputGeometry(out, e, points, slots);
+    }
+
+    std::vector<std::vector<Index>> askedFor;
+};
+
+/// A model that cannot serve the output grid at all: MEQ before it has a
+/// snapshot, or any model whose extraction fails at the points it was asked
+/// for. The solve itself is unaffected -- Geometry is the base's.
+class RefusesTheOutput : public IntegralEquilibrium
+{
+public:
+    void OutputGeometry(MatrixRef, Equilibrium const &, std::vector<Position> const &,
+                        std::vector<Index> const &) override
+    {
+        throw std::runtime_error("no snapshot covers those points");
+    }
+};
+
 /// ManufacturedField with its one DOF declared differential, which tier 0
 /// cannot express.
 struct DifferentialField : public ManufacturedField
@@ -316,13 +359,17 @@ BOOST_AUTO_TEST_CASE(writing_output_leaves_the_solve_as_it_was)
     BOOST_TEST(loud.sys->getOutputEquilibriumSolves() > 0);
     BOOST_CHECK_EQUAL(quiet.sys->getOutputEquilibriumSolves(), 0);
 
-    // One Geometry call a slice of <stem>.nc, and one for the restart file.
+    // One Geometry call a slice of <stem>.nc, and none of its own for the
+    // restart file: the restart is written at the state and on the grid of the
+    // last slice, and geometryForOutput caches per written state, so the two
+    // writes share one call (GeometryPlanTests.cpp's
+    // the_restart_file_and_the_slice_share_one_call).
     netCDF::NcFile nc(stem + ".nc", netCDF::NcFile::FileMode::read);
     const long slices = static_cast<long>(nc.getDim("t").getSize());
     BOOST_TEST(!nc.getGroup("Field").getVar("g").isNull());
     nc.close();
     BOOST_TEST(slices >= 3);
-    BOOST_CHECK_EQUAL(model->callsOf(nOut), slices + 1);
+    BOOST_CHECK_EQUAL(model->callsOf(nOut), slices);
     BOOST_CHECK_EQUAL(model->callsOf(1), 0);
 
     for (const char *ext : {".nc", ".restart.nc"})
@@ -447,6 +494,150 @@ BOOST_AUTO_TEST_CASE(nor_can_a_field_whose_row_reads_du_dt)
     config.FieldCoupling = "reduced";
     BOOST_CHECK_THROW(geometrySourceFor(config, spec, std::make_shared<ManufacturedRateField>(), nullptr),
                       std::invalid_argument);
+}
+
+
+// ------------------------------------------------------- which slots are written --
+
+namespace
+{
+/// The geometry variables of <stem>.nc's Field group, sorted; the file is
+/// removed. Tier 0 writes no unknowns of its own, so these are the slots.
+std::vector<std::string> slotsWritten(std::string const &stem)
+{
+    std::vector<std::string> names;
+    {
+        netCDF::NcFile nc(stem + ".nc", netCDF::NcFile::FileMode::read);
+        for (auto const &v : nc.getGroup("Field").getVars())
+            names.push_back(v.first);
+    }
+    std::ranges::sort(names);
+    for (const char *ext : {".nc", ".restart.nc"})
+        std::filesystem::remove(stem + ext);
+    return names;
+}
+
+/// A tier-0 run of TwoSlotEquilibrium, with the slot request the caller gives.
+std::shared_ptr<TwoSlotEquilibrium> runWithSlots(std::string const &stem,
+                                                 std::optional<std::vector<std::string>> ask)
+{
+    auto model = std::make_shared<TwoSlotEquilibrium>();
+    auto r = makeRun<TwoSlotEquilibrium>(8, 2, model, model);
+    r.sys->setInputFile(stem);
+    r.sys->setWriteOutput(true);
+    if (ask)
+        r.sys->setGeometryOutputSlots(*ask);
+    runQuietly(*r.sys, 0.2);
+    return model;
+}
+} // namespace
+
+// What reaches the file is the model's own choice unless the configuration
+// makes another. A model that computes 343 slots and publishes 18 should not
+// have to be configured to get 18, and a run that wants the other 325 should
+// not have to change the model.
+BOOST_AUTO_TEST_CASE(the_output_slots_follow_the_spec_and_the_key)
+{
+    // Absent: the spec's own answer, which here leaves `hidden` out.
+    runWithSlots("slots_default", std::nullopt);
+    BOOST_TEST(slotsWritten("slots_default") == std::vector<std::string>{"g"},
+               boost::test_tools::per_element());
+
+    // Named: exactly those, the spec's flags included -- the key is the
+    // override, so it can ask for a slot the model does not publish.
+    runWithSlots("slots_named", std::vector<std::string>{"hidden"});
+    BOOST_TEST(slotsWritten("slots_named") == std::vector<std::string>{"hidden"},
+               boost::test_tools::per_element());
+
+    // Empty: none. Presence is the signal, so an empty array is a decision and
+    // not an absent key.
+    runWithSlots("slots_none", std::vector<std::string>{});
+    BOOST_TEST(slotsWritten("slots_none").empty());
+
+    // A name no slot has is refused, with the nearest one suggested, as a
+    // mistyped configuration key is -- not silently dropped.
+    BOOST_CHECK_EXCEPTION(runWithSlots("slots_typo", std::vector<std::string>{"gg"}),
+                          std::invalid_argument, [](std::invalid_argument const &e)
+                          {
+                              const std::string what = e.what();
+                              return what.find("gg") != std::string::npos &&
+                                     what.find("\"g\"") != std::string::npos;
+                          });
+    for (const char *ext : {".nc", ".restart.nc"})
+        std::filesystem::remove(std::string("slots_typo") + ext);
+}
+
+// And a slot left out of the file is a slot the model is not asked for. The
+// point of choosing is the cost, not the file size: a model that extracts a
+// line per slot per output point pays for every slot it is handed.
+BOOST_AUTO_TEST_CASE(a_dropped_slot_is_not_asked_for)
+{
+    auto spec = runWithSlots("slots_cost_default", std::nullopt);
+    slotsWritten("slots_cost_default");
+    BOOST_TEST_REQUIRE(!spec->askedFor.empty());
+    for (std::vector<Index> const &slots : spec->askedFor)
+        BOOST_TEST(slots == std::vector<Index>{0}, boost::test_tools::per_element());
+
+    auto named = runWithSlots("slots_cost_named", std::vector<std::string>{"hidden"});
+    slotsWritten("slots_cost_named");
+    BOOST_TEST_REQUIRE(!named->askedFor.empty());
+    for (std::vector<Index> const &slots : named->askedFor)
+        BOOST_TEST(slots == std::vector<Index>{1}, boost::test_tools::per_element());
+
+    auto none = runWithSlots("slots_cost_none", std::vector<std::string>{});
+    slotsWritten("slots_cost_none");
+    // Nothing to extract, so nothing is asked for at all.
+    BOOST_TEST(none->askedFor.empty());
+}
+
+
+// The bargain finishRun makes for the adjoint and writeBeforeFailing makes for
+// the failure paths, made here too: the solution is not optional, the output is.
+// A model that cannot serve the output grid costs its user a file with fill
+// values in one group, not a run.
+BOOST_AUTO_TEST_CASE(a_refused_output_point_writes_fill_values_and_the_run_completes)
+{
+    const std::string stem = "output_refused";
+    constexpr size_t nOut = 11;
+
+    auto model = std::make_shared<RefusesTheOutput>();
+    auto loud = makeRun<RefusesTheOutput>(8, 2, model, model);
+    loud.sys->setInputFile(stem);
+    loud.sys->setWriteOutput(true);
+
+    std::string log;
+    {
+        CapturedOutput capture;
+        loud.sys->runSolver(0.2);
+        log = capture.text();
+    }
+
+    // Named, timed and quoted: a fill value in a file says nothing by itself.
+    BOOST_TEST(log.find("no snapshot covers those points") != std::string::npos);
+    BOOST_TEST(log.find("Field") != std::string::npos);
+
+    // The slice carries the fill value rather than a plausible number.
+    {
+        netCDF::NcFile nc(stem + ".nc", netCDF::NcFile::FileMode::read);
+        netCDF::NcVar g = nc.getGroup("Field").getVar("g");
+        BOOST_TEST_REQUIRE(!g.isNull());
+        std::vector<double> values(nOut);
+        g.getVar({0, 0}, {1, static_cast<size_t>(nOut)}, values.data());
+        for (double v : values)
+            BOOST_TEST(v > 1e36, "the geometry written was not a fill value");
+    }
+
+    // And the run is the one it would have been with no geometry output at all,
+    // bit for bit: writing cannot move the solve, failing to write least of all.
+    auto quiet = makeRun<IntegralEquilibrium>(8, 2, std::make_shared<IntegralEquilibrium>(),
+                                              std::make_shared<IntegralEquilibrium>());
+    runQuietly(*quiet.sys, 0.2);
+    for (double x : {0.1, 0.3, 0.5, 0.7, 0.9})
+        BOOST_TEST(loud.sys->getSolution().u(0)(x) == quiet.sys->getSolution().u(0)(x),
+                   boost::test_tools::tolerance(0.0));
+
+    for (const char *ext : {".nc", ".restart.nc"})
+        std::filesystem::remove(stem + ext);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
