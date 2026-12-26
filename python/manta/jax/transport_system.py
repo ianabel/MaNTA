@@ -7,6 +7,7 @@ from abc import abstractmethod
 from .adjoint_problem import JAXAdjointProblem
 from .state import MaNTA_Decorator, ShiftedState_Decorator
 from .scalars import ScalarConstraints
+from .hooks import jit_initial_hooks
 
 """
 JAX-based transport system base class that overloads MaNTA TransportSystem.
@@ -15,6 +16,10 @@ Enables automatic differentiation of sigma and source terms using JAX.
 
 # Base class for JAX-based transport systems
 class JAXTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        jit_initial_hooks(cls)
+
     # The spec comes from the concrete case and is forwarded: this base has no
     # way to know how many variables its subclass has.
     def __init__(self, spec):

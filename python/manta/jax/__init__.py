@@ -40,6 +40,7 @@ from .adjoint_problem import JAXAdjointProblem  # noqa: F401
 from .transport_system import JAXTransportSystem  # noqa: F401
 from .vectorized import VectorizedTransportSystem  # noqa: F401
 from .batching import vmap_batched
+from .cache import enable_compilation_cache  # noqa: F401
 
 __all__ = [
     "FFIRunner",
@@ -55,6 +56,7 @@ __all__ = [
     "ShiftedState_Decorator",
     "State",
     "VectorizedTransportSystem",
+    "enable_compilation_cache",
     "vmap_batched",
     "register_ffi_cpu",
     "register_ffi_gpu",

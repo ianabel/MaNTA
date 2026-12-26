@@ -15,17 +15,45 @@ the one derivative MaNTA has no default for.
 `scalar` is optional, so a case that writes `ScalarG` and `ScalarGPrime` itself
 goes on working: its methods override these. Such a case's adjoint has no
 `params` to differentiate, and `dScalarG_dp` says so rather than assume zero.
+
+**Every scalar at once** (`scalars`), the form to prefer when the constraints
+share work -- a controller integrating the sources, say:
+
+    def scalars(self, states, states_dot, integrator, t, params): ...  # (nScalars,)
+
+`ScalarG` then reads one component of one compiled evaluation, kept for the
+solver's calls on the same inputs (it asks once per scalar), and
+`ScalarGPrime` is one reverse-mode Jacobian of the vector rather than a
+gradient per scalar. `scalar(index, ...)` is derived from it, so the adjoint's
+`dScalarG_dp` is unchanged.
 """
 
 from functools import partial
 
 import jax
 
+from .hooks import InputCache
 from .state import ScalarG_Decorator, ScalarGPrime_Decorator
 
 
 class ScalarConstraints:
-    """ScalarG and ScalarGPrime from a case's `scalar`, for either JAX base."""
+    """ScalarG and ScalarGPrime from a case's `scalar` or `scalars`, for either
+    JAX base."""
+
+    # A subclass may define scalars(states, states_dot, integrator, t, params)
+    # -> (nScalars,): the module docstring says what it buys.
+    scalars = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        # `scalar` from `scalars`, for the adjoint and for anything wanting one
+        # constraint, unless the case writes its own.
+        if callable(getattr(cls, "scalars", None)) and not callable(getattr(cls, "scalar", None)):
+            cls.scalar = lambda self, index, *args: self.scalars(*args)[index]
+
+    @property
+    def _scalars_vector(self):
+        return callable(getattr(type(self), "scalars", None))
 
     def _check_scalar_hooks(self):
         # At construction rather than at the first residual: without either form
@@ -42,7 +70,18 @@ class ScalarConstraints:
 
     @ScalarG_Decorator
     def ScalarG(self, index, states, states_dot, integrator, t):
+        if self._scalars_vector:
+            if not hasattr(self, "_scalars_cache"):
+                self._scalars_cache = InputCache()
+            values = self._scalars_cache.get(
+                self._scalars_values, states, states_dot, integrator, t, self.params
+            )
+            return values[index]
         return self.scalar(index, states, states_dot, integrator, t, self.params)
+
+    @partial(jax.jit, static_argnames=("self",))
+    def _scalars_values(self, states, states_dot, integrator, t, params):
+        return self.scalars(states, states_dot, integrator, t, params)
 
     @ScalarGPrime_Decorator
     def ScalarGPrime(self, states, states_dot, integrator, t):
@@ -61,6 +100,11 @@ class ScalarConstraints:
     # Jacobian build.
     @partial(jax.jit, static_argnames=("self",))
     def _scalar_gradients(self, states, states_dot, integrator, t, params):
+        if self._scalars_vector:
+            # One Jacobian of the vector: leaves carry the scalar's index first.
+            dG, dGdot = jax.jacrev(self.scalars, argnums=(0, 1))(states, states_dot, integrator, t, params)
+            split = lambda tree, s: jax.tree_util.tree_map(lambda a: a[s], tree)  # noqa: E731
+            return [[split(dG, s) for s in range(self.nScalars)], [split(dGdot, s) for s in range(self.nScalars)]]
         grad = jax.grad(self.scalar, argnums=(1, 2))
         dG, dGdot = [], []
         for s in range(self.nScalars):
