@@ -76,6 +76,7 @@ void SystemSolver::initialize()
 	equilibriumCache = {};
 	equilibriumSolves = 0;
 	outputEquilibriumCache = {};
+	outputGeometryCache = {};
 	outputEquilibriumSolves = 0;
 	// RF_cellwise: a run changes this, so a reused solver must not inherit it.
 	equilibriumAdapts = 0;

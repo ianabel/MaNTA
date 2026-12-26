@@ -316,13 +316,17 @@ BOOST_AUTO_TEST_CASE(writing_output_leaves_the_solve_as_it_was)
     BOOST_TEST(loud.sys->getOutputEquilibriumSolves() > 0);
     BOOST_CHECK_EQUAL(quiet.sys->getOutputEquilibriumSolves(), 0);
 
-    // One Geometry call a slice of <stem>.nc, and one for the restart file.
+    // One Geometry call a slice of <stem>.nc, and none of its own for the
+    // restart file: the restart is written at the state and on the grid of the
+    // last slice, and geometryForOutput caches per written state, so the two
+    // writes share one call (GeometryPlanTests.cpp's
+    // the_restart_file_and_the_slice_share_one_call).
     netCDF::NcFile nc(stem + ".nc", netCDF::NcFile::FileMode::read);
     const long slices = static_cast<long>(nc.getDim("t").getSize());
     BOOST_TEST(!nc.getGroup("Field").getVar("g").isNull());
     nc.close();
     BOOST_TEST(slices >= 3);
-    BOOST_CHECK_EQUAL(model->callsOf(nOut), slices + 1);
+    BOOST_CHECK_EQUAL(model->callsOf(nOut), slices);
     BOOST_CHECK_EQUAL(model->callsOf(1), 0);
 
     for (const char *ext : {".nc", ".restart.nc"})

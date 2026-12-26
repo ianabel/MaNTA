@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 #include <exception>
 #include <format>
 #include <ostream>
@@ -486,6 +487,39 @@ Matrix SystemSolver::geometryAt(DGSoln const &Y, std::vector<Position> const &po
     else if (equilibriumModel)
         equilibriumModel->Geometry(g, outputEquilibriumAt(Y, t), points);
     return g;
+}
+
+// See the declaration. One call a written state, through the hook a model may
+// override to serve points it never solved at, and off the output equilibrium
+// so that writing cannot move the run.
+Matrix const &SystemSolver::geometryForOutput(DGSoln const &Y, Time t,
+                                              std::vector<Position> const &points)
+{
+    const size_t n = static_cast<size_t>(nCells) * static_cast<size_t>((3 * nVars + nAux) * (k + 1));
+    if (outputGeometryCache.valid && outputGeometryCache.t == t &&
+        outputGeometryCache.points == points && outputGeometryCache.input.size() == n &&
+        Y.data() != nullptr &&
+        std::memcmp(outputGeometryCache.input.data(), Y.data(), n * sizeof(double)) == 0)
+        return outputGeometryCache.g;
+
+    // Every slot, for now: choosing them is the next change, and the vector is
+    // the hook's argument so that choosing them later is not a signature change.
+    std::vector<Index> slots(static_cast<size_t>(nGeom));
+    std::iota(slots.begin(), slots.end(), Index{0});
+
+    Matrix g = Matrix::Zero(static_cast<Eigen::Index>(slots.size()),
+                            static_cast<Eigen::Index>(points.size()));
+    if (fieldModel)
+        fieldModel->OutputGeometry(g, Vector(Y.getField()), points, slots, t);
+    else if (equilibriumModel)
+        equilibriumModel->OutputGeometry(g, outputEquilibriumAt(Y, t), points, slots);
+
+    outputGeometryCache.input.assign(Y.data(), Y.data() + n);
+    outputGeometryCache.t = t;
+    outputGeometryCache.points = points;
+    outputGeometryCache.g = std::move(g);
+    outputGeometryCache.valid = true;
+    return outputGeometryCache.g;
 }
 
 // See the declaration for why this is once per residual rather than once per

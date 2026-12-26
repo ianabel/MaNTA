@@ -91,6 +91,24 @@ public:
     std::vector<std::vector<Position>> asked;
 };
 
+/// A model that serves the output itself, as MEQ does from its snapshot:
+/// overrides OutputGeometry and counts the calls, leaving the work to the base
+/// default so the values written are the same ones.
+class OutputtingEquilibrium : public PlanEquilibrium
+{
+public:
+    void OutputGeometry(MatrixRef out, Equilibrium const &e, std::vector<Position> const &points,
+                        std::vector<Index> const &slots) override
+    {
+        ++outputCalls;
+        outputPoints.push_back(points);
+        EquilibriumModel::OutputGeometry(out, e, points, slots);
+    }
+
+    int outputCalls = 0;
+    std::vector<std::vector<Position>> outputPoints;
+};
+
 /// Tier 2: the manufactured field model, recording where it is asked. Its
 /// Geometry is pointwise, so each call is one point.
 class RecordingField : public ManufacturedField
@@ -497,6 +515,96 @@ BOOST_AUTO_TEST_CASE(a_field_model_is_asked_only_where_the_plan_says)
         checkEveryAskIsAnnounced(plan, model->asked,
                                  superconvergent ? "tier 2 sc" : "tier 2");
     }
+}
+
+
+// --------------------------------------------------------- the output hook --
+
+// One call per write, at every output point together, through a hook distinct
+// from Geometry -- because a model that can serve points the residual never
+// visits (MEQ, from its session's snapshot) must be able to say so, and a
+// model that cannot must be able to keep today's behaviour.
+BOOST_AUTO_TEST_CASE(output_asks_output_geometry_once_a_slice)
+{
+    auto model = std::make_shared<OutputtingEquilibrium>();
+    Grid grid(0.0, 1.0, nCells);
+    ManufacturedGeometricDiffusion<OutputtingEquilibrium> problem(*model);
+    SystemSolver sys(grid, k, &problem);
+    sys.setTau(1.0);
+    sys.setEquilibriumModel(model);
+    sys.resetCoeffs();
+    sys.setInputFile("geometry_output_once");
+    sys.setOutputCadence(0.05);
+    sys.setNOutput(nOutputPoints);
+    sys.setInitialTime(0.0);
+    sys.setMinStepSize(1e-14);
+    sys.setTolerances({1e-10}, 1e-8);
+    sys.setWriteOutput(true);
+    sys.setWriteDatFile(false);
+
+    const std::vector<Position> expected = expectedOutputGrid(grid, nOutputPoints);
+    {
+        CapturedOutput quiet;
+        sys.runSolver(0.1);
+    }
+
+    BOOST_TEST_REQUIRE(model->outputCalls > 0);
+    for (std::vector<Position> const &call : model->outputPoints)
+        BOOST_TEST(call == expected, "an output call did not get the whole grid at once");
+}
+
+// The default is what the output path does now, so a model that overrides
+// nothing is written exactly as it was. This is the half the cmp check against
+// main rests on.
+BOOST_AUTO_TEST_CASE(a_model_without_output_geometry_is_written_as_before)
+{
+    EquilibriumRun r = makeEquilibriumRun();
+    {
+        CapturedOutput quiet;
+        r.sys->runSolver(0.1);
+    }
+
+    // The default's answer at the output points, against Geometry's own, at the
+    // state the run ended on.
+    const std::vector<Position> points = expectedOutputGrid(*r.grid, nOutputPoints);
+    const Matrix throughGeometry = r.sys->geometryAt(r.sys->getSolution(), points, 0.1);
+    const Matrix throughOutput = r.sys->geometryForOutput(r.sys->getSolution(), 0.1, points);
+    BOOST_TEST_REQUIRE(throughOutput.rows() == throughGeometry.rows());
+    BOOST_TEST_REQUIRE(throughOutput.cols() == throughGeometry.cols());
+    for (Eigen::Index i = 0; i < throughGeometry.rows(); ++i)
+        for (Eigen::Index j = 0; j < throughGeometry.cols(); ++j)
+            BOOST_TEST(throughOutput(i, j) == throughGeometry(i, j), boost::test_tools::tolerance(0.0));
+}
+
+// The restart file is written at the state and time of the last slice, on the
+// same grid. Two writes, one call: a model that pays to extract 301 lines
+// should pay once.
+BOOST_AUTO_TEST_CASE(the_restart_file_and_the_slice_share_one_call)
+{
+    auto model = std::make_shared<OutputtingEquilibrium>();
+    Grid grid(0.0, 1.0, nCells);
+    ManufacturedGeometricDiffusion<OutputtingEquilibrium> problem(*model);
+    SystemSolver sys(grid, k, &problem);
+    sys.setTau(1.0);
+    sys.setEquilibriumModel(model);
+    sys.resetCoeffs();
+    sys.setInputFile("geometry_output_restart");
+    sys.setOutputCadence(0.1);
+    sys.setNOutput(nOutputPoints);
+    sys.setInitialTime(0.0);
+    sys.setMinStepSize(1e-14);
+    sys.setTolerances({1e-10}, 1e-8);
+    sys.setWriteOutput(true);
+    sys.setWriteDatFile(false);
+
+    {
+        CapturedOutput quiet;
+        sys.runSolver(0.2);
+    }
+
+    // t0 and two output times, and a restart at the last of them: four writes,
+    // three states.
+    BOOST_TEST(model->outputCalls == 3);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

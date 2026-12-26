@@ -3184,6 +3184,25 @@ class SystemSolver
         EquilibriumCache outputEquilibriumCache;
         long outputEquilibriumSolves = 0;
 
+        // The geometry the output file is written from, for the state it was
+        // written at: one OutputGeometry call serves every write at that state.
+        // A run that ends at an output time writes the slice and then the
+        // restart file, on the same grid at the same (Y, t), and a model that
+        // pays to extract the output lines should pay once. Reset in
+        // initialize()'s unconditional part, like both equilibrium caches.
+        struct OutputGeometryCache
+        {
+            std::vector<double> input;
+            Time t = 0.0;
+            std::vector<Position> points;
+            Matrix g;
+            bool valid = false;
+        } outputGeometryCache;
+
+        // The geometry at the output grid, through the model's OutputGeometry
+        // and off the output equilibrium, cached per written state.
+        Matrix const &geometryForOutput(DGSoln const &Y, Time t, std::vector<Position> const &points);
+
         // MEQ's AS-4: offer the model a safe point to move its own mesh at.
         //
         // **Only from a safe point** -- an accepted step at an output time

@@ -71,6 +71,22 @@ public:
         g = shaped(f(held(e), asArray(points)), g.rows(), g.cols(), "Geometry");
     }
 
+    // Optional: a model that defines no OutputGeometry keeps the base default,
+    // which is Geometry with the wanted rows selected -- today's behaviour, and
+    // the reason a model that cannot serve the output grid is no worse off than
+    // it was. A model that can (MEQ, from its snapshot) overrides it.
+    void OutputGeometry(MatrixRef out, Equilibrium const &e, std::vector<Position> const &points,
+                        std::vector<Index> const &slots) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "OutputGeometry"))
+        {
+            out = shaped(f(held(e), asArray(points), slots), out.rows(), out.cols(), "OutputGeometry");
+            return;
+        }
+        EquilibriumModel::OutputGeometry(out, e, points, slots);
+    }
+
     void applyResponse(MatrixRef dg, Equilibrium const &e, GlobalState const &states, GlobalState const &dp,
                        std::vector<Position> const &inputPoints, Vector const &weights, Time t,
                        std::vector<Position> const &geometryPoints) override

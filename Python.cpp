@@ -976,6 +976,16 @@ PYBIND11_MODULE(_manta, m) {
           "model the equilibrium at the restart state can cost a solve. The base "
           "writes nothing.")
       .def(
+          "OutputGeometry",
+          [](EquilibriumModel &, py::object, py::object, std::vector<Index> const &)
+          { return py::none(); },
+          py::arg("equilibrium"), py::arg("points"), py::arg("slots"),
+          "The geometry the output file is written from: rows `slots`, in that "
+          "order, at each of `points`, as a (len(slots), len(points)) array. "
+          "Asked once a written state, at the plan's AtOutput points, which no "
+          "residual visits -- so a model that keeps a snapshot can serve them "
+          "without solving again. The base calls Geometry and selects the rows.")
+      .def(
           "prepareGeometry", [](EquilibriumModel &, GeometryPlan const &) {},
           py::arg("plan"),
           "Told every point this run will ask for geometry at, before it asks at "

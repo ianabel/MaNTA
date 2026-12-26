@@ -223,6 +223,10 @@ class EquilibriumModel:
         """
         Offered a safe point to move the model's own mesh at, under AdaptEquilibrium. Return the equilibrium on the new mesh, or the one you were handed (or None) to say nothing moved. Raise if this model's own configuration is not adaptive. The base says nothing moved.
         """
+    def OutputGeometry(self, equilibrium: typing.Any, points: typing.Any, slots: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
+        """
+        The geometry the output file is written from: rows `slots`, in that order, at each of `points`, as a (len(slots), len(points)) array. Asked once a written state, at the plan's AtOutput points, which no residual visits -- so a model that keeps a snapshot can serve them without solving again. The base calls Geometry and selects the rows.
+        """
     def WriteRestart(self, equilibrium: typing.Any, path: str) -> None:
         """
         Write the model's own state beside MaNTA's restart file, at the given path. Called only when the spec sets writesRestart, since handing the model the equilibrium at the restart state can cost a solve. The base writes nothing.

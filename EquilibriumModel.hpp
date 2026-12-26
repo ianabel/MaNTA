@@ -153,6 +153,29 @@ public:
     /// The geometry slots of `e` at each of `points`: g is (nGeometry, points.size()).
     virtual void Geometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points) = 0;
 
+    /// The geometry the output file is written from: rows `slots`, in that
+    /// order, at each of `points`. `out` is (slots.size(), points.size()).
+    ///
+    /// Distinct from Geometry because the two are not the same job. Geometry is
+    /// asked inside the solve, at the points the discretisation uses, and has to
+    /// be cheap. This is asked once a write, at the output grid, which is points
+    /// no residual visits -- and a model that keeps a snapshot of its own answer
+    /// can serve them from it without solving again, while a model that cannot
+    /// keeps the default. Both are announced in advance (GeometryPlan.hpp,
+    /// GeometryCadence::AtOutput), so neither is a surprise.
+    ///
+    /// The default is Geometry over every slot, with the wanted rows selected:
+    /// exactly what the output path did before this hook existed.
+    virtual void OutputGeometry(MatrixRef out, Equilibrium const &e,
+                                std::vector<Position> const &points,
+                                std::vector<Index> const &slots)
+    {
+        Matrix all = Matrix::Zero(nGeometry(), static_cast<Eigen::Index>(points.size()));
+        Geometry(all, e, points);
+        for (size_t r = 0; r < slots.size(); ++r)
+            out.row(static_cast<Eigen::Index>(r)) = all.row(slots[r]);
+    }
+
     /// The response of the geometry to the input, dg = G'(p) dp: tier 1.
     ///
     /// `e` is the equilibrium Solve returned for `states` (on `inputPoints`, with

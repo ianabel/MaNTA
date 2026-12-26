@@ -69,6 +69,44 @@ class FreezesEverySolveOnly(PythonPressureBalance):
         return super().Geometry(e, points)
 
 
+class ServesBothCadences(PythonPressureBalance):
+    """What a model does once it honours the plan: freeze both sets, serve both.
+
+    Refuses anything outside, as MEQ does, and serves the output grid through
+    OutputGeometry -- one call a written state, at points no residual visits.
+    This is the run that cannot be written today.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.every_solve = None
+        self.at_output = None
+        self.refused = []
+        self.output_calls = 0
+
+    def prepareGeometry(self, plan):
+        self.every_solve = np.asarray(plan.pointsAt(MaNTA.GeometryCadence.EverySolve))
+        self.at_output = np.asarray(plan.pointsAt(MaNTA.GeometryCadence.AtOutput))
+
+    def _check(self, points, frozen, where):
+        outside = np.asarray(points)[~np.isin(np.asarray(points), frozen)]
+        if outside.size:
+            self.refused.append((where, outside))
+            raise ValueError(f"{where}: {outside[:3]} were not announced")
+
+    def Geometry(self, e, points):
+        # Either cadence: a case's own diagnostics read geometry at the output
+        # points through the pointwise provider, so Geometry is asked there too.
+        both = np.concatenate([self.every_solve, self.at_output])
+        self._check(points, both, "Geometry")
+        return super().Geometry(e, points)
+
+    def OutputGeometry(self, e, points, slots):
+        self.output_calls += 1
+        self._check(points, self.at_output, "OutputGeometry")
+        return np.asarray(super().Geometry(e, points))[list(slots), :]
+
+
 def config(stem, **overrides):
     return dict(BASE, OutputFilename=stem, **overrides)
 
@@ -144,6 +182,22 @@ def test_write_geometry_off_does_not_stop_the_case_asking_at_the_output_points()
     with pytest.raises(Exception):
         run("geometry_slots_off", strict, WriteGeometry=False, WriteOutput=True)
     assert strict.refused, "nothing asked at the output points with the slots off"
+
+
+def test_a_model_can_serve_the_output_grid_itself():
+    """The payoff: a run that honours the plan on both sides writes a file.
+
+    A model that serves only what it froze cannot write output today -- the
+    output grid is points it never solved at, and nothing told it they were
+    coming. Told, and given a hook that is asked once a written state rather
+    than once per slot per point, it serves them and the run completes.
+    """
+    model = ServesBothCadences(boundaries())
+    run("geometry_output_served", model, WriteOutput=True)
+
+    assert model.refused == [], f"asked outside the plan: {model.refused}"
+    assert model.output_calls > 0, "OutputGeometry was never reached"
+    assert model.at_output is not None and model.at_output.size > 0
 
 
 def test_a_model_without_prepare_geometry_is_left_alone():

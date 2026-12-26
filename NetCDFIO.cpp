@@ -293,7 +293,7 @@ void SystemSolver::initialiseFieldOutput(NetCDFIO &file, Time tEval)
 
 	if (!writeGeometry)
 		return;
-	const Matrix G = geometryAt(y, file.OutputGrid(), tEval);
+	Matrix const &G = geometryForOutput(y, tEval, file.OutputGrid());
 	for (Index g = 0; g < nGeom; ++g)
 	{
 		const Vector row = G.row(g).transpose();
@@ -317,7 +317,7 @@ void SystemSolver::writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval
 
 	if (!writeGeometry)
 		return;
-	const Matrix G = geometryAt(y, file.OutputGrid(), tEval);
+	Matrix const &G = geometryForOutput(y, tEval, file.OutputGrid());
 	for (Index g = 0; g < nGeom; ++g)
 	{
 		const Vector row = G.row(g).transpose();

@@ -67,6 +67,27 @@ public:
     /// The metric at one point. `out` is length nGeometry and arrives zeroed.
     virtual void Geometry(VectorRef out, Vector const &psi, Position x, Time t) = 0;
 
+    /// The geometry the output file is written from: rows `slots`, in that
+    /// order, at each of `points`. `out` is (slots.size(), points.size()).
+    /// See EquilibriumModel::OutputGeometry for why this is a hook of its own.
+    ///
+    /// The default is Geometry point by point with the wanted rows selected,
+    /// which is exactly what the output path did before this hook existed --
+    /// so a field model that overrides nothing writes the same bytes.
+    virtual void OutputGeometry(MatrixRef out, Vector const &psi,
+                                std::vector<Position> const &points,
+                                std::vector<Index> const &slots, Time t)
+    {
+        Vector col(nGeometry());
+        for (size_t j = 0; j < points.size(); ++j)
+        {
+            col.setZero();
+            Geometry(col, psi, points[j], t);
+            for (size_t r = 0; r < slots.size(); ++r)
+                out(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(j)) = col(slots[r]);
+        }
+    }
+
     /// d(geometry slot g)/d(psi_m), shape (nGeometry, nFieldDOF), arrives zeroed.
     virtual void dGeometry_dpsi(MatrixRef out, Vector const &psi, Position x, Time t) = 0;
 
