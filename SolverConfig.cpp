@@ -373,6 +373,9 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
     // Those whose presence, rather than value, is the signal.
     if (auto s = spelling("t_final"))
         c.t_final = std::get<double>(source.get(*s, Type::Double));
+    if (auto s = spelling("GeometryOutputSlots"))
+        c.GeometryOutputSlots = std::get<std::vector<std::string>>(source.get(*s, Type::StringList));
+
     if (auto s = spelling("SteadyStateTolerance"))
         c.SteadyStateTolerance = std::get<double>(source.get(*s, Type::Double));
     if (auto s = spelling("Superconvergent"))
@@ -1103,6 +1106,8 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
     system.setSuperconvergent(config.Superconvergent.value_or(false));
     system.setWriteOutput(config.WriteOutput);
     system.setWriteGeometry(config.WriteGeometry);
+    if (config.GeometryOutputSlots)
+        system.setGeometryOutputSlots(*config.GeometryOutputSlots);
     system.setWriteDatFile(config.WriteDatFile);
     system.setWriteDebugDatFiles(config.WriteDebugDatFiles);
     system.setAggressiveTimesteps(config.AggressiveTimesteps);

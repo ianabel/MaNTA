@@ -1048,6 +1048,65 @@ arrays, and a case overrides the hook like any other:
            self.shapes = plan.batchSizes(manta.EvaluationEntry.ComputePhysics)
            self.profile = tabulate(plan.points(manta.EvaluationKind.Residual))
 
+.. _geometry-plans:
+
+Geometry plans
+~~~~~~~~~~~~~~
+
+The same promise, to the other party. A geometry source -- an
+``EquilibriumModel`` or a ``FieldModel`` -- is asked for the metric at points
+MaNTA chooses, and a model that solves on a mesh of its own and extracts lines
+from the answer has to know which points before it can prepare for them.
+``prepareGeometry(plan)`` tells it, from ``SystemSolver::initialize()`` and
+before the run's first ``Solve``, with a ``GeometryPlan`` (``GeometryPlan.hpp``):
+one ``GeometrySite`` per place geometry is evaluated, each carrying its points
+and its cadence. The default does nothing, and the model is told only when the
+plan changes, exactly as a case is told about evaluation.
+
+There are two cadences, and the difference is what a model may do about them:
+
+``GeometryCadence::EverySolve``
+   Points the solve itself visits -- the physics nodes, the basis nodes when a
+   scalar constraint reads geometry under ``Superconvergent``, both faces of
+   every cell under a face tau, and a tier-1 model's coupling points. These are
+   asked for on every residual and Jacobian build, so they are what a model
+   freezes, tabulates or compiles for.
+``GeometryCadence::AtOutput``
+   The output grid: ``OutputPoints`` points spanning the domain, asked for once
+   a written state, and only when ``WriteOutput`` is on. They are *not* visited
+   by any residual. Note that ``WriteGeometry`` does not remove them: a case's
+   own ``writeDiagnostics`` reads geometry at the output points through the
+   pointwise provider whether the model's own slots are written or not.
+
+``plan.pointsAt(cadence)`` is the union of a cadence's sites, sorted and
+deduplicated; ``plan.covers(x, cadence)`` asks about one point;
+``plan.sitesOf(cadence)`` gives the sites with the strings that say what each is
+for. As with an evaluation plan, the plan depends only on the discretisation and
+the configuration and never on the run, so a site some runs never reach is
+listed anyway and ``==`` is plain equality.
+
+**The plan is complete, and it is tight.** Every point the solver asks a
+geometry source at was announced at one cadence or the other, and every point
+announced for ``EverySolve`` is in fact asked for --
+``GeometryPlanTests.cpp``'s ``every_geometry_call_is_announced`` records what a
+model is handed across the configurations that move the point sets and fails on
+either. A model that honours the plan can therefore refuse anything outside it,
+which is the point: an unannounced ask is a run that fails loudly rather than a
+model that silently serves the wrong thing.
+
+From Python the plan is a ``manta.GeometryPlan`` whose point sets are numpy
+arrays:
+
+.. code-block:: python
+
+   class MyEquilibrium(manta.EquilibriumModel):
+       def prepareGeometry(self, plan):
+           self.frozen = plan.pointsAt(manta.GeometryCadence.EverySolve)
+           self.for_output = plan.pointsAt(manta.GeometryCadence.AtOutput)
+
+See :ref:`coupled-output` for ``OutputGeometry``, the hook the ``AtOutput``
+points are asked through.
+
 Regridding
 ~~~~~~~~~~
 

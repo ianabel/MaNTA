@@ -359,6 +359,38 @@ flag every tier-0 run paid an extra equilibrium solve to build a restart the
 default `WriteRestart` discarded;
 `write_geometry_off_asks_nothing_for_output` is what caught it.
 
+**The output grid is announced, and `WriteOutput` is the gate, not
+`WriteGeometry`.** `GeometryPlan`'s `AtOutput` site lists the output points, and
+the condition on it is `writeOutput && nOut > 1`. Reaching for `writeGeometry`
+there is the obvious mistake and it is wrong:
+`AutodiffTransportSystem.cpp`'s diagnostics writers call `fillGeometry` one
+point at a time, at each output-grid point, through the pointwise geometry
+provider, whenever a slice is written. `WriteGeometry` governs the *model's own
+slots*, not whether anything evaluates geometry there. A model that freezes only
+the announced points therefore has to be told about the output grid even on a
+`WriteGeometry = false` run, and
+`every_geometry_call_is_announced` plus `test_write_geometry_off_does_not_stop_the_case_asking_at_the_output_points`
+are what hold that.
+
+**`scalarStatesAt`'s basis nodes need `nScalars > 0` as well as
+`Superconvergent`.** The other half of the same plan, and the one the tight
+direction caught: the site that evaluates geometry at the basis nodes is reached
+only from `ScalarGPrime` and the two scalar-constraint sites, each behind
+`nScalars > 0`. Announced on a case with no scalars, it is `k+1` lines a cell
+that a model freezes and is never asked for. `geometryInputAt`, whose name the
+first version of the comment carried, evaluates no geometry at all -- it is
+`evalOnNodes` with the scalars dropped. The positive half lives in
+`ScalarGeometryTests.cpp`, which has the only case with both scalars and
+geometry; the negative in `GeometryPlanTests.cpp`.
+
+**A failed `OutputGeometry` writes fill values and the run finishes.** The same
+bargain as the adjoint's. `geometryForOutput` catches, warns once with the
+model's name, the time and the model's message, counts the rest and reports the
+count in the run summary. It also caches per written state and grid, so the last
+slice and the restart file -- same `(Y, t)`, same grid -- cost one call;
+`EquilibriumTests.cpp`'s `writing_output_leaves_the_solve_as_it_was` expects
+`slices`, not `slices + 1`, for that reason.
+
 **The restart test's oracle is the raw netCDF array, not `getSolution()`.**
 `yJac` is filled through `DGSoln::copy`, which is the function that carries the
 field block — so a comparison rooted in `getSolution()` on both sides agrees at

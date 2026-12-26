@@ -253,10 +253,13 @@ void SystemSolver::initialiseNetCDF(std::string const &NetcdfOutputFile, size_t 
 //
 // The group, its label and the geometry slots come from whichever source of
 // geometry is attached; only a field model has DOFs to write. Geometry is read
-// through geometryAt on `y` at every output point at once: one Geometry call a
-// slice, on the solve's equilibrium when it is at this state and on one solved
-// for the output otherwise (outputEquilibriumAt). Without writeGeometry the
-// slots are left out and nothing is asked of the model.
+// through geometryForOutput on `y` -- one OutputGeometry call a written state,
+// at every chosen slot and every output point together, cached per state and
+// grid so the last slice and the restart file share it, and on the solve's
+// equilibrium when it is at this state or on one solved for the output
+// otherwise (outputEquilibriumAt). Without writeGeometry the slots are left
+// out and nothing is asked of the model; GeometryOutputSlots chooses among
+// them, and a slot left out is not asked for either.
 namespace
 {
 struct FieldOutputSpec
@@ -293,11 +296,12 @@ void SystemSolver::initialiseFieldOutput(NetCDFIO &file, Time tEval)
 
 	if (!writeGeometry)
 		return;
-	const Matrix G = geometryAt(y, file.OutputGrid(), tEval);
-	for (Index g = 0; g < nGeom; ++g)
+	Matrix const &G = geometryForOutput(y, tEval, file.OutputGrid());
+	for (size_t r = 0; r < geometryOutputSlots.size(); ++r)
 	{
-		const Vector row = G.row(g).transpose();
-		file.AddValues(out.name, (*out.geometry)[g].name, (*out.geometry)[g].description, (*out.geometry)[g].units,
+		FieldSlot const &slot = (*out.geometry)[geometryOutputSlots[r]];
+		const Vector row = G.row(static_cast<Eigen::Index>(r)).transpose();
+		file.AddValues(out.name, slot.name, slot.description, slot.units,
 					   std::vector<double>(row.data(), row.data() + row.size()));
 	}
 }
@@ -317,11 +321,12 @@ void SystemSolver::writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval
 
 	if (!writeGeometry)
 		return;
-	const Matrix G = geometryAt(y, file.OutputGrid(), tEval);
-	for (Index g = 0; g < nGeom; ++g)
+	Matrix const &G = geometryForOutput(y, tEval, file.OutputGrid());
+	for (size_t r = 0; r < geometryOutputSlots.size(); ++r)
 	{
-		const Vector row = G.row(g).transpose();
-		file.AppendValues(name, tIndex, geometry[g].name, std::vector<double>(row.data(), row.data() + row.size()));
+		const Vector row = G.row(static_cast<Eigen::Index>(r)).transpose();
+		file.AppendValues(name, tIndex, geometry[geometryOutputSlots[r]].name,
+						  std::vector<double>(row.data(), row.data() + row.size()));
 	}
 }
 

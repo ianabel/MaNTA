@@ -296,10 +296,14 @@ BOOST_AUTO_TEST_CASE(an_adapt_replaces_the_cache_at_an_unchanged_state)
     BOOST_CHECK_EQUAL(sys.getEquilibriumAdapts(), 1);
 }
 
-// The other two things an adapt invalidates. The output cache is the one most
+// The other three things an adapt invalidates. The output cache is the one most
 // likely to hold the old generation at this very state, because an output-time
 // adapt is taken from it; reducedBlocks holds a shared_ptr to the equilibrium
-// its blocks were built on.
+// its blocks were built on; and outputGeometryCache holds the *values* read off
+// that equilibrium, keyed on the state's bytes with no mesh generation in the
+// key either -- so a restart written after an output-time adapt, at the state
+// and time of the slice that triggered it, would carry the superseded mesh's
+// geometry.
 BOOST_AUTO_TEST_CASE(an_adapt_drops_the_output_cache_and_the_reduced_blocks)
 {
     auto r = makeAdaptRun();
@@ -308,6 +312,9 @@ BOOST_AUTO_TEST_CASE(an_adapt_drops_the_output_cache_and_the_reduced_blocks)
     r.model->behaviour = GenerationEquilibrium::Behaviour::Move;
     Scratch s(sys, *r.grid, 2);
 
+    sys.resolveGeometryOutputSlots();
+    sys.geometryForOutput(*s.Y, 0.1, {0.25, 0.75});
+    BOOST_REQUIRE(sys.outputGeometryCache.valid);
     sys.outputEquilibriumAt(*s.Y, 0.1);
     BOOST_REQUIRE(sys.outputEquilibriumCache.eq != nullptr);
     sys.reducedBlocks.eq = sys.outputEquilibriumCache.eq;
@@ -317,6 +324,7 @@ BOOST_AUTO_TEST_CASE(an_adapt_drops_the_output_cache_and_the_reduced_blocks)
     BOOST_TEST(sys.outputEquilibriumCache.eq == nullptr);
     BOOST_TEST(sys.outputEquilibriumCache.input.empty());
     BOOST_TEST(sys.reducedBlocks.eq == nullptr);
+    BOOST_TEST(!sys.outputGeometryCache.valid);
     // ...and the solve's own cache holds the new generation instead.
     BOOST_REQUIRE(sys.equilibriumCache.eq != nullptr);
     BOOST_TEST(dynamic_cast<GenerationEquilibrium::Answer const &>(*sys.equilibriumCache.eq).generation == 1);

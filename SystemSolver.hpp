@@ -18,6 +18,8 @@
 #include <Eigen/Core>
 #include <Eigen/Dense>
 
+#include "GeometryPlan.hpp"
+
 #include "Logging.hpp"
 #include <fstream>
 #include <functional>
@@ -1188,6 +1190,18 @@ class SystemSolver
         // that a candidate level is costed by exactly the sites it would have
         // rather than by a formula for them.
         EvaluationPlan evaluationPlanFor(Grid const &grid, unsigned int k) const;
+
+        // The geometry slots to write, by name, overriding the spec's own
+        // choice. An empty vector writes none.
+        void setGeometryOutputSlots(std::vector<std::string> names) { geometryOutputSlotNames = std::move(names); }
+        std::vector<Index> const &getGeometryOutputSlots() const { return geometryOutputSlots; }
+
+        // Where the *source* of geometry is asked, as the two plans above say
+        // where the case is. Built from the same discretisation, so the two
+        // agree on the nodes by construction rather than by two copies of the
+        // arithmetic. Empty when no field or equilibrium model is attached.
+        GeometryPlan geometryPlan() const { return geometryPlanFor(grid, k); }
+        GeometryPlan geometryPlanFor(Grid const &grid, unsigned int k) const;
 
         void setAdjointProblem(AdjointProblem *ap) { adjointProblem = ap; };
         void runAdjointSolve();
@@ -3175,6 +3189,43 @@ class SystemSolver
         EquilibriumCache outputEquilibriumCache;
         long outputEquilibriumSolves = 0;
 
+        // The geometry the output file is written from, for the state it was
+        // written at: one OutputGeometry call serves every write at that state.
+        // A run that ends at an output time writes the slice and then the
+        // restart file, on the same grid at the same (Y, t), and a model that
+        // pays to extract the output lines should pay once. Reset in
+        // initialize()'s unconditional part, like both equilibrium caches.
+        struct OutputGeometryCache
+        {
+            std::vector<double> input;
+            Time t = 0.0;
+            std::vector<Position> points;
+            Matrix g;
+            bool valid = false;
+        } outputGeometryCache;
+
+        // The geometry at the output grid, through the model's OutputGeometry
+        // and off the output equilibrium, cached per written state.
+        Matrix const &geometryForOutput(DGSoln const &Y, Time t, std::vector<Position> const &points);
+
+        // Which geometry slots the output file carries, as indices into the
+        // model's spec, resolved in initialize() once the model is known.
+        std::vector<Index> geometryOutputSlots;
+
+        // The run's override of the spec's own choice, if the configuration
+        // made one. Presence is the signal: an empty vector is "none", which is
+        // a decision, and absence is "whatever the model publishes".
+        std::optional<std::vector<std::string>> geometryOutputSlotNames;
+
+        // Fills geometryOutputSlots from the spec or from the names, refusing a
+        // name no slot has.
+        void resolveGeometryOutputSlots();
+
+        // Written states whose geometry the model could not supply, and which
+        // therefore carry fill values. Reported once in the run summary; only
+        // the first is warned about in full. Reset in initialize().
+        long outputGeometryFailures = 0;
+
         // MEQ's AS-4: offer the model a safe point to move its own mesh at.
         //
         // **Only from a safe point** -- an accepted step at an output time
@@ -3472,7 +3523,11 @@ class SystemSolver
 
         std::filesystem::path inputFilePath;
         double dt0 = 0.0; // initial dt for CalcIC
-        int nOut;
+        // ConfigSchema's OutputPoints default. Given one because geometryPlan()
+        // is public and reads it, so a caller that asks a freshly built solver
+        // for its plan before setNOutput would otherwise read an indeterminate
+        // value.
+        int nOut = 301;
         double min_step_size;
 
         int getErrorWeights( N_Vector y, N_Vector ewt );

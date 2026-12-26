@@ -76,6 +76,7 @@ void SystemSolver::initialize()
 	equilibriumCache = {};
 	equilibriumSolves = 0;
 	outputEquilibriumCache = {};
+	outputGeometryCache = {};
 	outputEquilibriumSolves = 0;
 	// RF_cellwise: a run changes this, so a reused solver must not inherit it.
 	equilibriumAdapts = 0;
@@ -229,6 +230,25 @@ void SystemSolver::initialize()
 					site.batchSize(), maxPhysicsBatch));
 	}
 	problem->deliverEvaluationPlan(plan);
+
+	// The same promise, to the other party. A geometry source is told every
+	// point it will be asked at before it is asked at any of them, so that it
+	// can set up what it serves them from instead of inferring the points from
+	// the first call it happens to receive. Here, beside the case's plan and
+	// before initialiseMatrices and setInitialConditions, because the mass
+	// matrix's aFn and the initial projection are already physics and a case
+	// may read geometry from either. Offered on every run; the model compares
+	// and is told only when it differs, so a reused solver rebuilds nothing.
+	outputGeometryFailures = 0;
+	resolveGeometryOutputSlots();
+	if (fieldModel || equilibriumModel)
+	{
+		auto geometry = std::make_shared<const GeometryPlan>(geometryPlan());
+		if (equilibriumModel)
+			equilibriumModel->deliverGeometryPlan(geometry);
+		else
+			fieldModel->deliverGeometryPlan(geometry);
+	}
 
 	if (!initialised)
 		initialiseMatrices();
@@ -1499,6 +1519,13 @@ void SystemSolver::finishRun()
 	// the model's own record -- meq.manta's coupling.adapts -- is the detail.
 	if (equilibriumAdapts > 0)
 		std::println("Equilibrium mesh adapts                :{}", equilibriumAdapts);
+
+	// Beside it rather than only in the warning, because a run writes many
+	// slices and only the first failure is reported in full: a reader who
+	// finds fill values in one group needs to know how much of the file they
+	// cover without counting them.
+	if (outputGeometryFailures > 0)
+		std::println("Output states missing geometry         :{}", outputGeometryFailures);
 
 	// The adjoint solve is allowed to fail, and its failure must not take the
 	// forward run's output with it.

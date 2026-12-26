@@ -67,6 +67,11 @@ bool isRequired(Entry const &e, Reader r);
 // wrote.
 std::string_view nearestKey(std::string_view key);
 
+// The same did-you-mean over an arbitrary list of names, for the places a value
+// rather than a key is checked against a model's own vocabulary -- the geometry
+// slots a run asks to have written. Empty when nothing is close enough.
+std::string_view nearestOf(std::string_view name, std::vector<std::string_view> const &candidates);
+
 const char *typeName(Type t);
 
 } // namespace ConfigSchema

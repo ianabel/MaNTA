@@ -305,6 +305,13 @@ const std::vector<Entry> &table()
         {"WriteGeometry", {}, Type::Bool, Category::Solver, false, false, true,
          "With a field or equilibrium model, write its geometry slots into that output. "
          "Off, its group keeps the field's unknowns and its label."},
+        {"GeometryOutputSlots", {}, Type::StringList, Category::Solver, false, false,
+         std::vector<std::string>{},
+         "Which of the model's geometry slots the output carries, by name. Absent, the "
+         "model's own choice -- each slot's spec says whether it belongs in a file. An "
+         "array names exactly those slots, the model's choice included or not; an empty "
+         "array writes none. A slot left out is not written and not asked for, so a model "
+         "that pays to extract a line per slot pays only for the ones that are read."},
         {"WriteDatFile", {}, Type::Bool, Category::Solver, false, false, false,
          "Also write the plain-text gnuplot output <stem>.dat."},
         {"WriteDebugDatFiles", {}, Type::Bool, Category::Solver, false, false, false,
@@ -440,6 +447,24 @@ std::string_view nearestKey(std::string_view key)
         {
             bestDistance = d;
             best = e.name;
+        }
+    }
+    return best;
+}
+
+std::string_view nearestOf(std::string_view name, std::vector<std::string_view> const &candidates)
+{
+    std::string_view best;
+    std::size_t bestDistance = std::string_view::npos;
+    for (std::string_view c : candidates)
+    {
+        const std::size_t d = editDistance(name, c);
+        // nearestKey's threshold, for nearestKey's reason.
+        const std::size_t limit = std::max(name.size(), c.size()) / 2;
+        if (d <= limit && d < bestDistance)
+        {
+            bestDistance = d;
+            best = c;
         }
     }
     return best;
