@@ -37,7 +37,7 @@ second stays dead until `meq.manta` sets `writes_restart = True` on its spec
 | task | what | state |
 |---|---|---|
 | 1 | the two virtuals and their defaults, trampolined | **built** (#117); also bound on the class, so they can be discovered (#119, §4.4) |
-| 2 | `AdaptEquilibrium`, and `adaptEquilibrium()`'s cache fix-up | **built** (#117); the fix-up is seven holders, not three (§4.1) |
+| 2 | `AdaptEquilibrium`, and `adaptEquilibrium()`'s cache fix-up | **built** (#117); the fix-up is eight holders, not three (§4.1) |
 | 3 | the time-march safe point: `IDAReInit`, and counters that survive it | **built** (#117); the counters took two goes (§4.5) |
 | 4 | the steady-slice safe point: a forced Jacobian rebuild | **built** (#117) **without the forcing** -- it was unnecessary (§4.2) |
 | 5 | `WriteRestart` beside every restart file | **built** (#117), gated on a declared `writesRestart` the design did not have (§4.3) |
@@ -116,7 +116,9 @@ The fix-up after an adapt is the reply's, and it is three things, not one:
 
 **Amended by §4.1: three was wrong.** The branch review found four more holders
 of the superseded equilibrium, one of them on the adjoint side, where a stale
-block is a wrong gradient rather than a slow Newton.
+block is a wrong gradient rather than a slow Newton. A later branch (#136) added
+an eighth, and the count is not the point: the point is that nothing enumerates
+these, so every cache keyed on the state's bytes is one somebody has to remember.
 
 ---
 
@@ -606,7 +608,7 @@ Names as built, which the tasks above do not use: the flag is
 `adaptEquilibriumAtSafePoints`, not `adaptEquilibriumKey`; the key sits in
 `Category::FieldSelection`, beside the keys that configure what it adapts.
 
-### 4.1 The fix-up is seven holders, not three
+### 4.1 The fix-up is eight holders, not three
 
 §1 and task 2 list `equilibriumCache`, `outputEquilibriumCache` and
 `reducedBlocks`. The branch review found four more, each keyed on the state's
@@ -625,7 +627,17 @@ rather than an invariant, and `adjointDerivativesAt` *does* reuse its record.
 CLAUDE.md's rule is why this is not left to the accident: a stale block in the
 forward Jacobian only slows Newton, and the same block in the adjoint is a
 silently wrong gradient beside a correct `G`.
-`an_adapt_drops_every_holder_of_the_old_equilibrium` pins all seven.
+`an_adapt_drops_every_holder_of_the_old_equilibrium` pins the four this branch
+found; `an_adapt_drops_the_output_cache_and_the_reduced_blocks` pins the rest.
+
+**An eighth arrived with #136.** `outputGeometryCache` holds the geometry the
+output writers evaluated, keyed on the state's bytes and the points -- the same
+key shape, with the same blind spot -- so an output-time adapt would serve the
+new mesh's output from the old mesh's metric. That branch's own review caught
+it, and the fix is the line beside the other drops. The count in this heading
+will go stale again: there is no list of these caches anywhere, and the only
+thing that finds a new one is somebody reading `adaptEquilibrium` beside the
+cache they just added.
 
 ### 4.2 Nothing is forced after a steady-slice adapt
 
