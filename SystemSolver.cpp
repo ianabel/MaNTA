@@ -979,13 +979,21 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
     add(GeometryCadence::EverySolve, "physicsNodesAt(): the metric the physics is evaluated on",
         physicsNodes);
 
-    // geometryInputAt(): the basis nodes, which the scalar and field rows read
-    // and which an equilibrium model is handed as its own input. Listed only
-    // under the superconvergent scheme: without it the physics nodes *are* the
-    // basis nodes, and geometryInputAt copies the geometry already evaluated
-    // rather than asking for it again.
-    if (superconvergent)
-        add(GeometryCadence::EverySolve, "geometryInputAt(): the basis nodes, for the scalar and field rows",
+    // scalarStatesAt(): the basis nodes, which a scalar constraint integrating
+    // over the device reads (a mirror's V'). Two conditions, both of them
+    // narrower than they look, and every_geometry_call_is_announced found the
+    // second by announcing a set no run asked for:
+    //
+    //  * under the superconvergent scheme only -- without it the physics nodes
+    //    *are* the basis nodes, and scalarStatesAt copies the geometry already
+    //    evaluated rather than asking for it again;
+    //  * with global scalars only -- scalarStatesAt is reached from ScalarGPrime
+    //    and the two scalar-constraint sites, each of them behind nScalars > 0.
+    //
+    // geometryInputAt, which an equilibrium model is handed as its own input,
+    // evaluates no geometry at all: it is evalOnNodes with the scalars dropped.
+    if (superconvergent && nScalars > 0)
+        add(GeometryCadence::EverySolve, "scalarStatesAt(): the basis nodes, for the scalar constraints",
             basisNodes);
 
     // faceStates(): both faces of every cell, one-sided, so each interior face
@@ -1013,7 +1021,7 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
     if (reducedCoupling())
     {
         std::vector<Position> coupling = physicsNodes;
-        if (superconvergent)
+        if (superconvergent && nScalars > 0)
             coupling.insert(coupling.end(), basisNodes.begin(), basisNodes.end());
         add(GeometryCadence::EverySolve, "updateReducedBlocks(): the tier-1 coupling points",
             std::move(coupling));

@@ -439,6 +439,24 @@ std::vector<double> solutionOf(SystemSolver const &sys)
 
 constexpr std::array<Tier, 3> allTiers{Tier::Field, Tier::Consistent, Tier::Reduced};
 
+/// The k+1 basis nodes of every cell, in cell order.
+std::vector<Position> basisNodesOf(Grid const &grid, Index degree)
+{
+    const NodalBasis basis = NodalBasis::getBasis(degree);
+    Vector const &nodes = basis.getNodes();
+    std::vector<Position> points;
+    for (Grid::Index i = 0; i < grid.getNCells(); ++i)
+        for (Index j = 0; j < degree + 1; ++j)
+            points.push_back(grid[i].fromRef(nodes(j)));
+    return points;
+}
+
+bool containsAll(std::vector<Position> const &haystack, std::vector<Position> const &needles)
+{
+    return std::all_of(needles.begin(), needles.end(), [&](Position x)
+                       { return std::find(haystack.begin(), haystack.end(), x) != haystack.end(); });
+}
+
 } // namespace
 
 BOOST_AUTO_TEST_SUITE(scalar_geometry_tests)
@@ -862,6 +880,43 @@ BOOST_AUTO_TEST_CASE(a_geometry_group_named_for_a_scalar_is_refused)
         BOOST_TEST(what.find("scalar 1") != std::string::npos, what);
     }
     BOOST_CHECK_NO_THROW(sys.setFieldModel(std::make_shared<ManufacturedField>()));
+}
+
+// The geometry plan's one scalar-dependent point set (GeometryPlan.hpp).
+//
+// scalarStatesAt evaluates geometry at the basis nodes -- which is what lets a
+// constraint integrating over the device read a mirror's V' -- but only under
+// two conditions at once. Without the superconvergent scheme the physics nodes
+// *are* the basis nodes and it copies rather than asking; without global
+// scalars it is not reached at all, since its three callers are each behind
+// nScalars > 0. This case is the one with both, so it is the only place the
+// positive half can be stated. GeometryPlanTests.cpp pins the negative on a
+// case with no scalars, and found this condition by announcing a set no run
+// asked for.
+BOOST_AUTO_TEST_CASE(a_scalar_beside_geometry_puts_the_basis_nodes_in_the_plan)
+{
+    constexpr Index nCells = 4, k = 2;
+    const std::vector<Position> basisNodes = basisNodesOf(Grid(0.0, 1.0, nCells), k);
+
+    for (Tier tier : allTiers)
+    {
+        Run sc = makeRun(tier, nCells, k, true);
+        const std::vector<Position> every =
+            sc.sys->geometryPlan().pointsAt(GeometryCadence::EverySolve);
+        BOOST_TEST(containsAll(every, Postprocessor::starPointsOn(*sc.grid, k)),
+                   name(tier) << ": the star nodes are not in the plan");
+        BOOST_TEST(containsAll(every, basisNodes),
+                   name(tier) << ": a scalar reads geometry at the basis nodes and the plan "
+                                 "does not announce them");
+
+        // Without the superconvergent scheme the basis nodes are the physics
+        // nodes, so they are in the plan either way and this says nothing about
+        // the scalar site -- stated so that the next reader does not add the
+        // case and think it covers anything.
+        Run plain = makeRun(tier, nCells, k, false);
+        BOOST_TEST(containsAll(plain.sys->geometryPlan().pointsAt(GeometryCadence::EverySolve),
+                               basisNodes));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

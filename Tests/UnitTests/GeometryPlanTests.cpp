@@ -70,6 +70,7 @@ public:
 
     void Geometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points) override
     {
+        asked.push_back(points);
         auto const &a = dynamic_cast<Answer const &>(e);
         for (size_t j = 0; j < points.size(); ++j)
             g(0, static_cast<Eigen::Index>(j)) = 1.0 + a.psi * manufacturedC(points[j]);
@@ -86,7 +87,60 @@ public:
     /// "prepare" and "solve", in the order they happened.
     std::vector<std::string> log;
     std::vector<GeometryPlan> plans;
+    /// Every Geometry call's points, in order.
+    std::vector<std::vector<Position>> asked;
 };
+
+/// Tier 2: the manufactured field model, recording where it is asked. Its
+/// Geometry is pointwise, so each call is one point.
+class RecordingField : public ManufacturedField
+{
+public:
+    void Geometry(VectorRef out, Vector const &psi, Position x, Time t) override
+    {
+        asked.push_back({x});
+        ManufacturedField::Geometry(out, psi, x, t);
+    }
+
+    void prepareGeometry(std::shared_ptr<const GeometryPlan> plan) override { plans.push_back(*plan); }
+
+    std::vector<std::vector<Position>> asked;
+    std::vector<GeometryPlan> plans;
+};
+
+/// Both directions, which is the whole value of a plan.
+///
+/// Complete: every point the solver asked at was announced, at one cadence or
+/// the other -- a model that honours the plan refuses anything else, so an
+/// unannounced ask is a run that fails rather than a run that is slightly
+/// slower. Tight: every point announced for every Solve was in fact asked for,
+/// because a set a model freezes and is never asked for is a cost it carries on
+/// every Solve for nothing.
+///
+/// The AtOutput half is deliberately not required to be used: a run can end
+/// without writing a slice, and the output points are a promise about what may
+/// be asked rather than what will be.
+void checkEveryAskIsAnnounced(GeometryPlan const &plan,
+                              std::vector<std::vector<Position>> const &asked,
+                              std::string const &label)
+{
+    BOOST_TEST_REQUIRE(!asked.empty(), label << ": nothing asked for geometry at all");
+
+    for (std::vector<Position> const &call : asked)
+        for (Position x : call)
+            BOOST_TEST((plan.covers(x, GeometryCadence::EverySolve) ||
+                        plan.covers(x, GeometryCadence::AtOutput)),
+                       label << ": geometry was asked for at x = " << x
+                             << ", which the plan does not announce");
+
+    for (Position x : plan.pointsAt(GeometryCadence::EverySolve))
+    {
+        const bool seen = std::any_of(asked.begin(), asked.end(), [&](std::vector<Position> const &c)
+                                      { return std::find(c.begin(), c.end(), x) != c.end(); });
+        BOOST_TEST(seen, label << ": x = " << x
+                               << " was announced for every Solve and never asked for");
+    }
+}
 
 constexpr Index nCells = 4, k = 2, nOutputPoints = 11;
 
@@ -231,10 +285,18 @@ BOOST_AUTO_TEST_CASE(the_plan_lists_the_points_each_tier_is_asked_at)
     {
         EquilibriumRun sc = makeEquilibriumRun({.superconvergent = true});
         const std::vector<Position> every = sc.sys->geometryPlan().pointsAt(GeometryCadence::EverySolve);
-        // Both sets: the physics is evaluated on the star nodes and the scalar
-        // and field rows on the basis nodes.
         BOOST_TEST(containsAll(every, starNodes));
-        BOOST_TEST(containsAll(every, basisNodes));
+        // And *not* the basis nodes, which is the half that is easy to get
+        // wrong and which every_geometry_call_is_announced caught: the only
+        // thing that evaluates geometry there is scalarStatesAt, which is
+        // reached from ScalarGPrime and the two scalar-constraint sites and so
+        // never on a case with no global scalars. Announced here, a model would
+        // freeze k+1 lines a cell and never be asked for one of them.
+        //
+        // The positive half -- scalars *and* Superconvergent, where the basis
+        // nodes are announced and asked for -- is in ScalarGeometryTests.cpp,
+        // which has the case with both.
+        BOOST_TEST(!containsAll(every, basisNodes));
     }
 
     {
@@ -367,6 +429,74 @@ BOOST_AUTO_TEST_CASE(delivery_leaves_a_reused_solver_bit_for_bit)
     for (double x : {0.1, 0.3, 0.5, 0.7, 0.9})
         BOOST_TEST(fresh.sys->getSolution().u(0)(x) == reused.sys->getSolution().u(0)(x),
                    boost::test_tools::tolerance(0.0));
+}
+
+
+// --------------------------------------------- the plan against what happens --
+
+// The test the plan exists for. EvaluationPlanTests' method, for the other
+// party: record every point the solver asks a geometry source at, over the
+// configurations that move the point sets, and require both directions.
+//
+// A geometry call the solver makes and geometryPlanFor does not list fails the
+// first half; a set listed and dropped from the solver fails the second.
+BOOST_AUTO_TEST_CASE(every_geometry_call_is_announced)
+{
+    for (bool superconvergent : {false, true})
+        for (bool faceTau : {false, true})
+            for (bool writeOutput : {false, true})
+                for (bool steady : {false, true})
+                {
+                    const std::string label =
+                        std::string("tier 0") + (superconvergent ? " sc" : "") +
+                        (faceTau ? " faceTau" : "") + (writeOutput ? " output" : "") +
+                        (steady ? " steady" : " march");
+
+                    EquilibriumRun r = makeEquilibriumRun({.superconvergent = superconvergent,
+                                                           .steady = steady,
+                                                           .writeOutput = writeOutput,
+                                                           .faceTau = faceTau});
+                    const GeometryPlan plan = r.sys->geometryPlan();
+                    {
+                        CapturedOutput quiet;
+                        r.sys->runSolver(0.1);
+                    }
+                    checkEveryAskIsAnnounced(plan, r.model->asked, label);
+                }
+}
+
+// The same, at tier 2, where geometry is a function of psi and the solver asks
+// point by point.
+BOOST_AUTO_TEST_CASE(a_field_model_is_asked_only_where_the_plan_says)
+{
+    for (bool superconvergent : {false, true})
+    {
+        Grid grid(0.0, 1.0, nCells);
+        auto model = std::make_shared<RecordingField>();
+        ManufacturedGeometricDiffusion<RecordingField> problem(*model);
+        SystemSolver sys(grid, k, &problem);
+        sys.setTau(1.0);
+        sys.setSuperconvergent(superconvergent);
+        sys.setFieldModel(model);
+        sys.resetCoeffs();
+        sys.setInputFile("geometry_plan_field");
+        sys.setOutputCadence(0.5);
+        sys.setNOutput(nOutputPoints);
+        sys.setInitialTime(0.0);
+        sys.setMinStepSize(1e-14);
+        sys.setTolerances({1e-10}, 1e-8);
+        sys.setWriteOutput(true);
+        sys.setWriteDatFile(false);
+
+        const GeometryPlan plan = sys.geometryPlan();
+        {
+            CapturedOutput quiet;
+            sys.runSolver(0.1);
+        }
+        BOOST_TEST_REQUIRE(model->plans.size() == 1u);
+        checkEveryAskIsAnnounced(plan, model->asked,
+                                 superconvergent ? "tier 2 sc" : "tier 2");
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
