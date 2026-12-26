@@ -239,6 +239,7 @@ void SystemSolver::initialize()
 	// matrix's aFn and the initial projection are already physics and a case
 	// may read geometry from either. Offered on every run; the model compares
 	// and is told only when it differs, so a reused solver rebuilds nothing.
+	resolveGeometryOutputSlots();
 	if (fieldModel || equilibriumModel)
 	{
 		auto geometry = std::make_shared<const GeometryPlan>(geometryPlan());

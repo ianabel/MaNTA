@@ -1,3 +1,4 @@
+#include "ConfigSchema.hpp"
 #include "SystemSolver.hpp"
 #include "util/ParallelFor.hpp"
 #include <sundials/sundials_nvector.h>
@@ -492,6 +493,43 @@ Matrix SystemSolver::geometryAt(DGSoln const &Y, std::vector<Position> const &po
 // See the declaration. One call a written state, through the hook a model may
 // override to serve points it never solved at, and off the output equilibrium
 // so that writing cannot move the run.
+// See the declaration. Called from initialize(), where the model is attached
+// and the configuration is in: a name that matches nothing is refused there,
+// before a step is taken, rather than at the first write.
+void SystemSolver::resolveGeometryOutputSlots()
+{
+    geometryOutputSlots.clear();
+    if (!fieldModel && !equilibriumModel)
+        return;
+
+    std::vector<FieldSlot> const &slots =
+        fieldModel ? fieldModel->getSpec().geometry : equilibriumModel->getSpec().geometry;
+
+    if (!geometryOutputSlotNames)
+    {
+        for (Index g = 0; g < static_cast<Index>(slots.size()); ++g)
+            if (slots[g].output)
+                geometryOutputSlots.push_back(g);
+        return;
+    }
+
+    for (std::string const &name : *geometryOutputSlotNames)
+    {
+        const auto it = std::ranges::find(slots, name, &FieldSlot::name);
+        if (it == slots.end())
+        {
+            std::vector<std::string_view> names;
+            for (FieldSlot const &s : slots)
+                names.push_back(s.name);
+            const std::string_view near = ConfigSchema::nearestOf(name, names);
+            throw std::invalid_argument(
+                "GeometryOutputSlots asks for \"" + name + "\", which the model has no slot called." +
+                (near.empty() ? "" : " Did you mean \"" + std::string(near) + "\"?"));
+        }
+        geometryOutputSlots.push_back(static_cast<Index>(it - slots.begin()));
+    }
+}
+
 Matrix const &SystemSolver::geometryForOutput(DGSoln const &Y, Time t,
                                               std::vector<Position> const &points)
 {
@@ -502,14 +540,14 @@ Matrix const &SystemSolver::geometryForOutput(DGSoln const &Y, Time t,
         std::memcmp(outputGeometryCache.input.data(), Y.data(), n * sizeof(double)) == 0)
         return outputGeometryCache.g;
 
-    // Every slot, for now: choosing them is the next change, and the vector is
-    // the hook's argument so that choosing them later is not a signature change.
-    std::vector<Index> slots(static_cast<size_t>(nGeom));
-    std::iota(slots.begin(), slots.end(), Index{0});
-
+    std::vector<Index> const &slots = geometryOutputSlots;
     Matrix g = Matrix::Zero(static_cast<Eigen::Index>(slots.size()),
                             static_cast<Eigen::Index>(points.size()));
-    if (fieldModel)
+    // Nothing chosen is nothing asked for: a model that pays per slot per point
+    // pays nothing at all for a run that writes no geometry.
+    if (slots.empty())
+        ;
+    else if (fieldModel)
         fieldModel->OutputGeometry(g, Vector(Y.getField()), points, slots, t);
     else if (equilibriumModel)
         equilibriumModel->OutputGeometry(g, outputEquilibriumAt(Y, t), points, slots);

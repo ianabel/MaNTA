@@ -670,9 +670,17 @@ class GeometrySlot:
     description: str
     name: str
     units: str
-    def __init__(self, name: str, description: str = '', units: str = '') -> None:
+    def __init__(self, name: str, description: str = '', units: str = '', output: bool = True) -> None:
         ...
     def __repr__(self) -> str:
+        ...
+    @property
+    def output(self) -> bool:
+        """
+        Whether this slot belongs in the output file, unless the GeometryOutputSlots key says otherwise. A slot left out is not written and not asked for.
+        """
+    @output.setter
+    def output(self, arg0: bool) -> None:
         ...
 class Grid:
     @typing.overload

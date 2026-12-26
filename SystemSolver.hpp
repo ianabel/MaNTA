@@ -1195,6 +1195,11 @@ class SystemSolver
         // where the case is. Built from the same discretisation, so the two
         // agree on the nodes by construction rather than by two copies of the
         // arithmetic. Empty when no field or equilibrium model is attached.
+        // The geometry slots to write, by name, overriding the spec's own
+        // choice. An empty vector writes none.
+        void setGeometryOutputSlots(std::vector<std::string> names) { geometryOutputSlotNames = std::move(names); }
+        std::vector<Index> const &getGeometryOutputSlots() const { return geometryOutputSlots; }
+
         GeometryPlan geometryPlan() const { return geometryPlanFor(grid, k); }
         GeometryPlan geometryPlanFor(Grid const &grid, unsigned int k) const;
 
@@ -3202,6 +3207,19 @@ class SystemSolver
         // The geometry at the output grid, through the model's OutputGeometry
         // and off the output equilibrium, cached per written state.
         Matrix const &geometryForOutput(DGSoln const &Y, Time t, std::vector<Position> const &points);
+
+        // Which geometry slots the output file carries, as indices into the
+        // model's spec, resolved in initialize() once the model is known.
+        std::vector<Index> geometryOutputSlots;
+
+        // The run's override of the spec's own choice, if the configuration
+        // made one. Presence is the signal: an empty vector is "none", which is
+        // a decision, and absence is "whatever the model publishes".
+        std::optional<std::vector<std::string>> geometryOutputSlotNames;
+
+        // Fills geometryOutputSlots from the spec or from the names, refusing a
+        // name no slot has.
+        void resolveGeometryOutputSlots();
 
         // MEQ's AS-4: offer the model a safe point to move its own mesh at.
         //

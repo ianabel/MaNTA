@@ -73,6 +73,14 @@ struct FieldSlot
     std::string name;
     std::string description;
     std::string units;
+
+    // Whether this slot belongs in the output file. The model's own answer, as
+    // data in its spec rather than a rule in the solver: a model that computes
+    // three hundred metric quantities and means a dozen of them to be read says
+    // so once, here, and a run that wants the others overrides it with the
+    // GeometryOutputSlots key. A slot left out is not written *and not asked
+    // for* -- see SystemSolver::geometryForOutput.
+    bool output = true;
 };
 
 class FieldModelSpec

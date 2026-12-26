@@ -294,10 +294,11 @@ void SystemSolver::initialiseFieldOutput(NetCDFIO &file, Time tEval)
 	if (!writeGeometry)
 		return;
 	Matrix const &G = geometryForOutput(y, tEval, file.OutputGrid());
-	for (Index g = 0; g < nGeom; ++g)
+	for (size_t r = 0; r < geometryOutputSlots.size(); ++r)
 	{
-		const Vector row = G.row(g).transpose();
-		file.AddValues(out.name, (*out.geometry)[g].name, (*out.geometry)[g].description, (*out.geometry)[g].units,
+		FieldSlot const &slot = (*out.geometry)[geometryOutputSlots[r]];
+		const Vector row = G.row(static_cast<Eigen::Index>(r)).transpose();
+		file.AddValues(out.name, slot.name, slot.description, slot.units,
 					   std::vector<double>(row.data(), row.data() + row.size()));
 	}
 }
@@ -318,10 +319,11 @@ void SystemSolver::writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval
 	if (!writeGeometry)
 		return;
 	Matrix const &G = geometryForOutput(y, tEval, file.OutputGrid());
-	for (Index g = 0; g < nGeom; ++g)
+	for (size_t r = 0; r < geometryOutputSlots.size(); ++r)
 	{
-		const Vector row = G.row(g).transpose();
-		file.AppendValues(name, tIndex, geometry[g].name, std::vector<double>(row.data(), row.data() + row.size()));
+		const Vector row = G.row(static_cast<Eigen::Index>(r)).transpose();
+		file.AppendValues(name, tIndex, geometry[geometryOutputSlots[r]].name,
+						  std::vector<double>(row.data(), row.data() + row.size()));
 	}
 }
 

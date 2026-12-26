@@ -902,13 +902,16 @@ PYBIND11_MODULE(_manta, m) {
   py::class_<FieldSlot>(m, "GeometrySlot",
                         "One geometry slot an equilibrium model supplies: the only channel from "
                         "the field into the transport physics, read there as State.geom.")
-      .def(py::init([](std::string name, std::string description, std::string units) {
-             return FieldSlot{std::move(name), std::move(description), std::move(units)};
+      .def(py::init([](std::string name, std::string description, std::string units, bool output) {
+             return FieldSlot{std::move(name), std::move(description), std::move(units), output};
            }),
-           py::arg("name"), py::arg("description") = "", py::arg("units") = "")
+           py::arg("name"), py::arg("description") = "", py::arg("units") = "", py::arg("output") = true)
       .def_readwrite("name", &FieldSlot::name)
       .def_readwrite("description", &FieldSlot::description)
       .def_readwrite("units", &FieldSlot::units)
+      .def_readwrite("output", &FieldSlot::output,
+                     "Whether this slot belongs in the output file, unless the GeometryOutputSlots "
+                     "key says otherwise. A slot left out is not written and not asked for.")
       .def("__repr__", [](FieldSlot const &f) { return "GeometrySlot('" + f.name + "')"; });
 
   py::native_enum<EquilibriumResponse>(m, "EquilibriumResponse", "enum.Enum",
