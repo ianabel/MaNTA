@@ -82,6 +82,33 @@ half that makes MEQ work.**
 
 ---
 
+### 1.2 As built: two corrections the tests made
+
+Recorded here rather than left in the commits, because both are conditions the
+design got wrong in the direction that costs a model work for nothing, and both
+are the sort of thing a reader re-derives wrongly.
+
+**The output grid is gated on `WriteOutput`, not on `WriteGeometry`.** The
+obvious reading -- geometry output off, so no geometry at the output points --
+is wrong. `AutodiffTransportSystem.cpp`'s diagnostics writers call
+`fillGeometry` one point at a time at each output-grid point, through the
+pointwise provider, whenever a slice is written; `WriteGeometry` governs only
+whether the *model's own slots* are written into its group. A model that freezes
+the announced points and refuses everything else therefore has to be told about
+the output grid even on a `WriteGeometry = false` run. Found by a Python test
+(`FreezesEverySolveOnly` refusing `x = 0.0`), and now pinned on both sides.
+
+**`scalarStatesAt`'s basis nodes need `nScalars > 0` as well as
+`Superconvergent`.** The design listed the basis nodes under `Superconvergent`
+alone and named `geometryInputAt` as the site. `geometryInputAt` evaluates no
+geometry whatever -- it is `evalOnNodes` with the scalars dropped. The site is
+`scalarStatesAt`, reached from `ScalarGPrime` and the two scalar-constraint
+sites, each behind `nScalars > 0`. Announced on a case without scalars it is
+`k+1` lines a cell that a model freezes and is never asked for, which is what
+`every_geometry_call_is_announced`'s tight direction reported. The same
+correction applies to the tier-1 coupling points.
+
+
 ## 2. Global Constraints
 
 * **Only `PhysicsCases/` may be physics; the core is generic.** Nothing here

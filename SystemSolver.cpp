@@ -543,14 +543,36 @@ Matrix const &SystemSolver::geometryForOutput(DGSoln const &Y, Time t,
     std::vector<Index> const &slots = geometryOutputSlots;
     Matrix g = Matrix::Zero(static_cast<Eigen::Index>(slots.size()),
                             static_cast<Eigen::Index>(points.size()));
-    // Nothing chosen is nothing asked for: a model that pays per slot per point
-    // pays nothing at all for a run that writes no geometry.
-    if (slots.empty())
-        ;
-    else if (fieldModel)
-        fieldModel->OutputGeometry(g, Vector(Y.getField()), points, slots, t);
-    else if (equilibriumModel)
-        equilibriumModel->OutputGeometry(g, outputEquilibriumAt(Y, t), points, slots);
+
+    // The bargain finishRun makes for the adjoint and writeBeforeFailing makes
+    // for the failure paths: the solution is not optional, the output is. A
+    // model that cannot serve the output grid -- which is points no residual
+    // visits, so a model may genuinely have nothing there -- costs its user
+    // fill values in one group of one file, not a run. The failure is reported
+    // with the model's name, the time and the model's own message, because a
+    // fill value in a file says nothing by itself.
+    try
+    {
+        // Nothing chosen is nothing asked for: a model that pays per slot per
+        // point pays nothing at all for a run that writes no geometry.
+        if (slots.empty())
+            ;
+        else if (fieldModel)
+            fieldModel->OutputGeometry(g, Vector(Y.getField()), points, slots, t);
+        else if (equilibriumModel)
+            equilibriumModel->OutputGeometry(g, outputEquilibriumAt(Y, t), points, slots);
+    }
+    catch (std::exception const &e)
+    {
+        std::string const &name = fieldModel ? fieldModel->getSpec().name : equilibriumModel->getSpec().name;
+        if (outputGeometryFailures++ == 0)
+            std::print(stderr,
+                       "Warning: {} could not supply geometry for the output at t = {:g}: {}\n"
+                       "         Those values are written as the netCDF fill value; the run continues.\n"
+                       "         Further failures are counted and reported in the run summary.\n",
+                       name, t, e.what());
+        g.setConstant(NetCDFDoubleFill);
+    }
 
     outputGeometryCache.input.assign(Y.data(), Y.data() + n);
     outputGeometryCache.t = t;

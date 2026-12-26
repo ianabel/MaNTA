@@ -3221,6 +3221,11 @@ class SystemSolver
         // name no slot has.
         void resolveGeometryOutputSlots();
 
+        // Written states whose geometry the model could not supply, and which
+        // therefore carry fill values. Reported once in the run summary; only
+        // the first is warned about in full. Reset in initialize().
+        long outputGeometryFailures = 0;
+
         // MEQ's AS-4: offer the model a safe point to move its own mesh at.
         //
         // **Only from a safe point** -- an accepted step at an output time

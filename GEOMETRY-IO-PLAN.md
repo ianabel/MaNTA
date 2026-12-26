@@ -33,8 +33,8 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | step | what | state |
 |---|---|---|
 | 0 | steady-state output time; output failures masking solver failures | **built**, PR #103 |
-| 1 | the geometry plan: every point set announced to the source in advance | design; planned task by task in `GEOMETRY-OUTPUT-PLAN.md` |
-| 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **half built** by `477f96d` (2026-12-03), two days after this was written and without reference to it: the batched call, the separate output cache and `WriteGeometry` are on `main`. `OutputGeometry`, slot selection and the fill-value guard are not. `GEOMETRY-OUTPUT-PLAN.md` §1 has the full accounting, **and D2 and §1.1 below should be read through it** |
+| 1 | the geometry plan: every point set announced to the source in advance | **built** (`GEOMETRY-OUTPUT-PLAN.md` tasks 1-3): `GeometryPlan.hpp`, `geometryPlanFor`, `prepareGeometry` on both models and the Python trampoline, and `every_geometry_call_is_announced` holding both directions. Two corrections to the design are recorded in §1.2 below |
+| 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **built**: the batched call, the separate output cache and `WriteGeometry` by `477f96d` (2026-12-03, two days after this was written and without reference to it); `OutputGeometry`, `FieldSlot::output`, the `GeometryOutputSlots` key and the fill-value guard by `GEOMETRY-OUTPUT-PLAN.md` tasks 4-6. **D2 and §1.1 below are the design, not the code**; `GEOMETRY-OUTPUT-PLAN.md` §1 and §1.2 have the accounting |
 | 3 | a geometry source's own output group | design |
 | 4 | declared case outputs, handed geometry | design |
 | 5 | initial state with geometry (two-stage) | design |

@@ -603,13 +603,36 @@ The solver holds the answer as a **cache, not as unknowns**:
   where IDA reads it as local error; a model that cannot meet them returns
   ``false`` and is warned about, by name.
 * The geometry slots are written to the model's output group at every slice,
-  at all the output points in one ``Geometry`` call. A slice is written at a
-  state the solve may never have evaluated -- IDA interpolates to the output
-  times -- and its equilibrium is then **solved for the output alone**,
+  at all the output points in one ``OutputGeometry`` call. A slice is written
+  at a state the solve may never have evaluated -- IDA interpolates to the
+  output times -- and its equilibrium is then **solved for the output alone**,
   warm-started from the solve's and cached apart from it, so a run takes the
   same steps, bit for bit, with output on as with it off. The case's
   diagnostics read their geometry the same way. ``WriteGeometry = false``
-  leaves the slots out, and makes no call for them.
+  leaves the slots out, and makes no call for them, and
+  ``GeometryOutputSlots`` chooses among them (:ref:`coupled-output`).
+
+  ``OutputGeometry`` is a hook of its own, and not another ``Geometry`` call,
+  because the two are different jobs. ``Geometry`` is asked inside the solve,
+  at the discretisation's points, and has to be cheap; the output grid is none
+  of those points, and a model that solves on a mesh of its own and extracts
+  lines from the answer may not be able to serve them at all unless it was
+  told they were coming. It is told -- the geometry plan announces them, at
+  the ``AtOutput`` cadence (:ref:`geometry-plans`) -- and it is asked once a
+  written state, for the chosen slots together. The default is
+  ``Geometry`` over those points with the wanted rows selected, so a model
+  that overrides nothing is written exactly as it always was.
+
+  The restart file is written at the state, time and grid of the last slice,
+  and the two writes share one call.
+
+* **A failed output never fails the run.** If ``OutputGeometry`` throws, the
+  slice's geometry is written as the netCDF fill value, the model, the time
+  and the message are reported, and the run carries on and finishes -- the
+  same bargain ``finishRun`` makes for the adjoint and ``writeBeforeFailing``
+  makes for the failure paths. The solution is not optional; the output is.
+  A model that cannot serve the output grid costs its user fill values in one
+  group of one file, not a solve.
 * **No adjoint** is solved through it, and a run asking for one -- or for the
   ``"Objective"`` steady test, which needs one -- is refused. A gradient with
   the field frozen would be wrong by the field's share: a third of the

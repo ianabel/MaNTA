@@ -439,8 +439,24 @@ Output
      - ``true``
      - With a field or equilibrium model attached, write its geometry slots
        into that output (see :ref:`coupled-output`). Off, the model's group
-       keeps the field's unknowns and its label, and no geometry is evaluated
-       for output.
+       keeps the field's unknowns and its label, and the model is asked for no
+       geometry on the model's behalf. It does **not** make the output grid a
+       place geometry is never evaluated: a case's own ``writeDiagnostics``
+       reads geometry wherever it likes, including there, through the pointwise
+       provider it is handed. What makes the output grid a point set a geometry
+       source must be ready for is ``WriteOutput``, and the geometry plan says
+       so (see :ref:`geometry-plans`).
+   * - ``GeometryOutputSlots``
+     - the model's own choice
+     - Which of the model's geometry slots the output carries, by name. Absent,
+       each slot's own ``output`` flag decides, which is the model's answer to
+       what is worth reading. An array names exactly those slots, whatever the
+       model's flags say; an empty array writes none. **A slot left out is not
+       asked for**: the chosen slots are what reaches
+       ``EquilibriumModel::OutputGeometry``, so a model that pays to extract a
+       line per slot per output point pays only for the ones that are written.
+       A name no slot has is refused before the first step, with the nearest
+       slot suggested.
    * - ``WriteDatFile``
      - ``false``
      - Also write the plain-text gnuplot output ``<stem>.dat``.

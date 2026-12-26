@@ -128,6 +128,19 @@ public:
     std::vector<std::vector<Index>> askedFor;
 };
 
+/// A model that cannot serve the output grid at all: MEQ before it has a
+/// snapshot, or any model whose extraction fails at the points it was asked
+/// for. The solve itself is unaffected -- Geometry is the base's.
+class RefusesTheOutput : public IntegralEquilibrium
+{
+public:
+    void OutputGeometry(MatrixRef, Equilibrium const &, std::vector<Position> const &,
+                        std::vector<Index> const &) override
+    {
+        throw std::runtime_error("no snapshot covers those points");
+    }
+};
+
 /// ManufacturedField with its one DOF declared differential, which tier 0
 /// cannot express.
 struct DifferentialField : public ManufacturedField
@@ -575,6 +588,56 @@ BOOST_AUTO_TEST_CASE(a_dropped_slot_is_not_asked_for)
     slotsWritten("slots_cost_none");
     // Nothing to extract, so nothing is asked for at all.
     BOOST_TEST(none->askedFor.empty());
+}
+
+
+// The bargain finishRun makes for the adjoint and writeBeforeFailing makes for
+// the failure paths, made here too: the solution is not optional, the output is.
+// A model that cannot serve the output grid costs its user a file with fill
+// values in one group, not a run.
+BOOST_AUTO_TEST_CASE(a_refused_output_point_writes_fill_values_and_the_run_completes)
+{
+    const std::string stem = "output_refused";
+    constexpr size_t nOut = 11;
+
+    auto model = std::make_shared<RefusesTheOutput>();
+    auto loud = makeRun<RefusesTheOutput>(8, 2, model, model);
+    loud.sys->setInputFile(stem);
+    loud.sys->setWriteOutput(true);
+
+    std::string log;
+    {
+        CapturedOutput capture;
+        loud.sys->runSolver(0.2);
+        log = capture.text();
+    }
+
+    // Named, timed and quoted: a fill value in a file says nothing by itself.
+    BOOST_TEST(log.find("no snapshot covers those points") != std::string::npos);
+    BOOST_TEST(log.find("Field") != std::string::npos);
+
+    // The slice carries the fill value rather than a plausible number.
+    {
+        netCDF::NcFile nc(stem + ".nc", netCDF::NcFile::FileMode::read);
+        netCDF::NcVar g = nc.getGroup("Field").getVar("g");
+        BOOST_TEST_REQUIRE(!g.isNull());
+        std::vector<double> values(nOut);
+        g.getVar({0, 0}, {1, static_cast<size_t>(nOut)}, values.data());
+        for (double v : values)
+            BOOST_TEST(v > 1e36, "the geometry written was not a fill value");
+    }
+
+    // And the run is the one it would have been with no geometry output at all,
+    // bit for bit: writing cannot move the solve, failing to write least of all.
+    auto quiet = makeRun<IntegralEquilibrium>(8, 2, std::make_shared<IntegralEquilibrium>(),
+                                              std::make_shared<IntegralEquilibrium>());
+    runQuietly(*quiet.sys, 0.2);
+    for (double x : {0.1, 0.3, 0.5, 0.7, 0.9})
+        BOOST_TEST(loud.sys->getSolution().u(0)(x) == quiet.sys->getSolution().u(0)(x),
+                   boost::test_tools::tolerance(0.0));
+
+    for (const char *ext : {".nc", ".restart.nc"})
+        std::filesystem::remove(stem + ext);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
