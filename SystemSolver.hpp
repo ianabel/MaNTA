@@ -18,6 +18,8 @@
 #include <Eigen/Core>
 #include <Eigen/Dense>
 
+#include "GeometryPlan.hpp"
+
 #include "Logging.hpp"
 #include <fstream>
 #include <functional>
@@ -1188,6 +1190,13 @@ class SystemSolver
         // that a candidate level is costed by exactly the sites it would have
         // rather than by a formula for them.
         EvaluationPlan evaluationPlanFor(Grid const &grid, unsigned int k) const;
+
+        // Where the *source* of geometry is asked, as the two plans above say
+        // where the case is. Built from the same discretisation, so the two
+        // agree on the nodes by construction rather than by two copies of the
+        // arithmetic. Empty when no field or equilibrium model is attached.
+        GeometryPlan geometryPlan() const { return geometryPlanFor(grid, k); }
+        GeometryPlan geometryPlanFor(Grid const &grid, unsigned int k) const;
 
         void setAdjointProblem(AdjointProblem *ap) { adjointProblem = ap; };
         void runAdjointSolve();

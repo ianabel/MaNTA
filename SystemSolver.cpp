@@ -936,6 +936,110 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     return plan;
 }
 
+// See the declaration. The geometry counterpart of evaluationPlanFor, built
+// from the same discretisation: where the *source* is asked, not where the case
+// is. Tight as well as complete -- a point set appears only under the
+// configuration that actually asks for it, because a set a model freezes and is
+// never asked for is a cost it pays on every Solve for nothing.
+GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kPlan) const
+{
+    GeometryPlan plan;
+    plan.grid = gridPlan;
+    plan.k = kPlan;
+    plan.superconvergent = superconvergent;
+    plan.nGeom = nGeom;
+
+    // Nothing supplies geometry, so nothing is ever asked for it. An empty plan,
+    // which initialize() has no one to deliver.
+    if (!fieldModel && !equilibriumModel)
+        return plan;
+
+    const Index kk = kPlan;
+    const Index cells = gridPlan.getNCells();
+
+    auto add = [&plan](GeometryCadence cadence, std::string use, std::vector<Position> points)
+    { plan.sites.push_back({cadence, std::move(use), std::move(points)}); };
+
+    // The same construction evaluationPlanFor makes, for the same reason: a
+    // level this solver's y need not be at.
+    std::vector<Position> basisNodes;
+    {
+        const NodalBasis basis = NodalBasis::getBasis(kk);
+        Vector const &nodes = basis.getNodes();
+        basisNodes.reserve(cells * (kk + 1));
+        for (Index i = 0; i < cells; ++i)
+            for (Index j = 0; j < kk + 1; ++j)
+                basisNodes.push_back(gridPlan[i].fromRef(nodes(j)));
+    }
+    const std::vector<Position> physicsNodes =
+        superconvergent ? Postprocessor::starPointsOn(gridPlan, kk) : basisNodes;
+
+    // physicsNodesAt(): the metric the physics is evaluated on, at every
+    // residual, every Jacobian build and both initial-condition sweeps.
+    add(GeometryCadence::EverySolve, "physicsNodesAt(): the metric the physics is evaluated on",
+        physicsNodes);
+
+    // geometryInputAt(): the basis nodes, which the scalar and field rows read
+    // and which an equilibrium model is handed as its own input. Listed only
+    // under the superconvergent scheme: without it the physics nodes *are* the
+    // basis nodes, and geometryInputAt copies the geometry already evaluated
+    // rather than asking for it again.
+    if (superconvergent)
+        add(GeometryCadence::EverySolve, "geometryInputAt(): the basis nodes, for the scalar and field rows",
+            basisNodes);
+
+    // faceStates(): both faces of every cell, one-sided, so each interior face
+    // is asked for twice -- once from the cell below and once from the cell
+    // above. Only a tau scaling that evaluates faces reaches it.
+    if (tauEvaluatesFaces())
+    {
+        std::vector<Position> faces;
+        faces.reserve(2 * cells);
+        for (Index i = 0; i < cells; ++i)
+        {
+            faces.push_back(gridPlan[i].x_l);
+            faces.push_back(gridPlan[i].x_u);
+        }
+        add(GeometryCadence::EverySolve, "faceStates(): both faces of every cell", std::move(faces));
+    }
+
+    // updateReducedBlocks(): the points a tier-1 model's response is taken at.
+    // couplingPoints is the physics points, and the model's own input points as
+    // well when a scalar constraint reads geometry under the superconvergent
+    // scheme -- which is a runtime fact (scalar.dGdGeometry), so the plan
+    // announces the union whenever that configuration could reach it. Under the
+    // superconvergent scheme the basis nodes are announced above in any case, so
+    // this adds a use rather than a point set.
+    if (reducedCoupling())
+    {
+        std::vector<Position> coupling = physicsNodes;
+        if (superconvergent)
+            coupling.insert(coupling.end(), basisNodes.begin(), basisNodes.end());
+        add(GeometryCadence::EverySolve, "updateReducedBlocks(): the tier-1 coupling points",
+            std::move(coupling));
+    }
+
+    // The output grid, which the slice file and the restart file build from nOut
+    // with the same formula -- so one set, not two, and it has to be this
+    // arithmetic in this order to agree with them bit for bit. WriteGeometry off
+    // asks the model for nothing on the output path, so nothing is announced
+    // for it either: announced, a model would freeze lines for a write that
+    // never comes. nOut == 1 makes no grid at all (the formula divides by
+    // nOut - 1), which is a pre-existing edge the output path shares.
+    if (writeGeometry && nOut > 1)
+    {
+        std::vector<Position> outputGrid(static_cast<size_t>(nOut));
+        for (int i = 0; i < nOut; ++i)
+            outputGrid[static_cast<size_t>(i)] =
+                gridPlan.lowerBoundary() +
+                i * (gridPlan.upperBoundary() - gridPlan.lowerBoundary()) / (nOut - 1);
+        add(GeometryCadence::AtOutput, "the output grid: every slice, and the restart file",
+            std::move(outputGrid));
+    }
+
+    return plan;
+}
+
 void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
 {
     logmsg<LOG_LEVEL::INFO>("Setting initial conditions");
