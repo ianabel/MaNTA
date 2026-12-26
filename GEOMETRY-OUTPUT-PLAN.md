@@ -4,10 +4,13 @@
 > or `superpowers:executing-plans` to implement this plan task by task. Steps use
 > checkbox (`- [ ]`) syntax for tracking.
 
-A plan, not a description of the code: nothing here is built. Written 2026-12-26
-against `main` at 110af91, from reading the code only. No build, test or run was
-made for it, so **nothing below is measured**. Every "costs N calls" is
-arithmetic from the code.
+**Built and merged (2026-12-26, `110af91..f8f2e86`).** Written the same day
+against `main` at 110af91 from reading the code only, and executed task by task
+the same day. Where the plan and the code differ, **the code is right and §1.2
+and §6 say so** -- the tests made four corrections to it, two of them to
+conditions the design had wrong in the direction that costs a model work for
+nothing. The arithmetic in the sections below was unmeasured when written and is
+left as it was.
 
 **Goal:** MaNTA announces every point it will ask geometry at before it asks,
 and the output path asks through a hook a model can serve from a snapshot, for
@@ -162,12 +165,12 @@ Four things the design implies and no obvious test exercises.
 
 | task | what | state |
 |---|---|---|
-| 1 | `GeometryPlan`, `geometryPlan()`, and equality | design |
-| 2 | delivery: `prepareGeometry` on both models and the trampoline | design |
-| 3 | `every_geometry_call_is_announced` | design |
-| 4 | `OutputGeometry`, and the output and restart paths on it | design |
-| 5 | slot selection: `FieldSlot::output` and `GeometryOutputSlots` | design |
-| 6 | a failed output never fails the run; the docs and the `cmp` check | design |
+| 1 | `GeometryPlan`, `geometryPlan()`, and equality | **built**, `84fcbe1`. No `steady` field: no site's points depend on it |
+| 2 | delivery: `prepareGeometry` on both models and the trampoline | **built**, `29d62d0`. The plan crosses to Python by value, not as the `shared_ptr` |
+| 3 | `every_geometry_call_is_announced` | **built**, `760f89f`. Found two over-announcements, not the `IDACalcIC` under-announcement step 3 predicted |
+| 4 | `OutputGeometry`, and the output and restart paths on it | **built**, `1315b46`. `geometryForOutput` caches per written state, so the last slice and the restart share one call |
+| 5 | slot selection: `FieldSlot::output` and `GeometryOutputSlots` | **built**, `bf9cb7e` |
+| 6 | a failed output never fails the run; the docs and the `cmp` check | **built**, `5b92ad2`; the review's fixes in `f8f2e86` |
 
 Tasks 1-3 are step 1 of `GEOMETRY-IO-PLAN.md`; tasks 4-6 are what is left of its
 step 2. Tasks 1-3 are inert by construction -- they add a call that tells a model
@@ -598,3 +601,39 @@ git commit -m "Record the geometry plan and the output hooks, and correct the de
   written today, with the solver's nodes not offered. Q2 is MEQ's and the plan
   carries the cadence either way. Q3, Q5 and Q8 belong to steps 5 and 6 and are
   not reached. **Say so when Q1 is confirmed, or task 4 changes shape.**
+
+---
+
+## 6. As built: what the review changed
+
+A fresh reviewer over `110af91..5b92ad2` returned "ready to merge: with fixes" --
+three Important findings, all real, two of them worse than reported. `f8f2e86`.
+
+1. **`printOnNodes` asked at the basis nodes and the plan did not say so.** In a
+   `PHYSICS_DEBUG` build the `.dydt.dat` and `.res.dat` writers evaluate geometry
+   at `tmp_y.getPoints()` unconditionally. The condition is now
+   `superconvergent && (nScalars > 0 || (physics_debug && writeDebugDatFiles))`,
+   proved red and green in a `MANTA_PHYSICS_DEBUG` build. §3's item 1 was right
+   that the tight direction matters; it was the *complete* direction that caught
+   this one.
+2. **The output cache was keyed on the cell blocks.** That is the right key for
+   an equilibrium and excludes the whole of what a field model's geometry depends
+   on, since `psi` lives past `lambda` and the scalars. Keyed on `getDoF()` now.
+   Called latent by the review; the test says it was live for tier 2.
+3. **`adaptEquilibrium` did not clear `outputGeometryCache`**, falsifying the
+   invariant its own comment states about every state-keyed holder.
+
+Re-graded up from Minor and also fixed: a tier-1 run through the enforcement test
+(green first time), `nOut` given `ConfigSchema`'s default now that
+`geometryPlan()` is public and reads it, and the fill-value bargain documented as
+covering the model's slots and not a case's own diagnostics.
+
+Left alone, recorded as `GEOMETRY-IO-PLAN.md` §9 item 0: `printOnNodes` solves an
+equilibrium at the *residual vector* and leaves it in `equilibriumCache`.
+Debug-only, older than this work, and fixing it means deciding what geometry a
+residual print should show.
+
+**Evidence:** `ctest` all three suites, 1324 s, exit 0; `cmp` against `main` over
+every `Tests/RegressionTests/*.conf` -- 34 `.nc` and `.restart.nc` files, all
+identical, run three times across the branch; `docs` with `-W`, no warnings;
+`stubs-check` up to date.
