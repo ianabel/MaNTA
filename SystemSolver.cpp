@@ -1021,12 +1021,23 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
 
     // The output grid, which the slice file and the restart file build from nOut
     // with the same formula -- so one set, not two, and it has to be this
-    // arithmetic in this order to agree with them bit for bit. WriteGeometry off
-    // asks the model for nothing on the output path, so nothing is announced
-    // for it either: announced, a model would freeze lines for a write that
-    // never comes. nOut == 1 makes no grid at all (the formula divides by
-    // nOut - 1), which is a pre-existing edge the output path shares.
-    if (writeGeometry && nOut > 1)
+    // arithmetic in this order to agree with them bit for bit.
+    //
+    // Gated on WriteOutput and *not* on WriteGeometry, which is less obvious
+    // than it looks and was found by a model that refuses what it was not
+    // promised. WriteGeometry governs the model's own slots in the field group,
+    // and with it off nothing asks the model for those. It does not govern a
+    // *case's* diagnostics: AutodiffTransportSystem writes its AuxG by calling
+    // fillGeometry at each output point in turn (AutodiffTransportSystem.cpp),
+    // which reaches the geometry provider and so the model, one point at a
+    // time, whenever a slice is written. So the output points can be asked for
+    // with WriteGeometry off, and a plan that left them out would have the
+    // model refuse a point MaNTA had undertaken never to ask at. Announced
+    // under WriteOutput, they cover both.
+    //
+    // nOut == 1 makes no grid at all (the formula divides by nOut - 1), which is
+    // a pre-existing edge the output path shares.
+    if (writeOutput && nOut > 1)
     {
         std::vector<Position> outputGrid(static_cast<size_t>(nOut));
         for (int i = 0; i < nOut; ++i)

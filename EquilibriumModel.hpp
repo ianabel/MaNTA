@@ -4,6 +4,7 @@
 #include <Eigen/Core>
 #include <Eigen/Dense>
 
+#include "GeometryPlan.hpp"
 #include "FieldModelSpec.hpp"
 #include "State.hpp"
 #include "Types.hpp"
@@ -213,6 +214,36 @@ public:
     /// solver starts from the same cold state as a fresh one.
     virtual void resetForRun() {}
 
+    /// Every point this run will ask for geometry at, before it asks
+    /// (GeometryPlan.hpp). A model may set up whatever it serves them from --
+    /// freezing the lines an equilibrium code extracts, sizing a buffer,
+    /// compiling for a batch shape -- and may refuse any point outside the
+    /// plan, because MaNTA undertakes never to ask at one.
+    ///
+    /// Offered on every run, from initialize()'s unconditional part before the
+    /// first Solve; the model is told only when the plan differs from the last
+    /// one it was handed, so an unchanged configuration rebuilds nothing. The
+    /// plan is a function of the discretisation and the configuration alone, so
+    /// a restart, a reused solver and a switch between a steady solve and a
+    /// time march are all the same plan.
+    virtual void prepareGeometry(std::shared_ptr<const GeometryPlan> /*plan*/) {}
+
+    /// Offer the plan. Not virtual: the comparison belongs to every model, and
+    /// what a model overrides is what to do when it changes. Held here rather
+    /// than on the solver so that a model used by two solvers in turn is told
+    /// when *their* plans differ and not otherwise.
+    void deliverGeometryPlan(std::shared_ptr<const GeometryPlan> plan)
+    {
+        if (m_geometryPlan && *m_geometryPlan == *plan)
+            return;
+        m_geometryPlan = std::move(plan);
+        prepareGeometry(m_geometryPlan);
+    }
+
+    /// The last plan this model was handed, or null if it has not been handed
+    /// one.
+    GeometryPlan const *geometryPlan() const { return m_geometryPlan.get(); }
+
     /// The model's chance to move its own mesh, at a safe point.
     ///
     /// Called only from a safe point -- an accepted step at an output time, or
@@ -260,6 +291,12 @@ public:
 
 protected:
     EquilibriumSpec spec;
+
+private:
+    // The last plan delivered. Not reset for a run: an unchanged plan is one a
+    // model has already prepared for, and telling it again is the cost this
+    // avoids.
+    std::shared_ptr<const GeometryPlan> m_geometryPlan;
 };
 
 // ---- the registry -------------------------------------------------------------

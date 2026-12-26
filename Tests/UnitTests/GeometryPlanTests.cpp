@@ -55,10 +55,17 @@ public:
     std::unique_ptr<Equilibrium> Solve(GlobalState const &states, std::vector<Position> const &,
                                        Vector const &weights, Time, Equilibrium const *) override
     {
+        log.push_back("solve");
         auto a = std::make_unique<Answer>();
         for (Index j = 0; j < weights.size(); ++j)
             a->psi += weights(j) * states[j].u(0);
         return a;
+    }
+
+    void prepareGeometry(std::shared_ptr<const GeometryPlan> plan) override
+    {
+        log.push_back("prepare");
+        plans.push_back(*plan);
     }
 
     void Geometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points) override
@@ -75,6 +82,10 @@ public:
     {
         return -manufacturedPsiExact(t) * M_PI * std::sin(M_PI * x);
     }
+
+    /// "prepare" and "solve", in the order they happened.
+    std::vector<std::string> log;
+    std::vector<GeometryPlan> plans;
 };
 
 constexpr Index nCells = 4, k = 2, nOutputPoints = 11;
@@ -93,6 +104,10 @@ struct Options
     bool superconvergent = false;
     bool steady = false;
     bool writeGeometry = true;
+    // On by default: the AtOutput half of a plan only exists for a run that
+    // writes, and these runs write into the build tree as every other test that
+    // exercises the output path does.
+    bool writeOutput = true;
     bool faceTau = false;
 };
 
@@ -113,7 +128,7 @@ EquilibriumRun makeEquilibriumRun(Options o = {})
     sys.setInitialTime(0.0);
     sys.setMinStepSize(1e-14);
     sys.setTolerances({1e-10}, 1e-8);
-    sys.setWriteOutput(false);
+    sys.setWriteOutput(o.writeOutput);
     sys.setWriteDatFile(false);
     sys.setSuperconvergent(o.superconvergent);
     sys.setWriteGeometry(o.writeGeometry);
@@ -250,19 +265,108 @@ BOOST_AUTO_TEST_CASE(the_output_grid_is_listed_once_for_both_files)
     BOOST_TEST(r.sys->geometryPlan().sitesOf(GeometryCadence::AtOutput)[0].points == expected);
 }
 
-// WriteGeometry off asks the model for nothing on the output path
-// (write_geometry_off_asks_nothing_for_output, EquilibriumTests.cpp). So the
-// plan must not announce the output points either: announced, MEQ freezes 301
-// lines for a write that never comes.
-BOOST_AUTO_TEST_CASE(write_geometry_off_leaves_the_output_points_out)
+// A run that writes nothing asks for nothing at the output points, so a model
+// freezes nothing for them.
+//
+// The gate is WriteOutput and not WriteGeometry, which is the opposite of what
+// this test first asserted. WriteGeometry off does stop the model's own slots
+// being asked for (write_geometry_off_asks_nothing_for_output,
+// EquilibriumTests.cpp) -- but it does not stop a *case* reading geometry at
+// the output points: AutodiffTransportSystem writes its AuxG by calling
+// fillGeometry at each one in turn, through the geometry provider. A Python
+// model that refuses what it was not promised found that, by refusing x = 0 on
+// a WriteGeometry = false run.
+BOOST_AUTO_TEST_CASE(write_output_off_leaves_the_output_points_out)
 {
-    EquilibriumRun off = makeEquilibriumRun({.writeGeometry = false});
+    EquilibriumRun off = makeEquilibriumRun({.writeOutput = false});
     BOOST_TEST(off.sys->geometryPlan().pointsAt(GeometryCadence::AtOutput).empty());
 
-    // ...and the EverySolve half is untouched by the key.
+    // ...and the EverySolve half is untouched by it.
     EquilibriumRun on = makeEquilibriumRun();
     BOOST_TEST((off.sys->geometryPlan().pointsAt(GeometryCadence::EverySolve) ==
                 on.sys->geometryPlan().pointsAt(GeometryCadence::EverySolve)));
+
+    // And the finding itself, pinned: WriteGeometry alone does not take them
+    // out, because the case can still ask there.
+    EquilibriumRun slotsOff = makeEquilibriumRun({.writeGeometry = false});
+    BOOST_TEST(!slotsOff.sys->geometryPlan().pointsAt(GeometryCadence::AtOutput).empty());
+}
+
+
+// ------------------------------------------------------ delivery to the model --
+
+// The point of announcing: before, not after. A model that freezes its lines
+// from the plan has to be handed it before the first call it is expected to
+// serve, which is the first Solve of the run.
+BOOST_AUTO_TEST_CASE(the_plan_reaches_the_model_before_its_first_solve)
+{
+    EquilibriumRun r = makeEquilibriumRun();
+    {
+        CapturedOutput quiet;
+        r.sys->runSolver(0.1);
+    }
+
+    BOOST_TEST_REQUIRE(!r.model->log.empty());
+    BOOST_TEST(r.model->log.front() == "prepare");
+    BOOST_TEST_REQUIRE(r.model->plans.size() == 1u);
+    BOOST_TEST((r.model->plans[0] == r.sys->geometryPlan()));
+}
+
+// Offered on every run, delivered only when it differs -- deliverEvaluationPlan's
+// bargain, for the same reason: a model that rebuilds its session on being told
+// should not rebuild it for an identical plan.
+BOOST_AUTO_TEST_CASE(a_model_is_told_once_per_change)
+{
+    EquilibriumRun r = makeEquilibriumRun();
+    {
+        CapturedOutput quiet;
+        r.sys->runSolver(0.1);
+        r.sys->runSolver(0.1);
+    }
+    BOOST_TEST(r.model->plans.size() == 1u);
+
+    // A solver at another degree is another plan: different nodes, so the model
+    // is told. A second case instance, because the *case*'s RegridPolicy is
+    // Fixed and it may not be evaluated on two discretisations -- which is the
+    // evaluation plan's rule and nothing to do with this one. One model, two
+    // cases, two solvers.
+    EquilibriumRun other = makeEquilibriumRun();
+    auto finerProblem = std::make_unique<ManufacturedGeometricDiffusion<PlanEquilibrium>>(*other.model);
+    SystemSolver finer(*other.grid, k + 1, finerProblem.get());
+    finer.setTau(1.0);
+    finer.setEquilibriumModel(other.model);
+    finer.resetCoeffs();
+    finer.setInputFile("geometry_plan_finer");
+    finer.setOutputCadence(0.5);
+    finer.setNOutput(nOutputPoints);
+    finer.setInitialTime(0.0);
+    finer.setMinStepSize(1e-14);
+    finer.setTolerances({1e-10}, 1e-8);
+    finer.setWriteOutput(false);
+    finer.setWriteDatFile(false);
+    {
+        CapturedOutput quiet;
+        other.sys->runSolver(0.1);
+        finer.runSolver(0.1);
+    }
+    BOOST_TEST(other.model->plans.size() == 2u);
+}
+
+// The RF_cellwise rule: delivery reads no state and the hook writes none of the
+// solver's, so a reused solver is still bit for bit a fresh one.
+BOOST_AUTO_TEST_CASE(delivery_leaves_a_reused_solver_bit_for_bit)
+{
+    EquilibriumRun fresh = makeEquilibriumRun();
+    EquilibriumRun reused = makeEquilibriumRun();
+    {
+        CapturedOutput quiet;
+        fresh.sys->runSolver(0.2);
+        reused.sys->runSolver(0.2);
+        reused.sys->runSolver(0.2);
+    }
+    for (double x : {0.1, 0.3, 0.5, 0.7, 0.9})
+        BOOST_TEST(fresh.sys->getSolution().u(0)(x) == reused.sys->getSolution().u(0)(x),
+                   boost::test_tools::tolerance(0.0));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

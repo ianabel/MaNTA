@@ -582,6 +582,45 @@ PYBIND11_MODULE(_manta, m) {
            "announced. A case may assert it in its own hooks: an unannounced "
            "call is a solver bug.");
 
+  // The geometry plan: GeometryPlan.hpp. The same promise, made to the source of
+  // geometry rather than to the case, and read-only for the same reason.
+  py::enum_<GeometryCadence>(m, "GeometryCadence")
+      .value("EverySolve", GeometryCadence::EverySolve)
+      .value("AtOutput", GeometryCadence::AtOutput);
+
+  py::class_<GeometrySite>(m, "GeometrySite")
+      .def_readonly("cadence", &GeometrySite::cadence)
+      .def_readonly("use", &GeometrySite::use)
+      .def_property_readonly(
+          "points",
+          [positions](GeometrySite const &s) { return positions(s.points); })
+      .def("__repr__", [](GeometrySite const &s) {
+        return std::string("GeometrySite(") + toString(s.cadence) + ", " +
+               std::to_string(s.points.size()) + " points, " + s.use + ")";
+      });
+
+  py::class_<GeometryPlan>(m, "GeometryPlan")
+      .def_readonly("grid", &GeometryPlan::grid)
+      .def_readonly("k", &GeometryPlan::k)
+      .def_readonly("superconvergent", &GeometryPlan::superconvergent)
+      .def_readonly("nGeom", &GeometryPlan::nGeom)
+      .def_readonly("sites", &GeometryPlan::sites)
+      .def(
+          "pointsAt",
+          [positions](GeometryPlan const &p, GeometryCadence cadence) {
+            return positions(p.pointsAt(cadence));
+          },
+          py::arg("cadence"),
+          "Every point of that cadence, each once and ascending: what a model "
+          "freezes. EverySolve is asked on every Solve; AtOutput only when a "
+          "slice or a restart file is written.")
+      .def("sitesOf", &GeometryPlan::sitesOf, py::arg("cadence"))
+      .def("covers", &GeometryPlan::covers, py::arg("x"), py::arg("cadence"),
+           "Whether this point was announced at this cadence. MaNTA undertakes "
+           "never to ask for geometry anywhere else, so a model may refuse any "
+           "point for which this is False.")
+      .def("asksForGeometry", &GeometryPlan::asksForGeometry);
+
   // List all interfaces of the main TransportSystem class which is what has to
   // be derived from in python
   py::class_<TransportSystem, PyTransportSystem, py::smart_holder>(
@@ -935,7 +974,16 @@ PYBIND11_MODULE(_manta, m) {
           "Write the model's own state beside MaNTA's restart file, at the given "
           "path. Called only when the spec sets writesRestart, since handing the "
           "model the equilibrium at the restart state can cost a solve. The base "
-          "writes nothing.");
+          "writes nothing.")
+      .def(
+          "prepareGeometry", [](EquilibriumModel &, GeometryPlan const &) {},
+          py::arg("plan"),
+          "Told every point this run will ask for geometry at, before it asks at "
+          "any of them: plan.pointsAt(manta.GeometryCadence.EverySolve) for the "
+          "points wanted on every Solve, and AtOutput for the output grid. Set up "
+          "whatever you serve them from here; MaNTA never asks anywhere else, so "
+          "you may refuse any point the plan does not cover. The base does "
+          "nothing.");
 
   m.def("registerEquilibriumModel", &EquilibriumModels::RegisterEquilibriumModel, py::arg("name"),
         py::arg("factory"),
