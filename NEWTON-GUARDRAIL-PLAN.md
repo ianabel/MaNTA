@@ -1,10 +1,14 @@
 # A fraction-to-the-boundary step rule for bounded variables, and what KINSOL would need — design
 
-Steps 1-3 are built on `feat/newton-guardrail` (2026-12-12); the rest of this
-file is the design they follow, written 2026-12-11 against `main` at 45cedbe
-and SUNDIALS v7.9.0 (312fc0f36, `~/projects/sundials/src`) from reading the
-code. §8 records what was decided and measured when they were built. Steps 4-5
-are design only.
+Steps 1-3 are **on `main`** (`guardNewtonCorrection`, and the
+`BoundStepFraction` key); the rest of this file is the design they follow,
+written 2026-12-11 against `main` at 45cedbe and SUNDIALS v7.9.0 (312fc0f36,
+`~/projects/sundials/src`) from reading the code. §8 records what was decided
+and measured when they were built.
+
+Steps 4-5 are design only, and **blocked upstream**: they need a step hook in
+KINSOL beside the convergence-test hook, and §8 records that nothing was sent.
+There is no work here until SUNDIALS carries it.
 
 Ian's direction, 2026-12-11: add the step rule as a final guardrail, and, since
 the Newton solver is being changed anyway, see how big a patch it would be to
@@ -28,7 +32,7 @@ density and needed a Newton step limit of its own.
 |---|---|---|
 | 1 | the ratio test, beside `boundViolation` | built |
 | 2 | the rule in the NewtonStep loop, with the convergence test told | built |
-| 3 | statistics, docs, the paper's sentence | built; the paper's sentence waits on §8's measurement |
+| 3 | statistics, docs, the paper's sentence | built; §8 now carries the measurement the paper's sentence was waiting on |
 | 4 | the KINSOL patch: a step hook, beside the convergence-test hook | design; upstream |
 | 5 | the Residual (KINSOL) path on the hook, once a release carries it | design |
 
