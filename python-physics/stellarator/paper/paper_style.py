@@ -48,6 +48,16 @@ def final(cfg):
     return WITHOUT_NC if cfg["test_flux"] else WITH_NC
 
 
+def boundaries(color):
+    """desc.plotting.plot_boundaries keywords for [initial, final], the final one
+    in `color`."""
+    return {
+        "color": [INITIAL["color"], color],
+        "ls": [INITIAL["ls"], "-"],
+        "lw": LINE_WIDTH,
+    }
+
+
 def use(font_size=10):
     """Set matplotlib's defaults. After desc.plotting is imported, if it is:
     that turns figure.autolayout on, which breaks constrained layouts."""

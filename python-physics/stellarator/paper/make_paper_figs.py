@@ -85,7 +85,21 @@ for eq_name, ax, c, marker in zip(eq_names, ax_lists, colors, markers):
     for eq, label, linespecs in zip([eq_init, eq_final], [None, eq_name], ["--", "-"]):
         plot_effective_ripple(eq, c, label, linespecs, **marker)
 
-    plot_boundaries(eqs=[eqs[0], eqs[-1]], labels=["Initial", "Optimized"], ax=ax[0])
+    plot_boundaries(
+        eqs=[eqs[0], eqs[-1]],
+        labels=["Initial", "Optimized"],
+        ax=ax[0],
+        # above the panel: the boundaries fill it
+        legend_kw={
+            "loc": "lower center",
+            "bbox_to_anchor": (0.5, 1.0),
+            "ncol": 2,
+            "fontsize": 7,
+            "frameon": False,
+            "columnspacing": 1.0,
+        },
+        **paper_style.boundaries(c),
+    )
     plot_boozer_surface(eqs[-1], rho=0.4, fieldlines=4, ax=ax[1], fill=True)
 
 
