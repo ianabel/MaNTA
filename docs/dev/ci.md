@@ -12,18 +12,29 @@ Read the live rule rather than trusting this paragraph —
 * **`strict` is off** as of 2026-12-27, so a branch no longer has to be up to
   date with `main` to merge. It was on, and with it one merge put every other
   open PR behind and cost each a merge-in and a fresh CI run; four PRs in a
-  row made that the dominant cost of landing anything. The protection against
-  a stale branch breaking `main` is now the merge queue below, plus the `push`
-  leg that runs on `main` itself.
-* **A merge queue gates `main`.** A queued PR is tested on a temporary branch
-  of `main` plus everything ahead of it in the queue, and merges only if that
-  combination is green, so several land without any of them rebasing. This is
-  why `ci.yml` triggers on `merge_group` as well as `pull_request`: the
-  required contexts have to report on the queue's own branch. **Add the
-  trigger to the workflow and get it onto `main` before enabling the rule** --
-  enable it first and every queued PR waits forever for contexts nothing
-  publishes, which is the same trap as requiring a context no workflow
-  produces.
+  row made that the dominant cost of landing anything. What protects `main`
+  from a stale branch is now the `push` leg that runs on `main` itself, and
+  the author's own check that two PRs in flight do not touch the same file.
+* **No merge queue gates `main`, and `ci.yml` is ready for one.** A queue
+  would test each PR on a temporary branch of `main` plus everything ahead of
+  it in the queue and merge only if that combination is green -- the guarantee
+  `strict` used to give, without the rebasing. The workflow's `merge_group`
+  trigger is in place for it, because the required contexts have to report on
+  the queue's own branch: **the trigger has to reach `main` before the rule is
+  enabled**, or every queued PR waits forever for contexts nothing publishes,
+  the same trap as requiring a context no workflow produces. That half is
+  done; the rule is deliberately not enabled (2026-12-27). Two reasons.
+  Turning `strict` off had already removed the cost the queue was wanted for,
+  leaving it as insurance against a failure this repo has not had. And it is
+  no longer a checkbox on the rule above: `BranchProtectionRule` exposes no
+  merge-queue field at all, so a queue means a **ruleset** -- a second
+  protection mechanism on `main` beside the classic one, stacking
+  most-restrictive-wins, where the repo has none today. A ruleset that
+  requires the queue must also carry the required contexts itself: the merge
+  group takes its checks from the rule that requires the queue, so a ruleset
+  without them lets a group merge without waiting for anything, silently. That
+  would put the list of contexts in two places, and the rule below -- update
+  the protection in the same change as the leg -- would then mean both.
 * **Force-pushes and deletions of `main` are refused**, and there is no linear
   history requirement, so an ordinary merge commit is fine.
 * **`enforce_admins` is off**, so the repo owner can still push straight to
