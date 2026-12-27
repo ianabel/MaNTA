@@ -33,6 +33,7 @@
 #include "FiniteDifferenceJacobian.hpp"
 #include "ManufacturedFields.hpp"
 #include "../../FieldModelEquilibrium.hpp"
+#include "../../AdjointProblem.hpp"
 #include "../../SystemSolver.hpp"
 #include "../../Types.hpp"
 
@@ -68,9 +69,10 @@ double closedFormGeometry(double psi, Position x) { return 1.0 + psi * std::cos(
 class GeometricBoundaryDiffusion : public TransportSystem
 {
 public:
-    explicit GeometricBoundaryDiffusion(bool datumReadsGeometry = true)
+    explicit GeometricBoundaryDiffusion(bool datumReadsGeometry = true,
+                                        BoundaryCondition upperKind = BoundaryKind::Dirichlet)
         : TransportSystem({.variables = {{"u", "the diffused quantity", "", BoundaryKind::Dirichlet,
-                                          BoundaryKind::Dirichlet}},
+                                          upperKind}},
                            .readsGeometry = true,
                            .geometryDerivatives = GeometryDerivatives::Analytic,
                            .boundaryReadsGeometry = datumReadsGeometry}),
@@ -463,6 +465,320 @@ BOOST_AUTO_TEST_CASE(the_boundary_geometry_coupling_matches_a_finite_difference)
                                               << blind.residual << " with the datum's coupling zeroed");
             BOOST_TEST(blind.residual > 1e2 * coupled.residual);
         }
+}
+
+// ------------------------------------------------------------ the refusals
+
+/// A whole run, for the refusals, which are made where a run starts.
+struct Run
+{
+    std::unique_ptr<GeometricBoundaryDiffusion> problem;
+    std::shared_ptr<ManufacturedField> field;
+    std::unique_ptr<Grid> grid;
+    std::unique_ptr<SystemSolver> sys;
+};
+
+Run makeRun(Tier tier, BoundaryCondition upperKind = BoundaryKind::Dirichlet)
+{
+    Run r;
+    r.problem = std::make_unique<GeometricBoundaryDiffusion>(true, upperKind);
+    r.field = std::make_shared<ManufacturedField>();
+    r.grid = std::make_unique<Grid>(0.0, 1.0, 4);
+    r.sys = std::make_unique<SystemSolver>(*r.grid, 2, r.problem.get());
+    r.sys->setTau(1.0);
+    r.sys->resetCoeffs();
+    r.sys->setInputFile("boundary_geometry");
+    r.sys->setOutputCadence(0.05);
+    r.sys->setNOutput(11);
+    r.sys->setInitialTime(0.0);
+    r.sys->setMinStepSize(1e-14);
+    r.sys->setTolerances({1e-8}, 1e-6);
+    r.sys->setWriteOutput(false);
+    r.sys->setWriteDatFile(false);
+    attach(*r.sys, r.field, tier);
+    return r;
+}
+
+// A geometry-reading datum on a Neumann end is refused wherever the geometry is
+// coupled. That datum enters the *trace* row, and the coupled Jacobian's blocks
+// have no trace rows at all, so the coupling would simply be absent -- and the
+// same block missing from the adjoint is a wrong gradient beside a right G.
+//
+// Discriminating in both directions: the same case is accepted at tier 0, where
+// the geometry is held fixed, and with both ends Dirichlet at every tier.
+BOOST_AUTO_TEST_CASE(a_geometry_datum_on_a_trace_row_is_refused_when_coupled)
+{
+    for (Tier tier : {Tier::Field, Tier::Reduced})
+        for (BoundaryCondition kind :
+             {BoundaryCondition(BoundaryKind::Neumann), BoundaryCondition::mixed(1.0, 0.5, 0.0)})
+            BOOST_TEST_CONTEXT(tierName(tier) << ", upper end kind " << static_cast<int>(kind.kind))
+            {
+                Run r = makeRun(tier, kind);
+                CapturedOutput quiet;
+                try
+                {
+                    r.sys->initialize();
+                    BOOST_FAIL("a geometry-reading datum on a trace row was accepted");
+                }
+                catch (std::invalid_argument const &e)
+                {
+                    const std::string what = e.what();
+                    BOOST_TEST(what.find("Dirichlet end only") != std::string::npos, what);
+                }
+            }
+
+    // Tier 0 holds the geometry fixed, so all three kinds are allowed there.
+    {
+        Run r = makeRun(Tier::Consistent, BoundaryKind::Neumann);
+        CapturedOutput quiet;
+        BOOST_CHECK_NO_THROW(r.sys->initialize());
+    }
+
+    // And two Dirichlet ends are what this feature is for.
+    for (Tier tier : {Tier::Field, Tier::Reduced})
+        BOOST_TEST_CONTEXT(tierName(tier))
+        {
+            Run r = makeRun(tier);
+            CapturedOutput quiet;
+            BOOST_CHECK_NO_THROW(r.sys->initialize());
+        }
+}
+
+// Tier 1's adjoint is refused: its transposed coupling variable is the geometry
+// at the physics nodes cell by cell, and the datum's two faces are not among
+// them -- the forward solve carries them in boundaryAg, which the transpose has
+// no place for. Tier 2's is not refused, because A1^T is a wholesale transpose
+// of the forward A1 and carries the datum without being asked.
+//
+// Refused at both the points the scalar refusal uses: initialize() for a run,
+// and assembleAdjointOperator for an adjoint asked for on demand.
+BOOST_AUTO_TEST_CASE(a_tier_one_adjoint_with_a_geometry_datum_is_refused)
+{
+    {
+        Run r = makeRun(Tier::Reduced);
+        r.sys->setSolveAdjoint(true);
+        CapturedOutput quiet;
+        try
+        {
+            r.sys->initialize();
+            BOOST_FAIL("a tier-1 adjoint with a geometry-reading datum was accepted by initialize()");
+        }
+        catch (std::invalid_argument const &e)
+        {
+            const std::string what = e.what();
+            BOOST_TEST(what.find("boundary's share") != std::string::npos, what);
+        }
+    }
+
+    // Discriminating: without the adjoint the same run initialises.
+    {
+        Run r = makeRun(Tier::Reduced);
+        CapturedOutput quiet;
+        BOOST_CHECK_NO_THROW(r.sys->initialize());
+    }
+
+    // On demand, from the last build's derivatives.
+    {
+        auto h = atState(Tier::Reduced);
+        BOOST_CHECK_THROW(h->sys->assembleAdjointOperator(h->sys->jacobianDerivatives),
+                          std::logic_error);
+    }
+
+    // Tier 2 is not refused at either point.
+    {
+        Run r = makeRun(Tier::Field);
+        r.sys->setSolveAdjoint(true);
+        CapturedOutput quiet;
+        BOOST_CHECK_NO_THROW(r.sys->initialize());
+    }
+    {
+        auto h = atState(Tier::Field);
+        BOOST_CHECK_NO_THROW(h->sys->assembleAdjointOperator(h->sys->jacobianDerivatives));
+    }
+}
+
+// ------------------------------------------------------------- the adjoint
+
+/// G = Int u dx on the basis's own interpolatory weights -- the quadrature
+/// initializeMatricesForAdjointSolve differentiates to build G_y, so the
+/// objective and the gradient are a function and its derivative.
+class BoundaryAdjoint : public AdjointProblem
+{
+public:
+    BoundaryAdjoint()
+    {
+        ng = 1;
+        np = 1;
+        np_boundary = 0;
+    }
+
+    // GFn is the base's: Int I_h[g] dx on the basis's own interpolatory
+    // weights, which is the quadrature initializeMatricesForAdjointSolve
+    // differentiates to build G_y.
+    Value dGFndp(Index, Index, DGSoln &) const override { return 0.0; }
+
+    // The parameter enters nowhere: these tests are statements about the
+    // transpose, not about F_p.
+    void dSigmaFn_dp(Index, Index, Value &out, const State &, Position) override { out = 0.0; }
+    void dSources_dp(Index, Index, Value &out, const State &, Position) override { out = 0.0; }
+
+    Value gFn(Index, const State &s, Position) const override { return s.u(0); }
+    void dgFn_du(Index, VectorRef v, const State &, Position) override { v[0] = 1.0; }
+    void dgFn_dq(Index, VectorRef v, const State &, Position) override { v[0] = 0.0; }
+    void dgFn_dsigma(Index, VectorRef v, const State &, Position) override { v[0] = 0.0; }
+    void dgFn_dphi(Index, VectorRef v, const State &, Position) override
+    {
+        for (Index i = 0; i < v.size(); ++i)
+            v[i] = 0.0;
+    }
+};
+
+/// The harness again, at alpha = 0 and with the adjoint matrices built: the
+/// adjoint operator is the *steady* Jacobian's transpose.
+struct AdjointHarness
+{
+    AdjointHarness() = default;
+    AdjointHarness(AdjointHarness const &) = delete;
+    AdjointHarness &operator=(AdjointHarness const &) = delete;
+    ~AdjointHarness()
+    {
+        for (N_Vector v : {Y, dYdt})
+            if (v)
+                N_VDestroy(v);
+    }
+
+    std::unique_ptr<GeometricBoundaryDiffusion> problem;
+    std::unique_ptr<BoundaryAdjoint> adjoint;
+    std::shared_ptr<ManufacturedField> field;
+    std::unique_ptr<Grid> grid;
+    std::unique_ptr<SystemSolver> sys;
+    N_Vector Y = nullptr, dYdt = nullptr;
+    double t = 0.0;
+};
+
+std::unique_ptr<AdjointHarness> atAdjointState(Index nCells = 5, Index k = 2)
+{
+    auto h = std::make_unique<AdjointHarness>();
+    h->problem = std::make_unique<GeometricBoundaryDiffusion>();
+    h->adjoint = std::make_unique<BoundaryAdjoint>();
+    h->field = std::make_shared<ManufacturedField>();
+    h->grid = std::make_unique<Grid>(0.0, 1.0, nCells);
+    h->sys = std::make_unique<SystemSolver>(*h->grid, k, h->problem.get());
+    h->sys->setTau(0.75);
+    h->sys->setInitialTime(0.0);
+    h->sys->setAdjointProblem(h->adjoint.get());
+    h->sys->setFieldModel(h->field);
+    h->sys->resetCoeffs();
+    h->sys->initialiseMatrices();
+
+    const size_t dof = h->sys->getSolution().getDoF();
+    h->Y = N_VNew_Serial(dof, h->sys->ctx);
+    h->dYdt = N_VClone(h->Y);
+    N_VConst(0.0, h->Y);
+    N_VConst(0.0, h->dYdt);
+    h->sys->setInitialConditions(h->Y, h->dYdt);
+
+    DGSoln yMap(h->sys->nVars, *h->grid, k, N_VGetArrayPointer(h->Y), h->sys->nScalars,
+                h->sys->nAux, h->sys->getFieldDOF());
+    for (Index m = 0; m < h->sys->getFieldDOF(); ++m)
+        yMap.Field(m) += 0.2;
+
+    h->sys->setJacTime(0.0);
+    h->sys->setAlpha(0.0);
+    h->sys->setJacEvalY(h->Y, h->dYdt);
+    h->sys->updateBoundaryConditions(h->t);
+    h->sys->initializeMatricesForAdjointSolve();
+    return h;
+}
+
+/// ||J^T z - g|| / ||g||, over the rows the residual defines.
+double adjointTransposeResidual(AdjointHarness &h, int trial)
+{
+    SystemSolver &sys = *h.sys;
+    const Index nCells = static_cast<Index>(sys.nCells);
+    const Index localDOF = static_cast<Index>(sys.localDOF);
+
+    const Matrix J = fdjac::jacobian(sys, h.Y, h.dYdt, h.t, 0.0);
+    const std::vector<Index> dead = fdjac::undefinedRows(J);
+    for (Index i : dead)
+        BOOST_REQUIRE_EQUAL(J.col(i).cwiseAbs().maxCoeff(), 0.0);
+
+    Vector g = Vector::Zero(J.rows());
+    for (Index i = 0; i < nCells; ++i)
+    {
+        Vector cell(localDOF);
+        for (Index j = 0; j < localDOF; ++j)
+            cell(j) = std::sin(0.4 + (trial + 1) * 0.9 * static_cast<double>(i * localDOF + j));
+        sys.G_y[i] = cell;
+        g.segment(i * localDOF, localDOF) = cell;
+    }
+    for (Index f = 0; f < sys.getFieldDOF(); ++f)
+        sys.G_field(f) = std::cos(0.3 + 1.7 * static_cast<double>(f) + trial);
+    if (sys.getFieldDOF() > 0)
+        g.tail(sys.getFieldDOF()) = sys.G_field;
+
+    sys.solveAdjointState();
+
+    const Index nLambda = sys.adjoint_lambdas.size();
+    const Index nField = sys.getFieldDOF();
+    Vector z(nCells * localDOF + nLambda + nField);
+    for (Index i = 0; i < nCells; ++i)
+        z.segment(i * localDOF, localDOF) = sys.adjoint_squ[i];
+    z.segment(nCells * localDOF, nLambda) = sys.adjoint_lambdas;
+    if (nField > 0)
+        z.tail(nField) = sys.adjoint_field;
+
+    return fdjac::relativeResidual(Matrix(J.transpose()), z, g, dead);
+}
+
+// Step 8, and the reason it ships here rather than in a PR of its own: the
+// datum's term goes where it naturally goes, into A1, and
+// assembleAdjointOperator rebuilds A1 from the forward blocks at alpha = 0 and
+// transposes wholesale -- so the transposition arrives without being written.
+// This is the check that it actually did.
+//
+// The finite-differenced *coupled* residual, transposed, against the adjoint
+// solve, so a failure localises to the transposes rather than to anything
+// downstream. The control is the same one the forward Jacobian uses: with the
+// datum's q rows zeroed in the forward A1 -- before the adjoint operator is
+// assembled from them -- the transpose misses by orders.
+BOOST_AUTO_TEST_CASE(the_adjoint_inverts_the_transpose_through_a_geometry_datum)
+{
+    for (int trial = 0; trial < 2; ++trial)
+    {
+        auto h = atAdjointState();
+        h->sys->setFieldSolveMode(SystemSolver::FieldSolveMode::Exact);
+        const double r = adjointTransposeResidual(*h, trial);
+        BOOST_TEST_MESSAGE("trial " << trial << ": ||J^T z - g||/||g|| = " << r);
+        BOOST_TEST(r < 1e-7);
+    }
+
+    // The control. A1's q rows at the boundary cells are the datum and nothing
+    // else, so zeroing them before the adjoint operator is built is exactly
+    // "ship the forward coupling without its transpose".
+    auto h = atAdjointState();
+    h->sys->setFieldSolveMode(SystemSolver::FieldSolveMode::Exact);
+    SystemSolver &sys = *h->sys;
+    const Index nCells = static_cast<Index>(sys.nCells);
+    const Index kk = 2;
+    const Index qRow0 = sys.nVars * (kk + 1);
+    // The record initializeMatricesForAdjointSolve built from
+    // (adjointDerivativesAt, not the forward build's), and then the operator
+    // reassembled from it -- rather than initializeMatricesForAdjointSolve
+    // again, which would evaluate the derivatives afresh and undo this.
+    BOOST_TEST_REQUIRE(sys.adjointDerivatives.valid);
+    for (Index cell : {Index{0}, nCells - 1})
+    {
+        BOOST_TEST_REQUIRE(sys.adjointDerivatives.field.A1[cell]
+                               .middleRows(qRow0, sys.nVars * (kk + 1))
+                               .cwiseAbs()
+                               .maxCoeff() > 1e-6);
+        sys.adjointDerivatives.field.A1[cell].middleRows(qRow0, sys.nVars * (kk + 1)).setZero();
+    }
+    sys.assembleAdjointOperator(sys.adjointDerivatives);
+    const double blind = adjointTransposeResidual(*h, 0);
+    BOOST_TEST_MESSAGE("with the datum's transposed rows dropped: " << blind);
+    BOOST_TEST(blind > 1e-3);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

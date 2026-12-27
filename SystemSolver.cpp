@@ -5364,6 +5364,8 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
                                "field. Couple it (\"reduced\") or the field model (\"coupled\").");
     if (nScalars > 0 && (fieldModel || equilibriumModel))
         throw std::logic_error(scalarGeometryAdjointRefusal());
+    if (problem->boundaryReadsGeometry() && reducedCoupling())
+        throw std::logic_error(boundaryGeometryAdjointRefusal());
     if (reducedCoupling() && !src.reduced.valid)
         throw std::logic_error("The derivatives the adjoint operator is assembled from carry no tier-1 "
                                "blocks: whatever recorded them has to build them beside the transport "
@@ -5935,6 +5937,33 @@ std::string SystemSolver::scalarGeometryAdjointRefusal()
            "couple the field, so either would drop the share of the gradient that crosses between them "
            "with G itself correct. Run the forward problem, or the adjoint without the scalars or "
            "without the field.";
+}
+
+// See the declaration.
+std::string SystemSolver::boundaryGeometryTraceRefusal()
+{
+    return "A boundary datum that reads the geometry (boundaryReadsGeometry) is carried on a "
+           "Dirichlet end only, and this case has a Neumann, Mixed or general end as well. A "
+           "Dirichlet datum enters the first and last cells' q and u rows, where the coupled "
+           "Jacobian already has a block for it; the other kinds enter the trace row, and the "
+           "coupled blocks have no trace rows at all. Coupled without one, the datum's dependence "
+           "on the field would be missing from the Jacobian -- slow Newton at best, and the same "
+           "block missing from the adjoint is a wrong gradient. Make the end Dirichlet, drop "
+           "boundaryReadsGeometry, or run the equilibrium as a black box (FieldCoupling = "
+           "\"consistent\"), where the geometry is held fixed and all three kinds are allowed.";
+}
+
+// See the declaration.
+std::string SystemSolver::boundaryGeometryAdjointRefusal()
+{
+    return "No adjoint can be solved for a geometry-reading boundary datum with an equilibrium "
+           "coupled through its response (FieldCoupling = \"reduced\"): tier 1's adjoint coupling "
+           "variable is the geometry at the physics nodes, cell by cell, and the datum's two faces "
+           "are not among them -- the forward solve carries them in a block of their own "
+           "(ReducedBlocks::boundaryAg) that the transposed operator has no place for. The "
+           "gradient would drop the boundary's share with G itself correct. Couple the field model "
+           "instead (FieldCoupling = \"coupled\"), whose adjoint carries it, or run the forward "
+           "problem.";
 }
 
 // J^T z = dG/dy. Without a field model this is the transposed transport solve

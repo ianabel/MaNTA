@@ -132,6 +132,28 @@ void SystemSolver::initialize()
 	if (nScalars > 0 && (fieldModel || equilibriumModel) && solveAdjoint)
 		throw std::invalid_argument(scalarGeometryAdjointRefusal());
 
+	// A geometry-reading boundary datum is a Dirichlet datum. The other kinds
+	// enter the trace row, and the coupled Jacobian's blocks have no trace rows
+	// -- so a coupled run would carry the datum's dependence on the field
+	// nowhere. Tier 0 holds the geometry fixed and is not affected.
+	//
+	// The earliest point at which the three are known together, and the same
+	// one the scalar refusal above uses; a solver configured through the API
+	// reaches it too, because every run initialises.
+	if (problem->boundaryReadsGeometry() && (fieldModel || reducedCoupling()))
+	{
+		for (Index v = 0; v < nVars; ++v)
+			if (!problem->isLowerBoundaryDirichlet(v) || !problem->isUpperBoundaryDirichlet(v))
+				throw std::invalid_argument(boundaryGeometryTraceRefusal());
+	}
+
+	// And its adjoint at tier 1, whose transposed coupling variable has no room
+	// for the two faces. Tier 2's A1^T is a wholesale transpose of the forward
+	// A1, so it carries the datum without being asked;
+	// assembleAdjointOperator refuses the on-demand paths.
+	if (problem->boundaryReadsGeometry() && reducedCoupling() && solveAdjoint)
+		throw std::invalid_argument(boundaryGeometryAdjointRefusal());
+
 	// The case's route to geometry outside the residual (its diagnostics),
 	// installed by the solver that runs it and cleared by one with no field
 	// model, so a case reused under a different solver never keeps a stale one.

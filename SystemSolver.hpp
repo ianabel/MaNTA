@@ -1585,6 +1585,14 @@ class SystemSolver
         // assembleAdjointOperator every on-demand path.
         static std::string scalarGeometryAdjointRefusal();
 
+        // Why a geometry-reading boundary datum is refused on a trace row, and
+        // why its adjoint is refused at tier 1. Both are structural gaps rather
+        // than policy, and both are named by the same two points the refusal
+        // above is made at: initialize() for a run, and
+        // assembleAdjointOperator for every on-demand adjoint path.
+        static std::string boundaryGeometryTraceRefusal();
+        static std::string boundaryGeometryAdjointRefusal();
+
         // The geometry slots at x for the state Y, from whichever of the field
         // model and the equilibrium is attached; empty with neither. What
         // everything outside the residual and the Jacobian reads -- the case's
