@@ -957,7 +957,12 @@ public:
   /// `slots` names the geometry the source supplies, in State::geom's order --
   /// the field or equilibrium model's spec, which is the only thing that knows
   /// them. A Python case's state view indexes geom by these names.
-  using GeometryProvider = std::function<void(VectorRef out, DGSoln const &y, Position x, Time t)>;
+  /// Batched: one call carries every point wanted, and `out` is
+  /// (slots, points.size()). An equilibrium serves a whole point set from one
+  /// snapshot, so a per-point provider made a model that solves once a call
+  /// solve once a point for an answer it already had.
+  using GeometryProvider =
+      std::function<void(MatrixRef out, DGSoln const &y, std::vector<Position> const &points, Time t)>;
   void setGeometryProvider(std::vector<std::string> slots, GeometryProvider provider)
   {
     geometryNames = provider ? std::move(slots) : std::vector<std::string>{};
@@ -977,9 +982,9 @@ protected:
   {
     if (!geometryProvider)
       return;
-    Vector g = Vector::Zero(nGeometryProvided);
-    geometryProvider(g, y, x, t);
-    s.geom() = g;
+    Matrix g = Matrix::Zero(nGeometryProvided, 1);
+    geometryProvider(g, y, std::vector<Position>{x}, t);
+    s.geom() = g.col(0);
   }
 
   /// y on its k+1 basis nodes with the geometry there filled at time t: the
@@ -992,13 +997,9 @@ protected:
       return states;
     states.setGeometrySlots(nGeometryProvided);
     std::vector<Position> const points = y.getPoints();
-    Vector g(nGeometryProvided);
-    for (size_t j = 0; j < points.size(); ++j)
-    {
-      g.setZero();
-      geometryProvider(g, y, points[j], t);
-      states.setGeometry(static_cast<Index>(j), g);
-    }
+    Matrix g = Matrix::Zero(nGeometryProvided, static_cast<Eigen::Index>(points.size()));
+    geometryProvider(g, y, points, t);
+    states.GeometryMatrix() = g;
     return states;
   }
 

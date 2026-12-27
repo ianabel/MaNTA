@@ -593,9 +593,59 @@ BOOST_AUTO_TEST_CASE(nodal_states_carry_the_geometry_the_scalar_constraints_see)
     BOOST_TEST(problem.nodalStatesFor(y, 0.0).GeometryMatrix().rows() == 0);
 
     ManufacturedField field;
-    problem.setGeometryProvider({"g"}, [&](VectorRef out, DGSoln const &Y, Position x, Time t)
-                                { field.Geometry(out, Vector(Y.getField()), x, t); });
+    problem.setGeometryProvider({"g"}, [&](MatrixRef out, DGSoln const &Y,
+                                           std::vector<Position> const &points, Time t)
+                                {
+                                    Vector col(1);
+                                    for (size_t j = 0; j < points.size(); ++j)
+                                    {
+                                        col.setZero();
+                                        field.Geometry(col, Vector(Y.getField()), points[j], t);
+                                        out.col(static_cast<Eigen::Index>(j)) = col;
+                                    }
+                                });
     BOOST_TEST(geometryError(problem.nodalStatesFor(y, 0.0).GeometryMatrix(), y.getPoints(), 0.4) < 1e-15);
+}
+
+// The provider is batched: one call carrying every point, not one call a point.
+// nodalStates is the site that pays for it -- it ran k+1 single-point calls a
+// cell, and an equilibrium model serves a whole point set from one snapshot, so
+// the per-point shape made a model that solves once per call solve k+1 times a
+// cell for an answer it already had.
+BOOST_AUTO_TEST_CASE(nodal_states_asks_the_provider_once_for_all_the_points)
+{
+    GeometricScalarDiffusion problem;
+    Grid grid(0.0, 1.0, 3);
+    std::vector<double> mem(DGSoln(1, grid, 2, 2, 0, 1).getDoF(), 0.0);
+    DGSoln y(1, grid, 2, mem.data(), 2, 0, 1);
+    y.Field(0) = 0.4;
+
+    ManufacturedField field;
+    int calls = 0;
+    std::vector<size_t> batch;
+    problem.setGeometryProvider({"g"}, [&](MatrixRef out, DGSoln const &Y,
+                                           std::vector<Position> const &points, Time t)
+                                {
+                                    ++calls;
+                                    batch.push_back(points.size());
+                                    Vector col(1);
+                                    for (size_t j = 0; j < points.size(); ++j)
+                                    {
+                                        col.setZero();
+                                        field.Geometry(col, Vector(Y.getField()), points[j], t);
+                                        out.col(static_cast<Eigen::Index>(j)) = col;
+                                    }
+                                });
+
+    const GlobalState states = problem.nodalStatesFor(y, 0.0);
+
+    BOOST_TEST(calls == 1, "nodalStates made more than one provider call");
+    BOOST_TEST_REQUIRE(batch.size() == 1u);
+    BOOST_TEST(batch[0] == y.getPoints().size(),
+               "the one call did not carry every basis node");
+
+    // And it is still the same geometry it always was.
+    BOOST_TEST(geometryError(states.GeometryMatrix(), y.getPoints(), 0.4) < 1e-15);
 }
 
 // The diagnostics writers are AutodiffTransportSystem's own, and they build the
@@ -659,8 +709,17 @@ BOOST_AUTO_TEST_CASE(the_scalar_diagnostics_hand_over_the_geometry_the_residual_
     y.Field(0) = 0.4;
 
     ManufacturedField field;
-    problem.setGeometryProvider({"g"}, [&](VectorRef out, DGSoln const &Y, Position x, Time t)
-                                { field.Geometry(out, Vector(Y.getField()), x, t); });
+    problem.setGeometryProvider({"g"}, [&](MatrixRef out, DGSoln const &Y,
+                                           std::vector<Position> const &points, Time t)
+                                {
+                                    Vector col(1);
+                                    for (size_t j = 0; j < points.size(); ++j)
+                                    {
+                                        col.setZero();
+                                        field.Geometry(col, Vector(Y.getField()), points[j], t);
+                                        out.col(static_cast<Eigen::Index>(j)) = col;
+                                    }
+                                });
 
     const std::filesystem::path path =
         std::filesystem::temp_directory_path() / "manta_scalar_diagnostics_geometry.nc";
