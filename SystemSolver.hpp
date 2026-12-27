@@ -6,6 +6,7 @@
 #include <sundials/sundials_types.h>		/* defs of sunrealtype, sunindextype  */
 #include <nvector/nvector_serial.h>
 #include <algorithm>
+#include <array>
 #include <exception>
 #include <stdexcept>
 #include <filesystem>
@@ -1626,6 +1627,24 @@ class SystemSolver
                                   : problem->BoundaryValue(var, side, t, boundaryGeometryAt(side));
         }
 
+        // (nVars, nGeom): d(datum)/d(geometry slot) at that face, from the
+        // case's hook or -- under GeometryDerivatives::Differenced -- by a
+        // forward difference of BoundaryValue itself, which is two faces' worth
+        // of calls rather than a batch over the grid. Identically zero for a
+        // case that does not declare boundaryReadsGeometry.
+        Matrix boundaryDatumGeometryDerivative(BoundarySide side, Time t) const;
+
+        // (localDOF, nGeom): d(that boundary cell's residual rows)/d(geometry
+        // slot at the face), the first factor of the datum's share of A1 and
+        // the whole of its share of A_g.
+        //
+        // Only the q and u rows of the cell that owns the face, and only for a
+        // variable that is Dirichlet there -- those are the two terms
+        // assembleBoundaryData writes, < g_D, v.n > and < tau g_D, w >, with
+        // the sign the residual gives them. A1's q rows have been identically
+        // zero since A1 existed; this is the one thing that writes them.
+        Matrix boundaryDatumRows(BoundarySide side, Time t) const;
+
         // How the coupled Jacobian is solved once a field model is attached.
         // Iterative is block Gauss-Seidel and is the default; Exact is the
         // Schur complement onto psi, and is a verification tool rather than a
@@ -1989,6 +2008,18 @@ class SystemSolver
             // scalars, and when no constraint reads the geometry. It acts on
             // the last nGeom N(k+1) entries of c.
             Matrix scalarAg;
+
+            // The Dirichlet data's A_g: d(boundary cell rows)/d(geometry at
+            // that face), (localDOF, nGeom) per end, lower first. Empty unless
+            // the case declares boundaryReadsGeometry.
+            //
+            // Its own block rather than a column of Ag[0] and Ag[nCells-1],
+            // because a cell's Ag columns are that cell's *physics* nodes and
+            // the two faces are not among them: MaNTA's nodes are Chebyshev
+            // points of the first kind, which are strictly interior. The faces
+            // are appended to couplingPoints after the physics points and
+            // before the scalar block, so that scalarAg stays the tail.
+            std::array<Matrix, 2> boundaryAg;
             Index nPerCell() const
             {
                 return Ag.empty() ? 0 : static_cast<Index>(Ag.front().cols());

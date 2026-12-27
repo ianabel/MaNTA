@@ -667,6 +667,31 @@ SystemSolver::evaluateFieldCoupling(DGSoln const &Y, DGSoln const &Ydot,
             dPhysics_dField_Mat(d.A1[i], Y, response, nodes.points, i, tEval);
     }
 
+    // ---- and the Dirichlet data's own share of A1, in the first and last
+    // cells. Not part of the response above: that is the *physics* in the
+    // geometry at the physics nodes, and this is a boundary term at a face
+    // which is not one of them. It is the same chain -- d(row)/d(g at the face)
+    // times the model's dGeometry/dpsi there -- and lands in the q and u rows,
+    // where the physics never writes a q row at all.
+    //
+    // The same assembly whichever scheme is in force: assembleBoundaryData does
+    // not branch on it, so neither does its derivative.
+    if (problem->boundaryReadsGeometry() && nGeom > 0)
+    {
+        const Vector psi = Y.getField();
+        Matrix dGdPsi(nGeom, nField);
+        for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
+        {
+            const Matrix rows = boundaryDatumRows(side, tEval);
+            if (rows.isZero(0.0))
+                continue;
+            const BoundaryFace f = boundaryFace(side);
+            dGdPsi.setZero();
+            fieldModel->dGeometry_dpsi(dGdPsi, psi, f.x, tEval);
+            d.A1[f.cell].noalias() += rows * dGdPsi;
+        }
+    }
+
     // ---- A1's scalar rows: dG_s/d(geometry) at the basis nodes, where the
     // scalar constraints read the geometry whatever the scheme, chained through
     // dGeometry/dpsi there. A scalar row is G_s itself, with no sign of its own.
@@ -2675,6 +2700,90 @@ void SystemSolver::assembleBoundaryData(DGSoln const &Y, double t, bool timeDeri
     }
 }
 
+// See the declaration. The step rule is differencedGeometryResponse's: relative
+// to the slot's size at the face, floored at its largest size over the two
+// faces, so a slot that vanishes at one wall is still stepped on the scale it
+// has at the other rather than by sqrt(eps) in units that mean nothing.
+Matrix SystemSolver::boundaryDatumGeometryDerivative(BoundarySide side, Time t) const
+{
+    Matrix out = Matrix::Zero(nVars, nGeom);
+    if (!problem->boundaryReadsGeometry() || nGeom == 0)
+        return out;
+    GeometryView g = boundaryGeometryAt(side);
+    if (g.size() == 0)
+        return out;
+
+    if (problem->spec().geometryDerivatives == GeometryDerivatives::Differenced)
+    {
+        const double root = std::sqrt(std::numeric_limits<double>::epsilon());
+        Vector base(nVars);
+        for (Index var = 0; var < nVars; ++var)
+            base(var) = problem->BoundaryValue(var, side, t, g);
+        Vector shifted = g;
+        for (Index slot = 0; slot < nGeom; ++slot)
+        {
+            const double floor = boundaryGeometry.row(slot).cwiseAbs().maxCoeff();
+            const double scale = std::max(std::abs(g(slot)), floor);
+            double h = root * (scale > 0.0 ? scale : 1.0);
+            shifted(slot) = g(slot) + h;
+            // The step actually taken, which rounding may have moved.
+            h = shifted(slot) - g(slot);
+            for (Index var = 0; var < nVars; ++var)
+                out(var, slot) = (problem->BoundaryValue(var, side, t, shifted) - base(var)) / h;
+            shifted(slot) = g(slot);
+        }
+        return out;
+    }
+
+    Vector row(nGeom);
+    for (Index var = 0; var < nVars; ++var)
+    {
+        row.setZero();
+        problem->dBoundaryValue_dGeometry(var, side, row, t, g);
+        out.row(var) = row.transpose();
+    }
+    return out;
+}
+
+// See the declaration. The two terms assembleBoundaryData writes for a
+// Dirichlet end are
+//
+//     RF_q(j) += -phi_j(x) n_x g_D        RF_u(j) += phi_j(x) tau g_D
+//
+// with n_x = -1 at the lower face and +1 at the upper, and the residual is
+// (...) - RF in both blocks. So d(row)/d(g_D) is n_x phi_j in the q rows --
+// -phi_j at the lower face, +phi_j at the upper -- and -phi_j tau in the u
+// rows at either end.
+Matrix SystemSolver::boundaryDatumRows(BoundarySide side, Time t) const
+{
+    Matrix rows = Matrix::Zero(localDOF, nGeom);
+    if (!problem->boundaryReadsGeometry() || nGeom == 0)
+        return rows;
+
+    const Matrix dDatum = boundaryDatumGeometryDerivative(side, t);
+    if (dDatum.isZero(0.0))
+        return rows;
+
+    const BoundaryFace f = boundaryFace(side);
+    Interval const &I(grid[f.cell]);
+    const Index qBlock = nVars * (k + 1);
+    const Index uBlock = 2 * nVars * (k + 1);
+    const Index tauFace = 2 * f.cell + (side == BoundarySide::Lower ? 0 : 1);
+
+    for (Index var = 0; var < nVars; ++var)
+    {
+        if (!problem->isBoundaryDirichlet(side, var))
+            continue;
+        for (Index j = 0; j < k + 1; ++j)
+        {
+            const double phi = y.getBasis().Evaluate(I, j, f.x);
+            rows.row(qBlock + var * (k + 1) + j) = f.normal * phi * dDatum.row(var);
+            rows.row(uBlock + var * (k + 1) + j) = -phi * tauRes(var, tauFace) * dDatum.row(var);
+        }
+    }
+    return rows;
+}
+
 SystemSolver::BoundaryFace SystemSolver::boundaryFace(BoundarySide side) const
 {
     if (side == BoundarySide::Lower)
@@ -3790,6 +3899,23 @@ SystemSolver::ReducedBlocks SystemSolver::buildReducedBlocks(DGSoln const &Y, Ph
     // when some constraint reads the geometry at all -- otherwise the coupling
     // variable is exactly the transport rows'.
     b.couplingPoints = b.physicsPoints;
+
+    // The Dirichlet data's A_g, and the two faces the coupling variable has to
+    // carry for it. Appended *before* the scalar block below, which stays the
+    // tail of the coupling variable because reducedCouplingOperator reads it
+    // with c.tail(scalarAg.cols()).
+    if (problem->boundaryReadsGeometry() && nGeom > 0)
+    {
+        const Matrix lower = boundaryDatumRows(BoundarySide::Lower, tEval);
+        const Matrix upper = boundaryDatumRows(BoundarySide::Upper, tEval);
+        if (!lower.isZero(0.0) || !upper.isZero(0.0))
+        {
+            b.boundaryAg = {lower, upper};
+            b.couplingPoints.push_back(grid.lowerBoundary());
+            b.couplingPoints.push_back(grid.upperBoundary());
+        }
+    }
+
     if (scalar.dGdGeometry.size() > 0 && !scalar.dGdGeometry.isZero(0.0))
     {
         b.scalarAg = scalar.dGdGeometry;
@@ -4313,6 +4439,20 @@ SystemSolver::CouplingOperator SystemSolver::reducedCouplingOperator()
         VectorWrapper w(N_VGetArrayPointer(work), N_VGetLength(work));
         for (Index i = 0; i < nCells; ++i)
             w.segment(i * localDOF, localDOF) -= reducedBlocks.Ag[i] * c.segment(i * m, m);
+
+        // The Dirichlet data, at the two faces that follow the physics points
+        // in the coupling variable. Each lands in the cell that owns its face.
+        if (reducedBlocks.boundaryAg[0].size() > 0)
+        {
+            const Index faceAt = nCells * m;
+            for (Index e = 0; e < 2; ++e)
+            {
+                const Index cell = e == 0 ? 0 : nCells - 1;
+                w.segment(cell * localDOF, localDOF) -=
+                    reducedBlocks.boundaryAg[e] * c.segment(faceAt + e * nGeom, nGeom);
+            }
+        }
+
         if (nScalarValues > 0)
             DGSoln(nVars, grid, k, N_VGetArrayPointer(work), nScalars, nAux, nField).Scalars() -=
                 reducedBlocks.scalarAg * c.tail(nScalarValues);
