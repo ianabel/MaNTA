@@ -71,12 +71,31 @@ def plot_effective_ripple(eq, c, label, linespecs, **marker):
     ax_ripple.semilogy(rho, eps, color=c, label=label, linestyle=linespecs, **marker)
 
 
-for eq_name, ax, c, marker in zip(eq_names, ax_lists, colors, markers):
-    eqs = desc.io.load(eq_name + "_all_equilibria.h5")
-    eq_init = eqs[0]
-    eq_final = eqs[-1]
-    for eq, label, linespecs in zip([eq_init, eq_final], [None, eq_name], ["--", "-"]):
-        plot_effective_ripple(eq, c, label, linespecs, **marker)
+def same_boundary(eq1, eq2):
+    return all(
+        getattr(eq1, k).shape == getattr(eq2, k).shape
+        and np.allclose(getattr(eq1, k), getattr(eq2, k), atol=1e-10)
+        for k in ("Rb_lmn", "Zb_lmn")
+    )
+
+
+families = [desc.io.load(eq_name + "_all_equilibria.h5") for eq_name in eq_names]
+# runs from one initial equilibrium share one curve for it in the ripple plot;
+# otherwise each has its own, dashed in the run's colour
+shared_initial = len(families) > 1 and all(
+    same_boundary(eqs[0], families[0][0]) for eqs in families
+)
+if shared_initial:
+    plot_effective_ripple(
+        families[0][0], paper_style.INITIAL["color"], "Initial", "--"
+    )
+
+for eqs, label, ax, c, marker in zip(
+    families, row_titles or eq_names, ax_lists, colors, markers
+):
+    if not shared_initial:
+        plot_effective_ripple(eqs[0], c, None, "--", **marker)
+    plot_effective_ripple(eqs[-1], c, label, "-", **marker)
 
     plot_boundaries(
         eqs=[eqs[0], eqs[-1]],
