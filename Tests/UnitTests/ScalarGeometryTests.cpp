@@ -201,6 +201,12 @@ public:
     /// The nodal states this case would hand InitialScalarDerivative, for the
     /// test of TransportSystem::nodalStates.
     GlobalState nodalStatesFor(DGSoln const &y, Time t) const { return nodalStates(y, t); }
+
+    /// fillGeometry is protected; a case calls it from its own diagnostics.
+    void fillGeometryFor(State &s, DGSoln const &y, Position x, Time t) const
+    {
+        fillGeometry(s, y, x, t);
+    }
 };
 
 // ---------------------------------------------------------------- harness --
@@ -593,9 +599,59 @@ BOOST_AUTO_TEST_CASE(nodal_states_carry_the_geometry_the_scalar_constraints_see)
     BOOST_TEST(problem.nodalStatesFor(y, 0.0).GeometryMatrix().rows() == 0);
 
     ManufacturedField field;
-    problem.setGeometryProvider({"g"}, [&](VectorRef out, DGSoln const &Y, Position x, Time t)
-                                { field.Geometry(out, Vector(Y.getField()), x, t); });
+    problem.setGeometryProvider({"g"}, [&](MatrixRef out, DGSoln const &Y,
+                                           std::vector<Position> const &points, Time t)
+                                {
+                                    Vector col(1);
+                                    for (size_t j = 0; j < points.size(); ++j)
+                                    {
+                                        col.setZero();
+                                        field.Geometry(col, Vector(Y.getField()), points[j], t);
+                                        out.col(static_cast<Eigen::Index>(j)) = col;
+                                    }
+                                });
     BOOST_TEST(geometryError(problem.nodalStatesFor(y, 0.0).GeometryMatrix(), y.getPoints(), 0.4) < 1e-15);
+}
+
+// The provider is batched: one call carrying every point, not one call a point.
+// nodalStates is the site that pays for it -- it ran k+1 single-point calls a
+// cell, and an equilibrium model serves a whole point set from one snapshot, so
+// the per-point shape made a model that solves once per call solve k+1 times a
+// cell for an answer it already had.
+BOOST_AUTO_TEST_CASE(nodal_states_asks_the_provider_once_for_all_the_points)
+{
+    GeometricScalarDiffusion problem;
+    Grid grid(0.0, 1.0, 3);
+    std::vector<double> mem(DGSoln(1, grid, 2, 2, 0, 1).getDoF(), 0.0);
+    DGSoln y(1, grid, 2, mem.data(), 2, 0, 1);
+    y.Field(0) = 0.4;
+
+    ManufacturedField field;
+    int calls = 0;
+    std::vector<size_t> batch;
+    problem.setGeometryProvider({"g"}, [&](MatrixRef out, DGSoln const &Y,
+                                           std::vector<Position> const &points, Time t)
+                                {
+                                    ++calls;
+                                    batch.push_back(points.size());
+                                    Vector col(1);
+                                    for (size_t j = 0; j < points.size(); ++j)
+                                    {
+                                        col.setZero();
+                                        field.Geometry(col, Vector(Y.getField()), points[j], t);
+                                        out.col(static_cast<Eigen::Index>(j)) = col;
+                                    }
+                                });
+
+    const GlobalState states = problem.nodalStatesFor(y, 0.0);
+
+    BOOST_TEST(calls == 1, "nodalStates made more than one provider call");
+    BOOST_TEST_REQUIRE(batch.size() == 1u);
+    BOOST_TEST(batch[0] == y.getPoints().size(),
+               "the one call did not carry every basis node");
+
+    // And it is still the same geometry it always was.
+    BOOST_TEST(geometryError(states.GeometryMatrix(), y.getPoints(), 0.4) < 1e-15);
 }
 
 // The diagnostics writers are AutodiffTransportSystem's own, and they build the
@@ -659,8 +715,17 @@ BOOST_AUTO_TEST_CASE(the_scalar_diagnostics_hand_over_the_geometry_the_residual_
     y.Field(0) = 0.4;
 
     ManufacturedField field;
-    problem.setGeometryProvider({"g"}, [&](VectorRef out, DGSoln const &Y, Position x, Time t)
-                                { field.Geometry(out, Vector(Y.getField()), x, t); });
+    problem.setGeometryProvider({"g"}, [&](MatrixRef out, DGSoln const &Y,
+                                           std::vector<Position> const &points, Time t)
+                                {
+                                    Vector col(1);
+                                    for (size_t j = 0; j < points.size(); ++j)
+                                    {
+                                        col.setZero();
+                                        field.Geometry(col, Vector(Y.getField()), points[j], t);
+                                        out.col(static_cast<Eigen::Index>(j)) = col;
+                                    }
+                                });
 
     const std::filesystem::path path =
         std::filesystem::temp_directory_path() / "manta_scalar_diagnostics_geometry.nc";
@@ -679,6 +744,84 @@ BOOST_AUTO_TEST_CASE(the_scalar_diagnostics_hand_over_the_geometry_the_residual_
                "initialiseDiagnostics handed ScalarG a state with no geometry");
     BOOST_TEST(problem.geometryRows[1] == 1,
                "writeDiagnostics handed ScalarG a state with no geometry");
+}
+
+// An output slice turns a write's per-point asks into one. A case's
+// writeDiagnostics calls fillGeometry at every output point, once a variable,
+// and each ask was its own single-point provider call -- nAux x nOutputPoints
+// of them a write, for a table the source serves in one.
+//
+// Both halves are asserted together, so the test states the saving rather than
+// assuming it: the same asks without a slice cost one call each.
+BOOST_AUTO_TEST_CASE(an_output_slice_serves_every_point_from_one_provider_call)
+{
+    GeometricScalarDiffusion problem;
+    Grid grid(0.0, 1.0, 3);
+    std::vector<double> mem(DGSoln(1, grid, 2, 2, 0, 1).getDoF(), 0.0);
+    DGSoln y(1, grid, 2, mem.data(), 2, 0, 1);
+    y.Field(0) = 0.4;
+
+    ManufacturedField field;
+    int calls = 0;
+    problem.setGeometryProvider({"g"}, [&](MatrixRef out, DGSoln const &Y,
+                                           std::vector<Position> const &points, Time t)
+                                {
+                                    ++calls;
+                                    Vector col(1);
+                                    for (size_t j = 0; j < points.size(); ++j)
+                                    {
+                                        col.setZero();
+                                        field.Geometry(col, Vector(Y.getField()), points[j], t);
+                                        out.col(static_cast<Eigen::Index>(j)) = col;
+                                    }
+                                });
+
+    const std::vector<Position> outputPoints{0.05, 0.25, 0.5, 0.75, 0.95};
+
+    // Without a slice: one call an ask, which is what a write used to cost.
+    std::vector<double> loose;
+    calls = 0;
+    for (Position x : outputPoints)
+    {
+        State s(1, 0, 0, 1);
+        problem.fillGeometryFor(s, y, x, 0.0);
+        loose.push_back(s.geom()(0));
+    }
+    BOOST_TEST(calls == static_cast<int>(outputPoints.size()),
+               "without a slice the asks should cost one provider call each");
+
+    // With one: a single call, whatever the number of points.
+    TransportSystem::OutputSlice slice{outputPoints, 0.0};
+    problem.setOutputSlice(&slice);
+    std::vector<double> served;
+    calls = 0;
+    for (Position x : outputPoints)
+    {
+        State s(1, 0, 0, 1);
+        problem.fillGeometryFor(s, y, x, 0.0);
+        served.push_back(s.geom()(0));
+    }
+    problem.setOutputSlice(nullptr);
+
+    BOOST_TEST(calls == 1, "the slice did not collapse the asks into one call");
+
+    // And it is the same geometry, bit for bit: the slice is a cache, not an
+    // approximation, and the provider is handed the identical points.
+    BOOST_TEST_REQUIRE(served.size() == loose.size());
+    for (size_t j = 0; j < served.size(); ++j)
+        BOOST_TEST(served[j] == loose[j], boost::test_tools::tolerance(0.0));
+
+    // A point the slice does not carry still falls through to its own ask, and
+    // so does a point asked at a different time: the restart file is written at
+    // the last slice's time, and a stale slice must not answer for it.
+    problem.setOutputSlice(&slice);
+    calls = 0;
+    State off(1, 0, 0, 1);
+    problem.fillGeometryFor(off, y, 0.33, 0.0);
+    State later(1, 0, 0, 1);
+    problem.fillGeometryFor(later, y, outputPoints[0], 1.0);
+    problem.setOutputSlice(nullptr);
+    BOOST_TEST(calls == 2, "a point off the slice, or at another time, must ask for itself");
 }
 
 // ----------------------------------------------------- the coupled Jacobian

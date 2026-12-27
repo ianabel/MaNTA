@@ -143,8 +143,10 @@ void SystemSolver::initialize()
 		for (FieldSlot const &g : equilibriumModel ? equilibriumModel->getSpec().geometry
 		                                           : fieldModel->getSpec().geometry)
 			slots.push_back(g.name);
-		problem->setGeometryProvider(std::move(slots), [this](VectorRef out, DGSoln const &Y, Position x, Time t)
-		                             { geometryAt(out, Y, x, t); });
+		problem->setGeometryProvider(std::move(slots),
+		                             [this](MatrixRef out, DGSoln const &Y,
+		                                    std::vector<Position> const &points, Time t)
+		                             { out = geometryAt(Y, points, t); });
 	}
 	else
 		problem->setGeometryProvider({}, {});
