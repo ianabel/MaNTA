@@ -1,6 +1,7 @@
 #ifndef TRANSPORTSYSTEM_HPP
 #define TRANSPORTSYSTEM_HPP
 
+#include <algorithm>
 #include <functional>
 
 #include "State.hpp"
@@ -974,6 +975,29 @@ public:
   /// no field or equilibrium model is attached.
   std::vector<std::string> const &geometrySlotNames() const { return geometryNames; }
 
+  /// The output points of the slice being written, for the C++ diagnostics
+  /// hooks. A case's writeDiagnostics asks fillGeometry at every output point,
+  /// once a variable, and each ask was a single-point provider call: nAux x
+  /// nOutputPoints of them a write, for a table the source could serve in one.
+  ///
+  /// The geometry is filled on first use rather than when the slice is
+  /// installed, so a case that reads no geometry in its diagnostics pays
+  /// nothing at all. It carries *every* slot, in spec order, because that is
+  /// what State::geom(i) indexes -- the written slots are a subset chosen by
+  /// configuration, and serving from those would renumber them.
+  struct OutputSlice
+  {
+    std::vector<Position> points;
+    Time t = 0.0;
+    mutable Matrix geometry; ///< (slots, points.size()), filled on first use
+    mutable bool filled = false;
+  };
+
+  /// Installed by the solver around a write and cleared after it. Null at every
+  /// other time, so fillGeometry falls back to asking for the one point.
+  void setOutputSlice(OutputSlice const *slice) { m_outputSlice = slice; }
+  OutputSlice const *outputSlice() const { return m_outputSlice; }
+
 protected:
   /// Fill s.geom() at x for the state y, as the residual would. Leaves it empty
   /// when no field or equilibrium model is attached, which is what the residual
@@ -982,6 +1006,30 @@ protected:
   {
     if (!geometryProvider)
       return;
+
+    // Served from the slice when this is one of its points: a write asks at
+    // every output point in turn, and the source can give the whole table in
+    // one call. The time has to match -- the restart file is written at the
+    // last slice's state and time, and a stale slice would answer for the
+    // wrong one.
+    if (m_outputSlice && m_outputSlice->t == t)
+    {
+      std::vector<Position> const &pts = m_outputSlice->points;
+      auto const it = std::find(pts.begin(), pts.end(), x);
+      if (it != pts.end())
+      {
+        if (!m_outputSlice->filled)
+        {
+          m_outputSlice->geometry =
+              Matrix::Zero(nGeometryProvided, static_cast<Eigen::Index>(pts.size()));
+          geometryProvider(m_outputSlice->geometry, y, pts, t);
+          m_outputSlice->filled = true;
+        }
+        s.geom() = m_outputSlice->geometry.col(static_cast<Eigen::Index>(it - pts.begin()));
+        return;
+      }
+    }
+
     Matrix g = Matrix::Zero(nGeometryProvided, 1);
     geometryProvider(g, y, std::vector<Position>{x}, t);
     s.geom() = g.col(0);
@@ -1018,6 +1066,7 @@ public:
 
 private:
   GeometryProvider geometryProvider;
+  OutputSlice const *m_outputSlice = nullptr;
   std::vector<std::string> geometryNames;
   Index nGeometryProvided = 0;
 

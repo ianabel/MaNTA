@@ -9,6 +9,30 @@
 #include "FieldModel.hpp"
 #include "EquilibriumModel.hpp"
 
+namespace
+{
+/// Installs an output slice on the case for one write and takes it away again,
+/// including when the write throws -- a refused output ends the run now, and
+/// the slice lives on the writing frame's stack.
+class ScopedOutputSlice
+{
+public:
+	ScopedOutputSlice(TransportSystem *problem, std::vector<Position> points, Time t)
+		: m_problem(problem), m_slice{std::move(points), t}
+	{
+		m_problem->setOutputSlice(&m_slice);
+	}
+	~ScopedOutputSlice() { m_problem->setOutputSlice(nullptr); }
+
+	ScopedOutputSlice(ScopedOutputSlice const &) = delete;
+	ScopedOutputSlice &operator=(ScopedOutputSlice const &) = delete;
+
+private:
+	TransportSystem *m_problem;
+	TransportSystem::OutputSlice m_slice;
+};
+} // namespace
+
 // Code for NetCDF interface
 //
 
@@ -243,6 +267,7 @@ void SystemSolver::initialiseNetCDF(std::string const &NetcdfOutputFile, size_t 
 	// what the rest of this function's state was built at.
 	initialiseFieldOutput(nc_output, t);
 
+	const ScopedOutputSlice slice(problem, nc_output.OutputGrid(), t);
 	problem->initialiseDiagnosticsAt(y, dydt, t, nc_output);
 }
 
@@ -355,6 +380,7 @@ void SystemSolver::WriteTimeslice(double tLabel, Time tEval)
 
 	writeFieldTimeslice(nc_output, tIndex, tEval);
 
+	const ScopedOutputSlice slice(problem, nc_output.OutputGrid(), tEval);
 	problem->writeDiagnostics(y, dydt, tEval, nc_output, tIndex);
 }
 
