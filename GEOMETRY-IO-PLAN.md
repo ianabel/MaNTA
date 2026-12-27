@@ -1645,10 +1645,21 @@ condition is not a contradiction.
   `q` and `sigma` interpolated onto a 301-point output grid (its own comment
   says `// Include profiles for debugging`), `u_star` when a postprocessor
   exists, and the whole geometry group through `initialiseFieldOutput`. All of
-  that is derived. Whether the rule applies retroactively is **open**; if it
-  does, the restart file stops asking for geometry at all, and the shared
-  `OutputGeometry` call between the restart and the last slice that PR #136
-  introduced disappears with it.
+  that is derived. **The rule applies retroactively** (Ian, 2026-12-26): those
+  parts come out. It is future work and nothing waits on it -- see `TODO` -- but
+  **nothing built from here may depend on them still being there.** When they
+  go, the restart file stops asking a coupled model for geometry at all, and the
+  shared `OutputGeometry` call between the restart file and the last slice that
+  PR #136 introduced goes with them.
+
+  Two readers, and only one is at risk. `MaNTA.cpp`'s `LoadFromFile` reads the
+  `RestartData` group alone, so the restart path proper is unaffected.
+  `AutodiffTransportSystem::LoadDataToSpline` -- the `InitialProfile = "NcFile"`
+  feature -- reads the per-variable `u` and `q` on the output grid, which is
+  exactly what comes out. It opens whatever file it is given, and the main `.nc`
+  output carries the same groups, so that feature keeps working when pointed at
+  a run's output file and stops working when pointed at a `.restart.nc`. The
+  cleanup checks that rather than discovering it.
 
 * **Step 8's first consumer is a test case, not the mirror case**, because the
   mirror keeps its controller scalars in the configurations that want gradients.
@@ -1700,8 +1711,6 @@ outputs to fall on either side of.
 
 ### 10.6 Still open
 
-* **Does the restart-file rule apply retroactively** to the profiles, `u_star`
-  and geometry group already written there (§10.4)?
 * **Is re-declaring `Neumann` as `FluxRow(zeros, e_i, zeros)` acceptable** for
   the ends that read geometry? One line per end, and it changes that case's
   output byte for byte. §8 Q5's route depends on it.

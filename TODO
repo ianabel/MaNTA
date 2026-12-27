@@ -12,8 +12,18 @@ Raised 2026-12-26, from the geometry-I/O rulings (GEOMETRY-IO-PLAN.md §10.4).
   group is the expensive one: it is why the restart file asks a coupled model
   for geometry at all, and why PR #136 had to make the restart file and the
   last slice share one OutputGeometry call. Dropping it takes that subtlety
-  with it. Against: the debugging profiles are convenient and somebody may be
-  reading them, so this changes a file people use.
+  with it.
+
+  Decided 2026-12-26: those parts come out. Not scheduled, and nothing waits on
+  it -- but nothing written from here may depend on them still being there.
+
+  One reader to check first. MaNTA.cpp's LoadFromFile reads the RestartData
+  group alone, so restarting itself is unaffected.
+  AutodiffTransportSystem::LoadDataToSpline -- the InitialProfile = "NcFile"
+  feature -- reads the per-variable u and q on the output grid, which is
+  precisely what goes. It opens whatever file it is handed and the main .nc
+  output carries the same groups, so that feature survives when pointed at a
+  run's output file and breaks when pointed at a .restart.nc.
 
 
 No adjoint through a geometry source beside global scalars.
