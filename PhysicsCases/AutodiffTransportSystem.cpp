@@ -611,7 +611,13 @@ void AutodiffTransportSystem::initialiseDiagnostics(NetCDFIO &nc)
 			double value = InitialScalarValue(i);
 			if (initial.y)
 			{
-				const GlobalState states = initial.y->evalOnNodes();
+				// nodalStates, not evalOnNodes: the basis nodes *with the
+				// geometry there*, which is what the residual's
+				// scalarStatesAt hands ScalarG. A bare evalOnNodes carries no
+				// geometry rows, so a constraint reading State::geom(i) read
+				// off the end of an empty matrix. The dot state matches the
+				// residual too, which fills no geometry into it.
+				const GlobalState states = nodalStates(*initial.y, initial.t);
 				const GlobalState states_dt = initial.dydt->evalOnNodes();
 				const Grid &grid = initial.y->getGrid();
 				const Vector &weights = m_integrator.integrationWeights(initial.y->getBasis(), grid);
@@ -645,7 +651,7 @@ void AutodiffTransportSystem::writeDiagnostics(DGSoln const &y, DGSoln const &dy
 	if (nScalars > 0)
 	{
 		// Sampled once for all the scalars, as the residual does.
-		const GlobalState states = y.evalOnNodes();
+		const GlobalState states = nodalStates(y, t);
 		const GlobalState states_dt = dydt.evalOnNodes();
 		const Grid &grid = y.getGrid();
 		const Vector &weights = m_integrator.integrationWeights(y.getBasis(), grid);

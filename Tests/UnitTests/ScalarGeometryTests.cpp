@@ -34,6 +34,8 @@
 #include "ManufacturedFields.hpp"
 #include "../../FieldModelEquilibrium.hpp"
 #include "../../GeometrySource.hpp"
+#include "../../NetCDFIO.hpp"
+#include "../../PhysicsCases/AutodiffTransportSystem.hpp"
 #include "../../SystemSolver.hpp"
 #include "../../Types.hpp"
 
@@ -41,6 +43,7 @@
 #include <nvector/nvector_serial.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <array>
 #include <cmath>
 #include <format>
@@ -593,6 +596,89 @@ BOOST_AUTO_TEST_CASE(nodal_states_carry_the_geometry_the_scalar_constraints_see)
     problem.setGeometryProvider({"g"}, [&](VectorRef out, DGSoln const &Y, Position x, Time t)
                                 { field.Geometry(out, Vector(Y.getField()), x, t); });
     BOOST_TEST(geometryError(problem.nodalStatesFor(y, 0.0).GeometryMatrix(), y.getPoints(), 0.4) < 1e-15);
+}
+
+// The diagnostics writers are AutodiffTransportSystem's own, and they build the
+// state for ScalarG themselves rather than going through the residual's
+// scalarStatesAt. GeometricScalarDiffusion above is a plain TransportSystem and
+// never reaches them, so this is the fixture that does: one scalar whose only
+// job is to record how many geometry rows it was handed.
+class RecordingScalarDiagnostics : public AutodiffTransportSystem
+{
+public:
+    explicit RecordingScalarDiagnostics(Grid const &grid)
+        // An empty toml *table*, not a default-constructed value: the
+        // constructor calls count() on it unconditionally. See
+        // AutodiffGeometryCase in GeometryDerivativeTests.cpp.
+        : AutodiffTransportSystem(toml::value(toml::table{}), grid,
+                                  SystemSpec{.variables = numberedFields(1),
+                                             .scalars = numberedScalars(1),
+                                             .readsGeometry = true})
+    {
+    }
+
+    Value ScalarG(Index, GlobalState const &states, GlobalState const &, std::vector<Position> const &,
+                  Values const &, Matrix const &, Time) override
+    {
+        geometryRows.push_back(states.GeometryMatrix().rows());
+        return 0.0;
+    }
+
+    Value InitialScalarValue(Index) const override { return 0.0; }
+
+    /// writeDiagnostics is protected; the solver is its only caller in
+    /// production. Same device as nodalStatesFor above.
+    void writeDiagnosticsFor(DGSoln const &y, DGSoln const &dydt, Time t, NetCDFIO &nc, size_t tIndex)
+    {
+        writeDiagnostics(y, dydt, t, nc, tIndex);
+    }
+
+    std::vector<Eigen::Index> geometryRows;
+
+private:
+    Real Flux(Index, RealVector, RealVector, Real, Time) override
+    {
+        throw std::logic_error("RecordingScalarDiagnostics: Flux is never called");
+    }
+};
+
+// Both diagnostics writers hand ScalarG a state with the geometry in it, as the
+// residual's scalarStatesAt does. They used to build it with a bare
+// evalOnNodes(), which carries no geometry rows at all -- so a constraint that
+// reads State::geom(i) read off the end of an empty matrix, which is undefined
+// behaviour in a build without assertions and a wrong number in the written
+// time series either way.
+BOOST_AUTO_TEST_CASE(the_scalar_diagnostics_hand_over_the_geometry_the_residual_does)
+{
+    Grid grid(0.0, 1.0, 3);
+    RecordingScalarDiagnostics problem(grid);
+    std::vector<double> mem(DGSoln(1, grid, 2, 1, 0, 1).getDoF(), 0.0);
+    std::vector<double> dmem(mem.size(), 0.0);
+    DGSoln y(1, grid, 2, mem.data(), 1, 0, 1);
+    DGSoln dydt(1, grid, 2, dmem.data(), 1, 0, 1);
+    y.Field(0) = 0.4;
+
+    ManufacturedField field;
+    problem.setGeometryProvider({"g"}, [&](VectorRef out, DGSoln const &Y, Position x, Time t)
+                                { field.Geometry(out, Vector(Y.getField()), x, t); });
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "manta_scalar_diagnostics_geometry.nc";
+    {
+        NetCDFIO nc;
+        nc.Open(path.string());
+        problem.initialiseDiagnosticsAt(y, dydt, 0.0, nc);
+        problem.writeDiagnosticsFor(y, dydt, 0.1, nc, 1);
+        nc.Close();
+    }
+    std::filesystem::remove(path);
+
+    // One from each writer.
+    BOOST_TEST_REQUIRE(problem.geometryRows.size() == 2u);
+    BOOST_TEST(problem.geometryRows[0] == 1,
+               "initialiseDiagnostics handed ScalarG a state with no geometry");
+    BOOST_TEST(problem.geometryRows[1] == 1,
+               "writeDiagnostics handed ScalarG a state with no geometry");
 }
 
 // ----------------------------------------------------- the coupled Jacobian
