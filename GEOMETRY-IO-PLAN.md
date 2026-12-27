@@ -1290,6 +1290,30 @@ timing race.
    `eq0` and `Solve(u0)` at the basis nodes. That line is the only evidence that
    can say whether a pass is worth paying for. §10.2 records which case would
    violate the contract, and why none does today.
+
+   **What the guess is, in practice.** The contract does not ask a case to
+   invent numbers. A case that means to fix `n(x, t0)` and evolve `u = V'<n>`
+   computes its guess with a **fallback geometry it owns** -- for a mirror, the
+   vacuum field it already carries (§10.2) -- and the iteration then replaces
+   that `V'` with the model's. Ian's worked example, 2026-12-26: fix
+   `n(psi, t = 0)`, pass `V'<n>` on a vacuum field, iterate.
+
+   So the formula lives in one place. The case implements `InitialValue` by
+   applying `ComputeInitialStateGivenGeometry` to its own fallback geometry, and
+   MaNTA applies the same hook to the real geometry on every later pass. Nothing
+   is written twice, and MaNTA needs no fallback of its own.
+
+   **What iterates, and what does not.** The **contents** `u` iterate, because
+   `V'` changes under them, and the convergence test is on the contents. The
+   physical profile the case is holding fixed -- `n(x)`, the thing it actually
+   means -- does not, and the case holds it itself rather than handing it to
+   MaNTA.
+
+   "Profile" is overloaded and has already caused one misreading: in MaNTA it
+   normally means the spatial profile of an evolved `u_i`, which **is** the
+   state. This file says **contents** for `u` and **physical profile** for `n`,
+   and `InitialPhysicalProfiles` was withdrawn (§8 Q7) partly because its name
+   invited the same confusion.
 5. **Is a Dirichlet datum enough for the mirror case** at tiers 1 and 2, or are
    step 7's Neumann and Mixed data needed soon?
 

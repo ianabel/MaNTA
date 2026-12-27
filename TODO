@@ -1,3 +1,42 @@
+Clean up the restart file: it carries derived quantities it does not need.
+Raised 2026-12-26, from the geometry-I/O rulings (GEOMETRY-IO-PLAN.md §10.4).
+
+  A restart file should carry enough to reconstruct MaNTA's state and nothing
+  that is not needed for that. WriteRestartFile writes rather more: u, q and
+  sigma interpolated onto a 301-point output grid -- its own comment says
+  `// Include profiles for debugging` -- u_star whenever a postprocessor
+  exists, and the whole geometry group through initialiseFieldOutput. The
+  RestartData group holding the N_Vector is the only part a restart reads.
+
+  All of it is derived and reconstructible from the state, and the geometry
+  group is the expensive one: it is why the restart file asks a coupled model
+  for geometry at all, and why PR #136 had to make the restart file and the
+  last slice share one OutputGeometry call. Dropping it takes that subtlety
+  with it. Against: the debugging profiles are convenient and somebody may be
+  reading them, so this changes a file people use.
+
+
+No adjoint through a geometry source beside global scalars.
+Raised 2026-12-26, from the geometry-I/O survey (GEOMETRY-IO-PLAN.md §10.6).
+
+  nScalars > 0, with a field or equilibrium model, and solveAdjoint is refused
+  outright at three points: initialize(), GeometrySource.cpp for a configured
+  run, and assembleAdjointOperator -- the last being the guard the on-demand
+  paths cannot route around. The reason is real and not a stub: the forward
+  Jacobian carries the scalar rows' coupling through the geometry, but the
+  coupled adjoint solves border nothing and the bordered one couples nothing,
+  so the gradient would drop that share while G itself stayed right. A silently
+  wrong gradient beside a correct objective is exactly what the both-or-neither
+  rule exists to prevent, so the refusal is correct as it stands.
+
+  This is what blocks coupled gradients for the mirror case, which keeps its
+  controller scalars in the configurations that want them. It is larger than
+  anything in GEOMETRY-IO-PLAN -- it means making the bordered solve carry the
+  scalar rows' coupling through geometry, in the forward operator and in its
+  transpose -- and GEOMETRY-IO-PLAN step 8 does not touch it. Until 2026-12-26
+  it was recorded nowhere.
+
+
 Report the residual of the accepted state under SteadyStateTest = "NewtonStep".
 Raised 2026-12-12, from the log-variable Shestakov runs (ACCUMULATION-PLAN.md §3.4).
 
