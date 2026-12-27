@@ -467,6 +467,86 @@ BOOST_AUTO_TEST_CASE(the_boundary_geometry_coupling_matches_a_finite_difference)
         }
 }
 
+// The whole problem has a closed form, and the datum is what puts it there.
+//
+// sigma_hat = q and S = 0, so a steady solution is the straight line between
+// the two data; the field row is psi = Int u dx, so
+//
+//     g_L = (1+t)(1 + psi),  g_U = (1+t)(1 - psi),  Int u = (g_L + g_U)/2
+//
+// closes on psi = 1 + t with no approximation at all. At t = 0 that is
+// u(x) = 2(1 - x), psi = 1, q = -2, sigma_hat = -2.
+//
+// u is linear, so it is *in* the discrete space at any k >= 1: this is not a
+// convergence study with a tolerance to argue about, it is an exact solution
+// and the residual on it has to be machine zero. That is the strongest form of
+// the check the plan asks for, and the reason to prefer it: a datum wrong by a
+// constant factor converges beautifully to the wrong function, so a rate alone
+// would not see it. Here a wrong datum is simply not a solution.
+BOOST_AUTO_TEST_CASE(the_closed_form_solution_leaves_no_residual)
+{
+    for (Tier tier : {Tier::Field, Tier::Consistent, Tier::Reduced})
+        BOOST_TEST_CONTEXT(tierName(tier))
+        {
+            // psiOffset 0: the exact psi is written below.
+            auto h = atState(tier, 4, 3, 0.0);
+            SystemSolver &sys = *h->sys;
+
+            DGSoln Y = stateOf(*h);
+            Y.AssignU([](Index, Position x) { return 2.0 * (1.0 - x); });
+            Y.AssignQ([](Index, Position) { return -2.0; });
+            for (Index m = 0; m < sys.getFieldDOF(); ++m)
+                Y.Field(m) = 1.0;
+            sys.assignSigmaFromFlux(Y, 0.0);
+            Y.EvaluateLambda();
+            sys.ApplyDirichletBCs(Y, 0.0);
+
+            // The data themselves, before the residual: the closed form says
+            // 2 and 0, and a run that got those from the wrong geometry would
+            // pass the residual check for the wrong reason.
+            const Index nCells = static_cast<Index>(h->grid->getNCells());
+            BOOST_TEST(Y.lambda(0)(0) == 2.0, boost::test_tools::tolerance(1e-10));
+            BOOST_TEST(Y.lambda(0)(nCells) == 0.0, boost::test_tools::tolerance(1e-10));
+
+            N_Vector res = N_VClone(h->Y);
+            N_VConst(0.0, res);
+            N_VConst(0.0, h->dYdt);
+            BOOST_REQUIRE_EQUAL(sys.residual(0.0, h->Y, h->dYdt, res), 0);
+            const double worst = fdjac::toVector(res).cwiseAbs().maxCoeff();
+            N_VDestroy(res);
+            BOOST_TEST_MESSAGE(tierName(tier) << ": ||residual||_inf on the closed form = " << worst);
+            BOOST_TEST(worst < 1e-12);
+        }
+}
+
+// The control: the same state, the same everything, with a datum that ignores
+// the geometry. It is then not a solution at all -- the data are 1 and 1 rather
+// than 2 and 0 -- and the residual says so. Without this the test above would
+// pass on any state that happened to satisfy the rows.
+BOOST_AUTO_TEST_CASE(the_closed_form_is_not_a_solution_without_the_geometry)
+{
+    auto h = atState(Tier::Field, 4, 3, 0.0, /*datumReadsGeometry=*/false);
+    SystemSolver &sys = *h->sys;
+
+    DGSoln Y = stateOf(*h);
+    Y.AssignU([](Index, Position x) { return 2.0 * (1.0 - x); });
+    Y.AssignQ([](Index, Position) { return -2.0; });
+    for (Index m = 0; m < sys.getFieldDOF(); ++m)
+        Y.Field(m) = 1.0;
+    sys.assignSigmaFromFlux(Y, 0.0);
+    Y.EvaluateLambda();
+    sys.ApplyDirichletBCs(Y, 0.0);
+
+    N_Vector res = N_VClone(h->Y);
+    N_VConst(0.0, res);
+    N_VConst(0.0, h->dYdt);
+    BOOST_REQUIRE_EQUAL(sys.residual(0.0, h->Y, h->dYdt, res), 0);
+    const double worst = fdjac::toVector(res).cwiseAbs().maxCoeff();
+    N_VDestroy(res);
+    BOOST_TEST_MESSAGE("geometry-free datum: ||residual||_inf on the same state = " << worst);
+    BOOST_TEST(worst > 0.1);
+}
+
 // ------------------------------------------------------------ the refusals
 
 /// A whole run, for the refusals, which are made where a run starts.

@@ -306,6 +306,63 @@ scalars and all. **The adjoint is refused**: the coupled adjoint solves do not
 border the scalars and `solveBorderedAdjoint` does not couple the field, so a
 gradient would drop the share crossing between them with `G` exact.
 
+**A boundary datum that reads the geometry at its own face**
+(`SystemSpec::boundaryReadsGeometry`). The case this is for is a mirror's wall
+density, `g_D = V'(x_wall) n_wall`. `TransportSystem::BoundaryValue(i, side, t,
+g)` and its two derivatives default to the `LowerBoundary`/`UpperBoundary` pair,
+so a case that knows nothing about it is untouched, and `g` is empty unless the
+flag is set and a model is attached. It requires `readsGeometry`, which is the
+permission `setFieldModel` consults; without it the geometry asked for could
+never be supplied.
+
+**`assembleBoundaryData` takes the state**, because the geometry is a function
+of it. That is the substance rather than a signature change: `y` is IDA's
+accepted solution and `residual()` is handed a trial state a Newton step away,
+so a datum evaluated at `y` inside a residual is assembled from a different
+state than the rest of its row. `residual()` passes `Y_h`,
+`updateMatricesForJacSolve` passes `yJac`, and the old
+`updateBoundaryConditions(t)` survives for the places where `y` *is* the state.
+Two orderings moved with it: `faceStates` and `faceJumps` read a Dirichlet
+face's trace as the datum and run *before* the residual's assembly -- tau is
+wanted at the trial state before the data are built from it -- so each fills the
+face geometry for itself; and `setInitialConditions` assembles at the top,
+before `psi` is set and before a restart is copied in, so it re-assembles once
+the state is there (guarded on the flag, because an unguarded second evaluation
+at `t0` is a behaviour change for a hook that is not a pure function of `t`).
+
+The coupling enters the **q and u rows of the first and last cells**, which are
+the two terms `assembleBoundaryData` writes, `< g_D, v.n >` and `< tau g_D, w >`.
+At tier 2 it is added straight into `A1_cellwise` there; **A1's q rows have been
+identically zero since A1 existed**, so they are this feature and nothing else,
+which is what makes the test's guard exact. Tier 1 cannot do the same: a cell's
+`A_g` columns are that cell's *physics* nodes and the two faces are not among
+them (Chebyshev points of the first kind are strictly interior), so the faces
+are appended to `couplingPoints` -- before the scalar block, which has to stay
+the tail -- and the term gets `ReducedBlocks::boundaryAg`, applied into the cell
+that owns each face. `GeometryDerivatives::Differenced` differences
+`BoundaryValue` itself, two faces rather than a batch over the grid.
+
+Two refusals, each made at `initialize()` and again at
+`assembleAdjointOperator`, as the scalar one is. **A Neumann, Mixed or general
+end is refused wherever the geometry is coupled**: that datum is the trace
+row's, and the coupled blocks have no trace rows at all. Tier 0 holds the
+geometry fixed, so all three kinds stay allowed there. **Tier 1's adjoint is
+refused**: its transposed coupling variable is the geometry at the physics nodes
+cell by cell, with no place for the two faces, so the gradient would drop the
+boundary's share with `G` exact. **Tier 2's adjoint is not**, and nothing was
+written for it: `assembleAdjointOperator` rebuilds `A1` from the forward blocks
+and transposes wholesale, so putting the term in `A1` is what makes the
+transposition arrive. `BoundaryGeometryTests.cpp` checks that it did, against a
+finite difference of the coupled residual transposed, with the datum's rows
+dropped from the record as the control (9.6e-10 against 2.31).
+
+The whole problem has a closed form there: `sigma_hat = q`, `S = 0` and
+`psi = Int u dx` close on `psi = 1 + t`, `u(x) = (1+t)(1 + psi - 2 psi x)`,
+which is *linear* and so exactly in the discrete space. The residual on it is
+1.8e-15 at every tier and 1.26 with a datum that ignores the geometry. That is
+deliberately not a convergence study: **a boundary datum wrong by a constant
+converges beautifully to the wrong function**, so a rate alone would not see it.
+
 **A model that moves its own mesh** (MEQ's AS-4). `EquilibriumModel::Adapt`
 and `EquilibriumModel::WriteRestart` are optional, and a model overriding
 neither runs byte for byte as it did. `Adapt` is called only under
