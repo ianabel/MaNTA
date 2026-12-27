@@ -1114,6 +1114,21 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
         add(GeometryCadence::EverySolve, "faceStates(): both faces of every cell", std::move(faces));
     }
 
+    // The two boundary faces, for a case whose Dirichlet datum reads the
+    // geometry there (SystemSpec::boundaryReadsGeometry). Asked for by
+    // assembleBoundaryData on every residual and every Jacobian build, by
+    // ApplyDirichletBCs before every report, and by faceStates and faceJumps
+    // under a tau scaling that evaluates faces.
+    //
+    // Announced whether or not the faces are already covered by another site --
+    // a mesh whose first and last basis nodes sit at the ends does not happen
+    // here (the nodes are Chebyshev points of the first kind, strictly
+    // interior), and tauEvaluatesFaces is a configuration away. A duplicate
+    // point in a plan costs nothing; a missing one is a refusal.
+    if (problem->boundaryReadsGeometry())
+        add(GeometryCadence::EverySolve, "the boundary data: the two ends of the domain",
+            {gridPlan.lowerBoundary(), gridPlan.upperBoundary()});
+
     // updateReducedBlocks(): the points a tier-1 model's response is taken at.
     // couplingPoints is the physics points, and the model's own input points as
     // well when a scalar constraint reads geometry under the superconvergent
@@ -1417,6 +1432,19 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
         y.EvaluateLambda();
     }
 
+    // The assembly at the top of this function ran before psi was set and
+    // before a restart was copied in, so for a datum that reads the geometry it
+    // used the geometry of a zero field. Everything that reads RF_cellwise and
+    // L_global is below this line, so re-assembling here is what those rows
+    // are actually solved with.
+    //
+    // Guarded, and not merely for the cost: unguarded it would be a second
+    // evaluation of every case's boundary data at t0, which is a behaviour
+    // change for a case whose hook is not a pure function of t. A case that
+    // declares boundaryReadsGeometry has asked for exactly this.
+    if (problem->boundaryReadsGeometry())
+        updateBoundaryConditions(y, t0);
+
     dydt.zeroCoeffs();
 
     // A steady solve is finished with the initial condition here, and the sweep
@@ -1512,16 +1540,22 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
 
 void SystemSolver::ApplyDirichletBCs(DGSoln &Y, Time tNow)
 {
+    // Its own, rather than whatever the last assembly left: this runs where no
+    // assembly has -- at the end of the initial condition, and before every
+    // report -- and the state it writes into is the one the datum belongs to.
+    // A no-op for a case whose datum reads no geometry.
+    fillBoundaryGeometry(Y, tNow);
+
     for (Index i = 0; i < nVars; ++i)
     {
         if (problem->isLowerBoundaryDirichlet(i))
         {
-            Y.lambda(i)(0) = problem->LowerBoundary(i, tNow);
+            Y.lambda(i)(0) = boundaryDatum(i, BoundarySide::Lower, tNow);
         }
 
         if (problem->isUpperBoundaryDirichlet(i))
         {
-            Y.lambda(i)(grid.getNCells()) = problem->UpperBoundary(i, tNow);
+            Y.lambda(i)(grid.getNCells()) = boundaryDatum(i, BoundarySide::Upper, tNow);
         }
     }
 }
@@ -2052,6 +2086,12 @@ SystemSolver::FaceStates SystemSolver::faceStates(DGSoln const &Y, Time tEval)
     // polynomials. GlobalState's k is a per-cell point count minus one, so
     // k = 1 gives the two faces of every cell.
     FaceStates out{GlobalState(nCells, 1, nVars, nScalars, nAux), std::vector<Position>(2 * nCells)};
+    // A Dirichlet face's u is its datum, which may read the geometry there, and
+    // this runs *before* the residual's updateBoundaryConditions -- tau is
+    // wanted at the trial state before the data are assembled from it. So the
+    // geometry is filled here rather than taken from the last assembly, which
+    // would be the previous residual's state.
+    fillBoundaryGeometry(Y, tEval);
     Vector phiF(k + 1);
     for (Index i = 0; i < nCells; i++)
     {
@@ -2071,7 +2111,7 @@ SystemSolver::FaceStates SystemSolver::faceStates(DGSoln const &Y, Time tEval)
                     (side == 0 && I.x_l == grid.lowerBoundary() && problem->isLowerBoundaryDirichlet(v)) ||
                     (side == 1 && I.x_u == grid.upperBoundary() && problem->isUpperBoundaryDirichlet(v));
                 if (dirichlet)
-                    st.u(v) = side == 0 ? problem->LowerBoundary(v, tEval) : problem->UpperBoundary(v, tEval);
+                    st.u(v) = boundaryDatum(v, side == 0 ? BoundarySide::Lower : BoundarySide::Upper, tEval);
                 else
                     st.u(v) = Y.lambda(v)[i + side];
                 st.q(v) = phiF.dot(Y.q(v).getCoeff(i).second);
@@ -2281,8 +2321,11 @@ Matrix SystemSolver::faceTau(DGSoln const &Y, Time tEval)
     return tauFromKappa(faceKappaOverH(faceStates(Y, tEval), tEval));
 }
 
-Matrix SystemSolver::faceJumps(DGSoln const &Y, Time tEval) const
+Matrix SystemSolver::faceJumps(DGSoln const &Y, Time tEval)
 {
+    // As in faceStates: a Dirichlet face's trace is the datum, which may read
+    // the geometry there, so this fills rather than trusting an ordering.
+    fillBoundaryGeometry(Y, tEval);
     Matrix jump(nVars, 2 * nCells);
     for (Index i = 0; i < nCells; i++)
     {
@@ -2300,9 +2343,10 @@ Matrix SystemSolver::faceJumps(DGSoln const &Y, Time tEval) const
                 const bool dirichlet =
                     (side == 0 && I.x_l == grid.lowerBoundary() && problem->isLowerBoundaryDirichlet(v)) ||
                     (side == 1 && I.x_u == grid.upperBoundary() && problem->isUpperBoundaryDirichlet(v));
-                const double trace = !dirichlet       ? Y.lambda(v)[i + side]
-                                     : side == 0      ? problem->LowerBoundary(v, tEval)
-                                                      : problem->UpperBoundary(v, tEval);
+                const double trace =
+                    !dirichlet ? Y.lambda(v)[i + side]
+                               : boundaryDatum(v, side == 0 ? BoundarySide::Lower : BoundarySide::Upper,
+                                               tEval);
                 jump(v, p) = uFace - trace;
             }
         }
@@ -2524,13 +2568,55 @@ void SystemSolver::freezeTauAt(DGSoln const &Y, Time tEval)
 //
 // This API is now in DGSoln
 
-void SystemSolver::updateBoundaryConditions(double t) { assembleBoundaryData(t, false); }
+void SystemSolver::updateBoundaryConditions(DGSoln const &Y, double t) { assembleBoundaryData(Y, t, false); }
+
+// See the declaration: y is the right state only where y *is* the state.
+void SystemSolver::updateBoundaryConditions(double t) { assembleBoundaryData(y, t, false); }
+
+// The geometry a boundary datum reads, at the two faces, from the state it is
+// to be right at.
+//
+// The equilibrium comes from equilibriumAt, the *solve* path's cache, and not
+// from outputEquilibriumAt as geometryAt does: this runs inside a residual and
+// inside a Jacobian build, where the transport input has already been solved
+// for, so it is a cache hit. Asking the output path here would solve the
+// equilibrium a second time at every residual evaluation.
+void SystemSolver::fillBoundaryGeometry(DGSoln const &Y, Time t)
+{
+    if (!problem->boundaryReadsGeometry() || (!fieldModel && !equilibriumModel))
+    {
+        // Not merely zeroed: *empty*, so the hook is handed a view it can tell
+        // apart from a geometry that happens to be zero.
+        if (boundaryGeometry.rows() != 0)
+            boundaryGeometry = Matrix::Zero(0, 2);
+        return;
+    }
+
+    const std::vector<Position> faces = {grid.lowerBoundary(), grid.upperBoundary()};
+    boundaryGeometry = Matrix::Zero(nGeom, 2);
+    if (equilibriumModel)
+    {
+        equilibriumModel->Geometry(boundaryGeometry, equilibriumAt(Y, t), faces);
+        return;
+    }
+    const Vector psi = Y.getField();
+    Vector col(nGeom);
+    for (Eigen::Index j = 0; j < 2; ++j)
+    {
+        col.setZero();
+        fieldModel->Geometry(col, psi, faces[static_cast<size_t>(j)], t);
+        boundaryGeometry.col(j) = col;
+    }
+}
 
 // RF_cellwise and L_global are linear in the boundary data, so with
 // timeDerivative they are assembled from its d/dt instead: what the residual's
 // boundary terms contribute to dF/dt at fixed state.
-void SystemSolver::assembleBoundaryData(double t, bool timeDerivative)
+void SystemSolver::assembleBoundaryData(DGSoln const &Y, double t, bool timeDerivative)
 {
+    // Before any datum is asked for: the hook is handed this.
+    fillBoundaryGeometry(Y, t);
+
     // Each variable's boundary value once, not once per basis function and
     // term below: for a Python case every one is a call into the interpreter,
     // 2(k + 1) of them per Dirichlet variable and end on every residual.
@@ -2542,9 +2628,9 @@ void SystemSolver::assembleBoundaryData(double t, bool timeDerivative)
     for (Index var = 0; var < nVars; var++)
     {
         if (!problem->isLowerBoundaryGeneral(var))
-            gLower(var) = timeDerivative ? problem->dLowerBoundary_dt(var, t) : problem->LowerBoundary(var, t);
+            gLower(var) = boundaryDatum(var, BoundarySide::Lower, t, timeDerivative);
         if (!problem->isUpperBoundaryGeneral(var))
-            gUpper(var) = timeDerivative ? problem->dUpperBoundary_dt(var, t) : problem->UpperBoundary(var, t);
+            gUpper(var) = boundaryDatum(var, BoundarySide::Upper, t, timeDerivative);
     }
     auto lower = [&](Index var) { return gLower(var); };
     auto upper = [&](Index var) { return gUpper(var); };
@@ -2609,9 +2695,14 @@ State SystemSolver::boundaryFaceState(DGSoln const &Y, BoundarySide side, Time t
     {
         // A Dirichlet variable's trace is its datum, which the state need not
         // hold: a cold start's lambda is u_h's trace until ApplyDirichletBCs.
-        face.u(v) = problem->isBoundaryDirichlet(side, v)
-                        ? (side == BoundarySide::Lower ? problem->LowerBoundary(v, t) : problem->UpperBoundary(v, t))
-                        : Y.lambda(v)[f.face];
+        // The geometry here is whatever the caller's own assembly left: every
+        // caller -- residual()'s addBoundaryRows, explicitTimeDerivative's,
+        // applyBoundaryRowJacobian from a Jacobian build -- runs after an
+        // assembleBoundaryData at this same (Y, t). This one cannot fill for
+        // itself: it is const, and at tiers 0 and 1 the fill may reach the
+        // equilibrium.
+        face.u(v) = problem->isBoundaryDirichlet(side, v) ? boundaryDatum(v, side, t)
+                                                          : Y.lambda(v)[f.face];
         face.q(v) = phi.dot(Y.q(v).getCoeff(f.cell).second);
         face.sigma(v) = phi.dot(Y.sigma(v).getCoeff(f.cell).second);
     }
@@ -2640,9 +2731,7 @@ Vector SystemSolver::boundaryRows(State const &face, BoundarySide side, Time t, 
         }
         if (!bc.isLinearRow())
             continue;
-        const double c = side == BoundarySide::Lower
-                             ? (timeDerivative ? problem->dLowerBoundary_dt(r, t) : problem->LowerBoundary(r, t))
-                             : (timeDerivative ? problem->dUpperBoundary_dt(r, t) : problem->UpperBoundary(r, t));
+        const double c = boundaryDatum(r, side, t, timeDerivative);
         if (timeDerivative)
         {
             // The coefficients are constant: only the datum moves.
@@ -3515,8 +3604,9 @@ void requireFinite(Array const &d, SystemSpec const &spec, RowName rowOf,
 void SystemSolver::updateMatricesForJacSolve()
 {
     ++nJacBuilds;
-    updateBoundaryConditions(jt);
-    // We know where the jacobian is to be evaluated -- yJac
+    // We know where the jacobian is to be evaluated -- yJac -- and the boundary
+    // data belong at that state, not at y.
+    updateBoundaryConditions(yJac, jt);
     // std::cerr << "Updating Jacobian at t=" << jt << std::endl;
     GlobalDerivativeArray dSigma_vals(nVars);
     GlobalDerivativeArray dSource_vals(nVars);
@@ -4674,7 +4764,10 @@ int SystemSolver::residual(sunrealtype tres, N_Vector Y, N_Vector dYdt, N_Vector
     // continuation loop is holding tau fixed for the step.
     if (tauFollowsResidual())
         applyResidualTau(faceTau(Y_h, tres));
-    updateBoundaryConditions(tres);
+    // Y_h, not y: y is IDA's accepted solution and this is a trial state, so a
+    // datum reading the geometry would be evaluated a Newton step away from
+    // where the rest of the row is.
+    updateBoundaryConditions(Y_h, tres);
 
     DGSoln dYdt_h(nVars, grid, k, N_VGetArrayPointer(dYdt), nScalars, nAux, nField);
     DGSoln res(nVars, grid, k, N_VGetArrayPointer(resval), nScalars, nAux, nField);
@@ -4840,7 +4933,7 @@ void SystemSolver::explicitTimeDerivative(DGSoln const &Y_h, DGSoln const &dYdt_
     // replaced by its explicit time derivative and the boundary data by its
     // d/dt -- which also keeps the projection, and the superconvergent star
     // nodes, exactly the residual's.
-    assembleBoundaryData(tEval, true);
+    assembleBoundaryData(Y_h, tEval, true);
     PhysicsNodes nodes = physicsNodesAt(Y_h, tEval);
     nodes.states.setVariableDot(variableTimeDerivatives(dYdt_h));
     auto values = problem->ComputePhysicsTimeDerivatives(nodes.states, nodes.points, tEval);
@@ -4849,7 +4942,7 @@ void SystemSolver::explicitTimeDerivative(DGSoln const &Y_h, DGSoln const &dYdt_
     DGSoln zero(nVars, grid, k, zeroMem.data(), nScalars, nAux, nField);
     // `out` arrives zeroed, as residual()'s does: the trace rows accumulate.
     assembleTransportResidual(zero, zero, values, out);
-    assembleBoundaryData(tEval, false);
+    assembleBoundaryData(Y_h, tEval, false);
     // A general end's rows are not linear in the state, so their d/dt is taken
     // at the state itself rather than read off the zero-state assembly.
     addBoundaryRows(Y_h, tEval, out, true);

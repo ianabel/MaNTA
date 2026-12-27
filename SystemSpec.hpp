@@ -346,6 +346,24 @@ struct SystemSpec
     // defaulted for the same reason as `regrid`.
     GeometryDerivatives geometryDerivatives = GeometryDerivatives::None;
 
+    // Whether a *boundary datum* reads the geometry at its own face --
+    // TransportSystem::BoundaryValue and its two derivatives, rather than the
+    // LowerBoundary/UpperBoundary pair they default to. Separate from
+    // readsGeometry, which governs the physics, because it is a separate cost:
+    // it puts the two boundary faces into the geometry plan, extends tier 1's
+    // coupling points to cover them, and gives the Dirichlet rows of the first
+    // and last cells a dependence on the field they did not have.
+    //
+    // It requires readsGeometry (validate() below). Not because the boundary
+    // reads what the physics reads -- it need not -- but because readsGeometry
+    // is the one permission setFieldModel consults before it attaches a model
+    // at all, so a case that declared only this one could not be given the
+    // geometry it asked for, and would be refused with a message about a flag
+    // it had set.
+    //
+    // Trailing and defaulted for the same reason as `regrid`.
+    bool boundaryReadsGeometry = false;
+
     /// Does any variable's source read du/dt?
     ///
     /// Asked once per run rather than per node: it gates a whole evaluation
@@ -524,6 +542,15 @@ struct SystemSpec
             throw std::invalid_argument(
                 "geometryDerivatives is set but readsGeometry is not: a case that reads no "
                 "geometry has no derivative in it to declare");
+
+        // See boundaryReadsGeometry above: readsGeometry is the permission
+        // setFieldModel checks, so without it the geometry the boundary asked
+        // for could never be supplied.
+        if (boundaryReadsGeometry && !readsGeometry)
+            throw std::invalid_argument(
+                "boundaryReadsGeometry is set but readsGeometry is not: a boundary datum "
+                "reading the geometry needs the case to declare that it reads geometry, "
+                "which is what lets a field or equilibrium model be attached at all");
     }
 
     /// Index of a variable / scalar / auxiliary variable by name, or -1.
