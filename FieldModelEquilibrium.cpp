@@ -129,6 +129,27 @@ void FieldModelEquilibrium::Geometry(MatrixRef g, Equilibrium const &e, std::vec
     }
 }
 
+// deliverGeometryPlan rather than prepareGeometry, so the model does its own
+// comparison and its own geometryPlan() answers. The double comparison -- this
+// adapter's and the model's -- costs one equality test on a plan that changed,
+// and keeps a model wrapped by two solvers in turn told exactly when theirs
+// differ, which is what the accessor is for.
+void FieldModelEquilibrium::prepareGeometry(std::shared_ptr<const GeometryPlan> plan)
+{
+    model->deliverGeometryPlan(std::move(plan));
+}
+
+// The equilibrium carries the time, as it does for Geometry above: the field's
+// geometry is a function of (psi, x, t), and this adapter has no clock of its
+// own.
+void FieldModelEquilibrium::OutputGeometry(MatrixRef out, Equilibrium const &e,
+                                           std::vector<Position> const &points,
+                                           std::vector<Index> const &slots)
+{
+    FieldModelState const &s = asState(e);
+    model->OutputGeometry(out, s.psi, points, slots, s.t);
+}
+
 // The linearisation both directions apply, at e's converged psi: taken once per
 // equilibrium, dGeometry/dpsi once per set of points, and the model's own
 // factorisation put back to e's dR/dpsi if another Solve has moved it.
