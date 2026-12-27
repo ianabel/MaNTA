@@ -1340,9 +1340,31 @@ timing race.
    Jacobian and the adjoint take their boundary-row derivatives. One write serves
    both, so "both or neither" is satisfied by construction.
 
-   **The cost to accept:** a case re-declares `Neumann` as `FluxRow(...)` at the
-   ends that read geometry. One line in the spec, and it changes that case's
-   output byte for byte. No regression `.conf` exercises the mirror case.
+   **The cost, and it is accepted** (Ian, 2026-12-26: round-off changes are
+   fine). A Neumann end that reads geometry is **re-spelled** as a flux row, not
+   given a different condition: `BoundaryKind::Neumann` fixes `q_i = c`, and the
+   linear flux row `sum_j (a_j lambda_j + b_j q_j + d_j sigma_j) = c` is that
+   same equation at `a = 0`, `b = e_i`, `d = 0`. `a_diagonal_flux_row_is_mixed`
+   and `a_unit_trace_row_is_dirichlet` pin the same relationship for the other
+   two kinds.
+
+   What moves is arithmetic order. The first of those tests says so in its own
+   comment -- *"The same row through the static path and through the general
+   one. The arithmetic is not the same, so this is round-off, not bits"* -- and
+   checks agreement to 1e-9 rather than to the last bit. So a respelled case's
+   answers shift at round-off.
+
+   This does not weaken the `cmp` evidence: no regression `.conf` exercises the
+   mirror case, so all seventeen stay byte-identical, and the inert-when-unused
+   rule is untouched. What was accepted is that the respelled case's own output
+   stops being bit-identical with its past.
+
+   The alternative was to teach the static Neumann path a geometry-reading
+   datum, keeping the spelling and the bits. It was rejected because the
+   geometry column has to land on a trace row and `addBoundaryRowJacobian` is
+   already the one place the forward Jacobian and the adjoint both take their
+   boundary-row derivatives: one write serves both, where the static path would
+   be a second mechanism and a second transposition for the same capability.
 6. **Which `u` do declared outputs see under `Superconvergent`?**
 
    **Settled, 2026-12-26: `u*` with the clamp, as the physics does**, so a
@@ -1711,9 +1733,10 @@ outputs to fall on either side of.
 
 ### 10.6 Still open
 
-* **Is re-declaring `Neumann` as `FluxRow(zeros, e_i, zeros)` acceptable** for
-  the ends that read geometry? One line per end, and it changes that case's
-  output byte for byte. §8 Q5's route depends on it.
-* **The scalars-beside-geometry adjoint gap is recorded in no plan and not in
-  `TODO`.** It is what actually blocks coupled gradients for the mirror case,
-  it is larger than step 8, and nothing tracks it as open work.
+Nothing in this plan now waits on a decision. One thing waits on work that is
+not in this plan:
+
+* **The scalars-beside-geometry adjoint refusal** is what actually blocks
+  coupled gradients for the mirror case, which keeps its controller scalars.
+  Step 8 does not lift it and it is larger than anything here. It was recorded
+  nowhere until 2026-12-26 and is now an entry in `TODO`.
