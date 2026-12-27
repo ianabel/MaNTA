@@ -239,7 +239,6 @@ void SystemSolver::initialize()
 	// matrix's aFn and the initial projection are already physics and a case
 	// may read geometry from either. Offered on every run; the model compares
 	// and is told only when it differs, so a reused solver rebuilds nothing.
-	outputGeometryFailures = 0;
 	resolveGeometryOutputSlots();
 	if (fieldModel || equilibriumModel)
 	{
@@ -1524,8 +1523,6 @@ void SystemSolver::finishRun()
 	// slices and only the first failure is reported in full: a reader who
 	// finds fill values in one group needs to know how much of the file they
 	// cover without counting them.
-	if (outputGeometryFailures > 0)
-		std::println("Output states missing geometry         :{}", outputGeometryFailures);
 
 	// The adjoint solve is allowed to fail, and its failure must not take the
 	// forward run's output with it.

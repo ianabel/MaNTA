@@ -383,11 +383,22 @@ first version of the comment carried, evaluates no geometry at all -- it is
 `ScalarGeometryTests.cpp`, which has the only case with both scalars and
 geometry; the negative in `GeometryPlanTests.cpp`.
 
-**A failed `OutputGeometry` writes fill values and the run finishes.** The same
-bargain as the adjoint's. `geometryForOutput` catches, warns once with the
-model's name, the time and the model's message, counts the rest and reports the
-count in the run summary. It also caches per written state and grid, so the last
-slice and the restart file -- same `(Y, t)`, same grid -- cost one call;
+**A failed `OutputGeometry` ends the run.** `geometryForOutput` does not catch:
+the model's exception reaches the caller. PR #136 shipped the opposite --
+`NetCDFDoubleFill` into the slice, a warn-once, a failure counter and a
+run-summary line -- and all five pieces were removed on 2026-12-27. Two
+findings drove it: a fill value a case's own formula consumes becomes *finite*
+garbage with nothing marking it, and nothing ever set a `_FillValue` attribute,
+so a reader saw `9.96921e36` as an ordinary float. `prepareGeometry` is the
+place to refuse, since it announces the output points at setup, before any
+solve.
+
+`writeBeforeFailing` is **not** that guard and survives untouched: it stops an
+output throw from replacing the solver's own exception on an already-failing
+run, and from skipping `closeOutputFiles()`.
+
+`geometryForOutput` still caches per written state and grid, so the last slice
+and the restart file -- same `(Y, t)`, same grid -- cost one call;
 `EquilibriumTests.cpp`'s `writing_output_leaves_the_solve_as_it_was` expects
 `slices`, not `slices + 1`, for that reason.
 

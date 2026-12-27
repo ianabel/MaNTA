@@ -591,50 +591,53 @@ BOOST_AUTO_TEST_CASE(a_dropped_slot_is_not_asked_for)
 }
 
 
-// The bargain finishRun makes for the adjoint and writeBeforeFailing makes for
-// the failure paths, made here too: the solution is not optional, the output is.
-// A model that cannot serve the output grid costs its user a file with fill
-// values in one group, not a run.
-BOOST_AUTO_TEST_CASE(a_refused_output_point_writes_fill_values_and_the_run_completes)
+// A model that cannot serve the output grid is a configuration error, not a
+// runtime surprise. The physics case is handed the config file and chose the
+// model it couples to, so MaNTA bails rather than inventing a number.
+//
+// PR #136 shipped the opposite bargain -- fill values, a warning, and the run
+// carrying on -- and it was reversed on 2026-12-26 for two reasons. A fill
+// value consumed by a case's own formula becomes *finite* garbage with nothing
+// marking it; and nothing ever set a _FillValue attribute on the variable, so a
+// reader saw 9.96921e36 as an ordinary float rather than as missing data.
+//
+// writeBeforeFailing is a different guard and survives: it stops an output
+// throw from replacing the solver's own exception on an already-failing run.
+// This run is not already failing, so nothing stands between the refusal and
+// the caller.
+BOOST_AUTO_TEST_CASE(a_refused_output_point_ends_the_run)
 {
     const std::string stem = "output_refused";
-    constexpr size_t nOut = 11;
 
     auto model = std::make_shared<RefusesTheOutput>();
     auto loud = makeRun<RefusesTheOutput>(8, 2, model, model);
     loud.sys->setInputFile(stem);
     loud.sys->setWriteOutput(true);
 
-    std::string log;
+    // Every assertion is made outside the capture: BOOST_FAIL and BOOST_TEST
+    // write to the stream CapturedOutput is holding, so a failure raised inside
+    // it reports that a failure happened and hides what it was.
+    bool completed = false;
+    std::string message;
     {
         CapturedOutput capture;
-        loud.sys->runSolver(0.2);
-        log = capture.text();
+        try
+        {
+            loud.sys->runSolver(0.2);
+            completed = true;
+        }
+        catch (std::exception const &e)
+        {
+            message = e.what();
+        }
     }
 
-    // Named, timed and quoted: a fill value in a file says nothing by itself.
-    BOOST_TEST(log.find("no snapshot covers those points") != std::string::npos);
-    BOOST_TEST(log.find("Field") != std::string::npos);
+    BOOST_TEST_REQUIRE(!completed, "the run completed although the model refused the output grid");
 
-    // The slice carries the fill value rather than a plausible number.
-    {
-        netCDF::NcFile nc(stem + ".nc", netCDF::NcFile::FileMode::read);
-        netCDF::NcVar g = nc.getGroup("Field").getVar("g");
-        BOOST_TEST_REQUIRE(!g.isNull());
-        std::vector<double> values(nOut);
-        g.getVar({0, 0}, {1, static_cast<size_t>(nOut)}, values.data());
-        for (double v : values)
-            BOOST_TEST(v > 1e36, "the geometry written was not a fill value");
-    }
-
-    // And the run is the one it would have been with no geometry output at all,
-    // bit for bit: writing cannot move the solve, failing to write least of all.
-    auto quiet = makeRun<IntegralEquilibrium>(8, 2, std::make_shared<IntegralEquilibrium>(),
-                                              std::make_shared<IntegralEquilibrium>());
-    runQuietly(*quiet.sys, 0.2);
-    for (double x : {0.1, 0.3, 0.5, 0.7, 0.9})
-        BOOST_TEST(loud.sys->getSolution().u(0)(x) == quiet.sys->getSolution().u(0)(x),
-                   boost::test_tools::tolerance(0.0));
+    // The model's own words reach the caller: a refusal that arrives as a bare
+    // "something went wrong" tells its user nothing about which model, or why.
+    BOOST_TEST(message.find("no snapshot covers those points") != std::string::npos,
+               "the refusal lost the model's message: " + message);
 
     for (const char *ext : {".nc", ".restart.nc"})
         std::filesystem::remove(stem + ext);
