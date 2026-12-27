@@ -248,8 +248,10 @@ def main():
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
-        plt.rcParams.update({"font.family": "serif", "font.size": 10})
-        colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+        import paper_style
+
+        paper_style.use()
+        colors = paper_style.CYCLE
         fig, axs = plt.subplots(
             2,
             len(rhos),

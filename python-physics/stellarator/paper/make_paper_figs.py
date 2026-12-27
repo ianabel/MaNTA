@@ -4,6 +4,7 @@ Script for putting together plots of equilibria
 
 import numpy as np
 import matplotlib.pyplot as plt
+import paper_style
 import desc
 import desc.io
 import desc.plotting
@@ -14,13 +15,12 @@ from desc import set_device
 
 set_device("cpu")
 
-plt.rcParams.update({"font.family": "serif", "font.size": 10})
+paper_style.use()
 
 # DESC switches every figure it plots into to the tight layout (and turns on
 # figure.autolayout at import), which ignores subfigure titles and cannot be
 # undone once a colorbar exists: keep the figure's own layout instead
 desc.plotting._set_tight_layout = lambda fig: None
-plt.rcParams["figure.autolayout"] = False
 
 
 # eq_names = ["eq_random0", "eq_random2", "eq_random3"]
@@ -50,8 +50,9 @@ fig.get_layout_engine().set(rect=(0, 0, 0.9, 1))
 subfigs = fig.subfigures(len(eq_names), 1, squeeze=False)[:, 0]
 ax_lists = [subfig.subplots(1, 2) for subfig in subfigs]
 
-cmap = plt.get_cmap("tab10")  # Or 'plasma', 'inferno', 'coolwarm', etc.
-colors = cmap(np.linspace(0, 1, len(eq_names) + 2))
+# one per equilibrium, then the two reference devices
+colors = paper_style.CYCLE[: len(eq_names)] + ["k", "0.5"]
+markers = paper_style.MARKERS[: len(eq_names)]
 fig_ripple, ax_ripple = plt.subplots(figsize=(8.0, 8.0), layout="constrained")
 
 
@@ -61,7 +62,7 @@ if row_titles is not None:
         subfig.suptitle(title)
 
 
-def plot_effective_ripple(eq, c, label, linespecs):
+def plot_effective_ripple(eq, c, label, linespecs, **marker):
     grid = LinearGrid(rho=rho, M=eq.M_grid, N=eq.N_grid, NFP=eq.NFP, sym=False)
     field_period_transits = 32
     data = eq.compute(
@@ -74,15 +75,15 @@ def plot_effective_ripple(eq, c, label, linespecs):
         num_pitch=15,
     )
     eps = grid.compress(data["effective ripple"])
-    ax_ripple.semilogy(rho, eps, color=c, label=label, linestyle=linespecs)
+    ax_ripple.semilogy(rho, eps, color=c, label=label, linestyle=linespecs, **marker)
 
 
-for eq_name, ax, c in zip(eq_names, ax_lists, colors):
+for eq_name, ax, c, marker in zip(eq_names, ax_lists, colors, markers):
     eqs = desc.io.load(eq_name + "_all_equilibria.h5")
     eq_init = eqs[0]
     eq_final = eqs[-1]
     for eq, label, linespecs in zip([eq_init, eq_final], [None, eq_name], ["--", "-"]):
-        plot_effective_ripple(eq, c, label, linespecs)
+        plot_effective_ripple(eq, c, label, linespecs, **marker)
 
     plot_boundaries(eqs=[eqs[0], eqs[-1]], labels=["Initial", "Optimized"], ax=ax[0])
     plot_boozer_surface(eqs[-1], rho=0.4, fieldlines=4, ax=ax[1], fill=True)

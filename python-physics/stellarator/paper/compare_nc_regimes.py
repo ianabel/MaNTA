@@ -1,4 +1,5 @@
 import matplotlib.pyplot as plt
+import paper_style
 import jax.numpy as jnp
 import numpy as np
 import netCDF4
@@ -130,9 +131,15 @@ rhos = [0.1, 0.5, 0.8]
 # names = ["initial", "A", "B", "W7-X"] + example_equilibria
 names = ["initial", "w/ nc", "w/o nc", "W7-X"] + example_equilibria
 eqs = [eq0, eq_high, eq_low, eq_w7x] + example_eqs
-colors = ["r", "b", "g", "c", "m"]
+styles = [
+    paper_style.INITIAL,
+    paper_style.WITH_NC,
+    paper_style.WITHOUT_NC,
+    paper_style.THIRD,
+    paper_style.FOURTH,
+]
 
-plt.rcParams.update({"font.family": "serif", "font.size": 10})
+paper_style.use()
 
 if plot_single_row:
     fig = plt.figure(figsize=(10.0, 4.0), layout="constrained")
@@ -147,7 +154,7 @@ for rho, i in zip(rhos, range(0, len(rhos))):
     if not plot_single_row:
         axs = subfigs[i].subplots(1, 2, sharex=True)
 
-    for e, n, c in zip(eqs, names, colors):
+    for e, n, style in zip(eqs, names, styles):
         print(f"Solving mdke for {n}")
         field = Field.from_desc(e, rho, 43, 71)
         nuhats = nustars_dev * jnp.abs(field.iota) / field.R_major
@@ -169,10 +176,10 @@ for rho, i in zip(rhos, range(0, len(rhos))):
         else:
             d11, d31 = fun(nuhats, field, species, -1e3)
         if plot_single_row:
-            axs[i].loglog(nustars, d11, label=n, color=c)
+            axs[i].loglog(nustars, d11, label=n, **style)
         else:
-            axs[0].loglog(nustars, d11, label=n, color=c)
-            axs[1].loglog(nustars, jnp.abs(d31), label=n, color=c)
+            axs[0].loglog(nustars, d11, label=n, **style)
+            axs[1].loglog(nustars, jnp.abs(d31), label=n, **style)
         if local is not None:
             # The nu* each species' heat flux samples: nu*(x) at the speeds
             # carrying the middle 80% of its energy weight (see X_HEAT),
@@ -189,8 +196,8 @@ for rho, i in zip(rhos, range(0, len(rhos))):
             # normalised at the electron speed, so theirs is the band the
             # curves describe (the ions' is printed above)
             for a in [axs[i]] if plot_single_row else axs:
-                a.axvspan(nu_e[2], nu_e[0], color=c, alpha=0.15, lw=0)
-                a.axvline(nu_e[1], color=c, linestyle="--", lw=0.8)
+                a.axvspan(nu_e[2], nu_e[0], color=style["color"], alpha=0.15, lw=0)
+                a.axvline(nu_e[1], color=style["color"], linestyle="--", lw=0.8)
 
     if plot_single_row:
         axs[i].set_xlabel(r"$\nu^*$")

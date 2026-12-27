@@ -3,8 +3,9 @@ import matplotlib.pyplot as plt
 from netCDF4 import Dataset
 import numpy as np
 import desc.io
+import paper_style
 
-plt.rcParams.update({"font.family": "serif", "font.size": 8})
+paper_style.use(font_size=8)
 
 
 os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
@@ -43,8 +44,8 @@ eqs = []
 for _name in eq_names:
     eqs.append(desc.io.load(_name + "_all_equilibria.h5")[-1])
 
-cmap = plt.get_cmap("tab10")  # Or 'plasma', 'inferno', 'coolwarm', etc.
-colors = cmap(np.linspace(0, 1, len(eq_names)))
+colors = paper_style.CYCLE
+markers = paper_style.MARKERS
 names = eq_names
 # nc compare eqs
 
@@ -71,12 +72,12 @@ for i in range(0, len(eq_names)):
     x, n, Ti, Te, Er = load(eqs[i], fs[i])
 
     if norm is not None:
-        nax[i].plot(x, n, color=colors[i], label=names[i], linewidth=1.5)
+        nax[i].plot(x, n, color=colors[i], label=names[i], linewidth=1.5, **markers[i])
         nax[i].set_xlabel(r"$\rho$")
         nax[i].set_ylabel(rf"n $(10^{{{norm[i]}}} m^{-3})$", color=colors[i])
         nax[i].tick_params(axis="y", labelcolor=colors[i])
     else:
-        nax.plot(x, n, color=colors[i], label=names[i], linewidth=1.5)
+        nax.plot(x, n, color=colors[i], label=names[i], linewidth=1.5, **markers[i])
         nax.set_xlabel(r"$\rho$")
         nax.set_ylabel(r"n $(10^{20} m^{-3})$")
     ax[0].set_box_aspect(1)
@@ -88,6 +89,7 @@ for i in range(0, len(eq_names)):
         linestyle=linspecs[0],
         label=rf"$T_i$, {names[i]}",
         linewidth=1.5,
+        **markers[i],
     )
     ax[1].plot(
         x,
@@ -96,12 +98,13 @@ for i in range(0, len(eq_names)):
         linestyle=linspecs[1],
         label=rf"$T_e$, {names[i]}",
         linewidth=1.5,
+        **markers[i],
     )
     ax[1].set_xlabel(r"$\rho$")
     ax[1].set_ylabel("T (keV)")
     ax[1].set_box_aspect(1)
 
-    ax[2].plot(x, Er, color=colors[i], label=names[i], linewidth=1.5)
+    ax[2].plot(x, Er, color=colors[i], label=names[i], linewidth=1.5, **markers[i])
     ax[2].set_xlabel(r"$\rho$")
     ax[2].set_ylabel("Er (kV/m)")
     ax[2].set_box_aspect(1)

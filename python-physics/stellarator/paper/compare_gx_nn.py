@@ -536,15 +536,18 @@ def main(argv=None):
         matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update({"font.family": "serif", "font.size": 10})
+    import paper_style
+
+    paper_style.use()
     fig, (ax, axl, axt) = plt.subplots(1, 3, figsize=(13, 3.6))
 
     on_curve = np.isin(rho_all, rho_curve)
-    ax.semilogy(rho_all[on_curve], Q_raw[on_curve], "b-", label="NN (raw)")
+    ax.semilogy(rho_all[on_curve], Q_raw[on_curve], "-", color=paper_style.BLUE, label="NN (raw)")
     ax.semilogy(
         rho_all[on_curve],
         Q_floor[on_curve],
-        "b--",
+        "--",
+        color=paper_style.BLUE,
         lw=1,
         label="NN (floored, as transported)",
     )
@@ -557,7 +560,8 @@ def main(argv=None):
             capsize=3,
             label="GX",
         )
-        ax.semilogy(rho_avg, [a["Q_nn_own"] for a in avg], "rx", ms=7,
+        ax.semilogy(rho_avg, [a["Q_nn_own"] for a in avg], "x", ms=7,
+                    color=paper_style.RED,
                     label="NN at GX's gradients")
     ax.set_title(f"averaged over {len(labels)} field line(s)", fontsize=9)
     ax.set_xlabel(r"$\rho$")

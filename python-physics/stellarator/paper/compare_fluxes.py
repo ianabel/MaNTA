@@ -11,6 +11,7 @@ import jax.numpy as jnp
 from netCDF4 import Dataset
 import desc.io
 import matplotlib.pyplot as plt
+import paper_style
 from config import (
     StellaratorParams,
     StellaratorConfig,
@@ -132,10 +133,10 @@ rho = jnp.linspace(0.01, 0.95, 64)
 
 _eqs = [eq_initial, eq_final]
 
-plt.rcParams.update({"font.family": "serif", "font.size": 10})
+paper_style.use()
 
 names = ["Initial", "Optimized"]
-colors = ["r", "b"]
+styles = [paper_style.INITIAL, paper_style.WITH_NC]
 fig, ax = plt.subplots(1, 2, sharey=True)
 
 state = make_state_from_output(rho)
@@ -143,7 +144,7 @@ state = make_state_from_output(rho)
 # fixes the flux tubes' toroidal extent there, and MaNTA evaluated the final
 # equilibrium with that extent, not one re-solved on it.
 itg_builder = make_itg_builder(st_config, eq_initial, solve_length_at_compute=False)
-for eq, name, color in zip(_eqs, names, colors):
+for eq, name, style in zip(_eqs, names, styles):
     yancc_wrapper = yancc_data.from_eq(
         rho, eq=eq, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
     )
@@ -192,8 +193,8 @@ for eq, name, color in zip(_eqs, names, colors):
         * params.constants.HeatEquationNormalization()
         * params.constants.a
         * 1e-6,
-        color,
         label=name,
+        **style,
     )
 
     ax[1].semilogy(
@@ -202,8 +203,8 @@ for eq, name, color in zip(_eqs, names, colors):
         * params.constants.HeatEquationNormalization()
         * params.constants.a
         * 1e-6,
-        color,
         label=name,
+        **style,
     )
 
 

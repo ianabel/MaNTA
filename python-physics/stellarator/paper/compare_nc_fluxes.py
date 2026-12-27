@@ -62,7 +62,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STELLARATOR = os.path.dirname(HERE)
 sys.path[:0] = [STELLARATOR, os.path.join(STELLARATOR, "diagnostics"), HERE]
 
-COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600")
+from paper_style import INITIAL, STYLES, use as use_paper_style
+
 MOCK = "TEST_STELLARATOR" in os.environ
 
 # in the order `solve` returns them: labels raw, and per particle
@@ -116,7 +117,7 @@ def main():
         "--case",
         action="append",
         help="name=equilibrium[@run.nc,n0]; repeat for more (up to "
-        f"{len(COLORS)}). Default: "
+        f"{len(STYLES)}). Default: "
         + " ".join(DEFAULT_CASES),
     )
     p.add_argument("--T0", type=float, default=1000.0, help="the runs' T0 [eV]")
@@ -159,8 +160,8 @@ def main():
 
     cases = [parse_case(c) for c in (args.case or DEFAULT_CASES)]
     names = [c[0] for c in cases]
-    if len(cases) > len(COLORS) or len(set(names)) < len(names):
-        raise SystemExit(f"up to {len(COLORS)} cases, each with its own name")
+    if len(cases) > len(STYLES) or len(set(names)) < len(names):
+        raise SystemExit(f"up to {len(STYLES)} cases, each with its own name")
     runs = [c for c, (*_, run) in enumerate(cases) if run]
     if not runs:
         raise SystemExit("no case has a run: name=equilibrium@run.nc,n0")
@@ -372,8 +373,8 @@ def load(paths):
                     F[r, c, b] = d["fluxes"][r0, c0, b0]
                     nustar[r, c, b] = d["nustar_i"][r0, c0, b0]
                     ok[r, c, b] = d["converged"][r0, c0, b0]
-    if len(names) > len(COLORS):
-        raise SystemExit(f"up to {len(COLORS)} cases, not " + ", ".join(names))
+    if len(names) > len(STYLES):
+        raise SystemExit(f"up to {len(STYLES)} cases, not " + ", ".join(names))
     print(f"{len(files)} file(s): cases {', '.join(names)}; runs {', '.join(runs)}")
     return dict(
         cases=np.array(names),
@@ -451,7 +452,10 @@ def plot(path, names, own, rhos, nustar, here, quantities, F, ok, mock):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    plt.rcParams.update({"font.family": "serif", "font.size": 10})
+    use_paper_style()
+    # "initial" as in the other figures, and the other cases in STYLES' order
+    others = iter(STYLES)
+    styles = [INITIAL if n.lower() == "initial" else next(others) for n in names]
     single = len(rhos) == 1
     rows, cols = (1, len(quantities)) if single else (len(quantities), len(rhos))
     fig, axs = plt.subplots(
@@ -474,13 +478,13 @@ def plot(path, names, own, rhos, nustar, here, quantities, F, ok, mock):
                 if np.isnan(F[c]).all():
                     continue  # joined files: not solved in this plasma
                 y, bad = F[c, b, :, k], ~ok[c, b]
-                line = dict(color=COLORS[c], lw=1.8, label=name)
-                ax.loglog(x, np.abs(y), **line)
+                color = styles[c]["color"]
+                ax.loglog(x, np.abs(y), label=name, **styles[c])
                 # on a log axis a flux that changes sign has to say so
                 ax.plot(
-                    x[y < 0], np.abs(y[y < 0]), "o", color=COLORS[c], mfc="w", ms=5
+                    x[y < 0], np.abs(y[y < 0]), "o", color=color, mfc="w", ms=5
                 )
-                ax.plot(x[bad], np.abs(y[bad]), "x", color=COLORS[c], ms=7)
+                ax.plot(x[bad], np.abs(y[bad]), "x", color=color, ms=7)
             ax.axvline(x[here], color="0.3", ls=":", lw=1.3, zorder=0)
             if single or e == 0:
                 ax.set_title(rf"$\rho={rho}$", fontsize=10)

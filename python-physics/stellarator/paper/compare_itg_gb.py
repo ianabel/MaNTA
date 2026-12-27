@@ -80,6 +80,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import paper_style
 from netCDF4 import Dataset
 
 import aux_setup
@@ -234,11 +235,13 @@ for name, r in res.items():
             f"{r['crit'][i]:9.2f}  {ratio:6.2f}  {r['Q'][i]:8.3f}"
         )
 
-plt.rcParams.update({"font.family": "serif", "font.size": 10})
+paper_style.use()
 fig, axs = plt.subplots(1, 2, figsize=(5, 2.5))
-for (name, r), c in zip(res.items(), ["r", "b"]):
-    axs[0].plot(rho, r["Ti"], c, label=name)
-    axs[1].semilogy(rho, r["Q"], c, label=name)
+for (name, r), style in zip(
+    res.items(), [paper_style.INITIAL, paper_style.final(cfg)]
+):
+    axs[0].plot(rho, r["Ti"], label=name, **style)
+    axs[1].semilogy(rho, r["Q"], label=name, **style)
 axs[0].set_ylabel(r"$T_i (keV)$")
 axs[1].set_ylabel(r"$Q_i / Q_{GB}$")
 for a in axs:

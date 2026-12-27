@@ -55,6 +55,7 @@ import desc.io
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
+import paper_style
 from interpax import Akima1DInterpolator
 from netCDF4 import Dataset
 
@@ -144,7 +145,7 @@ def make_state_from_output(rho):
     )
 
 
-plt.rcParams.update({"font.family": "serif", "font.size": 10})
+paper_style.use()
 fig, ax = plt.subplots()
 fig2, ax2 = plt.subplots()
 
@@ -160,8 +161,10 @@ builder = make_itg_builder(
     gate_width=cfg["itg_gate_width"],
 )
 
-for eq, label, color in zip(
-    [eq_initial, eq_final], ["Initial", "Optimized"], ["r", "b"]
+for eq, label, style in zip(
+    [eq_initial, eq_final],
+    ["Initial", "Optimized"],
+    [paper_style.INITIAL, paper_style.final(cfg)],
 ):
     yancc_wrapper = yancc_data.from_eq(
         rho, eq=eq, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
@@ -193,8 +196,8 @@ for eq, label, color in zip(
         * params.constants.HeatEquationNormalization()
         * params.constants.a
         * 1e-6,
-        color,
         label=label,
+        **style,
     )
 
 ax2.plot(rho, state.n, label="n")
