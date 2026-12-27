@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue runs the required checks on a temporary branch that is
+  # main plus the queued PRs, which is what lets several merge without each
+  # one rebasing onto the last. Without this trigger nothing reports on a
+  # merge_group event and every queued PR waits for contexts that will never
+  # arrive -- the same failure as requiring a context nothing publishes.
+  merge_group:
   workflow_dispatch:
 
 concurrency:
