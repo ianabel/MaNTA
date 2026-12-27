@@ -9,9 +9,21 @@ Read the live rule rather than trusting this paragraph —
 * **No approving review is required** (`required_approving_review_count: 0`), so
   a PR can be merged by its own author as soon as the checks are green. The PR
   is a gate for CI, not for review.
-* **`strict: true`**, so a branch has to be up to date with `main` before it can
-  merge. If `main` moves while a PR is open, rebase or merge it in and let CI
-  run again.
+* **`strict` is off** as of 2026-12-27, so a branch no longer has to be up to
+  date with `main` to merge. It was on, and with it one merge put every other
+  open PR behind and cost each a merge-in and a fresh CI run; four PRs in a
+  row made that the dominant cost of landing anything. The protection against
+  a stale branch breaking `main` is now the merge queue below, plus the `push`
+  leg that runs on `main` itself.
+* **A merge queue gates `main`.** A queued PR is tested on a temporary branch
+  of `main` plus everything ahead of it in the queue, and merges only if that
+  combination is green, so several land without any of them rebasing. This is
+  why `ci.yml` triggers on `merge_group` as well as `pull_request`: the
+  required contexts have to report on the queue's own branch. **Add the
+  trigger to the workflow and get it onto `main` before enabling the rule** --
+  enable it first and every queued PR waits forever for contexts nothing
+  publishes, which is the same trap as requiring a context no workflow
+  produces.
 * **Force-pushes and deletions of `main` are refused**, and there is no linear
   history requirement, so an ordinary merge commit is fine.
 * **`enforce_admins` is off**, so the repo owner can still push straight to
