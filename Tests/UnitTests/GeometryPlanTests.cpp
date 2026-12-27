@@ -21,6 +21,7 @@
 #include "MMSHarness.hpp"
 #include "ManufacturedFields.hpp"
 #include "../../EquilibriumModel.hpp"
+#include "../../FieldModelEquilibrium.hpp"
 #include "../../GeometryPlan.hpp"
 #include "../../SystemSolver.hpp"
 
@@ -124,6 +125,20 @@ public:
 
     std::vector<std::vector<Position>> asked;
     std::vector<GeometryPlan> plans;
+};
+
+/// The same, counting the batched output hook as well, for the tier-0 wrapper.
+class ForwardingField : public RecordingField
+{
+public:
+    void OutputGeometry(MatrixRef out, Vector const &psi, std::vector<Position> const &points,
+                        std::vector<Index> const &slots, Time t) override
+    {
+        ++outputCalls;
+        RecordingField::OutputGeometry(out, psi, points, slots, t);
+    }
+
+    int outputCalls = 0;
 };
 
 /// Both directions, which is the whole value of a plan.
@@ -558,6 +573,47 @@ BOOST_AUTO_TEST_CASE(a_field_model_is_asked_only_where_the_plan_says)
         BOOST_TEST((before - after).cwiseAbs().maxCoeff() > 0.0,
                    "the output geometry did not change when psi did");
     }
+}
+
+
+// A tier-2 model wrapped as a tier-0 equilibrium is still the run's geometry
+// source, and the hooks FieldModelEquilibrium does not override are the hooks
+// its FieldModel never hears about. Both matter: without prepareGeometry the
+// plan never reaches the model it was computed for, so a model that freezes
+// what it serves freezes nothing and may refuse the first point it is asked
+// at; without OutputGeometry the wrapper's inherited default asks Geometry for
+// every slot at every output point, which is the cost the batched hook exists
+// to remove, and the model's own override is silently bypassed.
+BOOST_AUTO_TEST_CASE(a_wrapped_field_model_hears_the_plan_and_the_output_hook)
+{
+    Grid grid(0.0, 1.0, nCells);
+    auto field = std::make_shared<ForwardingField>();
+    ManufacturedGeometricDiffusion<ForwardingField> problem(*field);
+    SystemSolver sys(grid, k, &problem);
+    sys.setTau(1.0);
+    sys.setEquilibriumModel(std::make_shared<FieldModelEquilibrium>(field),
+                            SystemSolver::EquilibriumCoupling::Consistent);
+    sys.resetCoeffs();
+    sys.setInputFile("geometry_plan_wrapped");
+    sys.setOutputCadence(0.5);
+    sys.setNOutput(nOutputPoints);
+    sys.setInitialTime(0.0);
+    sys.setMinStepSize(1e-14);
+    sys.setTolerances({1e-10}, 1e-8);
+    sys.setWriteOutput(true);
+    sys.setWriteDatFile(false);
+
+    const GeometryPlan plan = sys.geometryPlan();
+    {
+        CapturedOutput quiet;
+        sys.runSolver(0.1);
+    }
+
+    BOOST_TEST(field->plans.size() == 1u,
+               "the wrapped field model was never handed the geometry plan");
+    BOOST_TEST(field->outputCalls > 0,
+               "the output path never reached the wrapped model's OutputGeometry");
+    checkEveryAskIsAnnounced(plan, field->asked, "tier 0 wrapping a field model");
 }
 
 

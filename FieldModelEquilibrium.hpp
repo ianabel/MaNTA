@@ -42,6 +42,20 @@ public:
 
     void Geometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points) override;
 
+    // The two hooks that are the model's and not this adapter's. Neither has
+    // anything to do with running a field as an equilibrium: the plan is a
+    // statement about where MaNTA will ask, and OutputGeometry is the model's
+    // chance to serve the output grid its own way. Forwarded rather than
+    // defaulted, because the base class's defaults are silent -- a plan that
+    // stops here leaves a model that freezes what it serves with nothing
+    // frozen, free to refuse the first point it is handed, and an
+    // OutputGeometry that stops here asks Geometry for every slot at every
+    // output point, which is the cost the hook exists to remove.
+    void prepareGeometry(std::shared_ptr<const GeometryPlan> plan) override;
+
+    void OutputGeometry(MatrixRef out, Equilibrium const &e, std::vector<Position> const &points,
+                        std::vector<Index> const &slots) override;
+
     void applyResponse(MatrixRef dg, Equilibrium const &e, GlobalState const &states, GlobalState const &dp,
                        std::vector<Position> const &inputPoints, Vector const &weights, Time t,
                        std::vector<Position> const &geometryPoints) override;
