@@ -1340,6 +1340,22 @@ timing race.
 7. **Names.** `BoundaryValue`, `InitialState`, `InitialProfiles`,
    `OutputGeometry`, `GeometryOutputSlots`, the group `Outputs`. All follow the
    UpperCamelCase rule; change them before step 1 if any reads wrong.
+
+   **Settled, 2026-12-26.** `InitialState` becomes
+   **`ComputeInitialStateGivenGeometry`**, Ian's name in UpperCamelCase, and it
+   is the **only** new hook step 5 adds. **`ComputeGeometry`** is prose for the
+   existing `Solve`-then-`Geometry` pair, not a third name for it.
+
+   `InitialProfilesAt` and `InitialEquilibrium` are both **withdrawn**. D5
+   needed them to construct a geometry out of nothing; Q4's contract that every
+   case gives a guess before it has a geometry supplies that seed directly, so
+   pass 0's geometry is `ComputeGeometry` applied to the case's ordinary
+   `InitialValue`, and each later pass calls
+   `ComputeInitialStateGivenGeometry`. The case holds its own `n_i` -- it parsed
+   the config -- so nothing is carried through MaNTA, and the collision between
+   `InitialProfiles` and `AutodiffTransportSystem`'s member of that name goes
+   with the hook. Tier 2 is unchanged: `psi0` comes from `InitialFieldValue` and
+   its geometry is known before the transport state.
 8. **Should the equilibrium cache key on the inputs a model reads?** See
    section 9, item 10. It is not part of this design, but MEQ pays for it on
    every `IDACalcIC` iteration.
@@ -1453,10 +1469,15 @@ have nothing to do with its own change.
    its own line, all four new boolean fields pre-added to `GeometryPlanTests`'
    `Options`, and a defaulted `everySiteUsed` escape on
    `checkEveryAskIsAnnounced`. All inert.
-1. **P1, step 4b's batched provider and `outputSlice()`**, plus the
-   geometry-less `ScalarG` fix (§10.3). The only change in either lane that
-   removes a cost live on `main`. It deliberately moves written bytes, so it
-   goes early and alone, **before anyone else's `cmp` baseline is taken**.
+1. **P1, step 4b's batched provider and `outputSlice()`.** The only change in
+   either lane that removes a cost live on `main`. It deliberately moves written
+   bytes, so it goes early and alone, **before anyone else's `cmp` baseline is
+   taken**.
+
+   Two small PRs go beside it, both independent of either lane and both
+   byte-moving, so they land in the same window: the geometry-less `ScalarG`
+   fix (§10.3 item 15 -- Ian: wherever it reaches `main` fastest, which is its
+   own PR) and the fill-value revert (§10.5).
 2. **P2, steps 6 + 8 together.** Dirichlet boundary values with geometry and the
    adjoint in one PR. The longest pole, and the tier-1/2 capability §8 Q5 made
    mandatory.
@@ -1556,24 +1577,110 @@ condition is not a contradiction.
     non-superconvergent `k >= 1` run ships a `u_star` group its physics never
     used. Pre-existing; §8 Q6 says why it must not be copied.
 
-### 10.4 Still open
+### 10.4 Settled after the survey, 2026-12-26
 
-These were raised by the survey and have no ruling yet.
+* **A case declares which geometry slots its outputs read**, as data, the way
+  `geometryDerivatives` and `EquilibriumResponse` are declared (§2). MaNTA then
+  asks the model for the union of the written slots and the declared-read slots,
+  the output table stays in **spec order**, and a case whose output reads a slot
+  `GeometryOutputSlots` dropped is **refused at setup, naming the output and the
+  slot**. MEQ pays for what is used and nothing is renumbered.
 
-* **May a declared output read geometry slots that `GeometryOutputSlots`
-  dropped?** Asking the model for all `nGeom` rows whenever a case declares
-  outputs charges MEQ for the slots its spec marked `output = false` and undoes
-  the point of PR #136's slot selection; serving only the written slots makes
-  `State::geom`'s indexing configuration-dependent, which is a trap.
-* **Do declared case outputs get fill values, or end the run?** D4 points at
-  D2's rule, but what shipped draws the line at the *model's* slots: a refusal
-  reached through a case's own code ends the run. Declared outputs are the
-  case's code written by MaNTA's hand, and fill values would let a case compute
-  an output from `9.97e36`.
-* **Is `initialStateReadsGeometry` per case or per variable?** D5 assumes the
-  hook fills everything, which makes the `InitialProjection` evaluation-plan
-  site disappear on that path. A case wanting geometry for one content variable
-  and the pointwise hook for three has no way to say so.
-* **Names.** `InitialProfiles` collides with `AutodiffTransportSystem`'s member
-  of the same name. §8 Q7 says settle names before anything binds them, and a
-  bound Python name is worse to rename after release.
+  The alternative -- serving outputs from the written slots alone -- was
+  rejected as a trap that cannot be fixed locally. The output table is
+  renumbered `0..slots.size()-1` while `State::geom(i)` is in full spec order,
+  so a case reading `g(Vprime)` under `GeometryOutputSlots = ["B"]` gets `B`,
+  finite and plausible and wrong; the same case gives different output values on
+  two runs differing only in a config key; a case reading `g(2)` from a one-row
+  table makes an out-of-range read in a non-DEBUG build; and with
+  `WriteGeometry = false` the table has no rows at all. Fixing it means handing
+  the case a slot-to-row map that changes per run, which makes the case's own
+  output formula configuration-aware, and that propagates into `manta.jax` and
+  the Python layer.
+
+* **`initialStateReadsGeometry` is per case, not per variable.** A case that
+  needs geometry for one initial profile is unlikely to ignore it for the rest,
+  and under an iteration a profile that does not change costs little to carry.
+  So when the flag is set the geometry-aware hook fills every variable, the
+  pointwise `InitialValue` path is used only for pass 0's guess, and **P5 must
+  drop the `InitialProjection` evaluation-plan site under the flag** or the plan
+  announces 30 Gauss points a cell that nothing visits. A case wanting geometry
+  for one variable and not the others writes all of them through the hook and
+  ignores the argument in the rest, at no cost.
+
+* **A restart file carries enough to reconstruct MaNTA's state and nothing
+  else.** Ian's rule. Diagnostics are derived, so a model's own output group
+  (step 3) goes in the slice file and in **neither** restart file. Model
+  *state* splits by tier: at tier 2 `psi` is in the DAE vector, so it is MaNTA's
+  state and belongs in `.restart.nc`; at tiers 0 and 1 the state is the model's
+  own and goes to `<base>.restart.<name>.nc`, where `WriteRestart` already
+  writes it.
+
+  **The rule also indicts the restart file as it stands.** Beyond the
+  `RestartData` group that holds the N_Vector, `WriteRestartFile` writes `u`,
+  `q` and `sigma` interpolated onto a 301-point output grid (its own comment
+  says `// Include profiles for debugging`), `u_star` when a postprocessor
+  exists, and the whole geometry group through `initialiseFieldOutput`. All of
+  that is derived. Whether the rule applies retroactively is **open**; if it
+  does, the restart file stops asking for geometry at all, and the shared
+  `OutputGeometry` call between the restart and the last slice that PR #136
+  introduced disappears with it.
+
+* **Step 8's first consumer is a test case, not the mirror case**, because the
+  mirror keeps its controller scalars in the configurations that want gradients.
+  The scalars-beside-geometry refusal is adjoint-only and substantive -- the
+  forward Jacobian carries the scalar rows' coupling through the geometry, but
+  neither adjoint solve does, so the gradient would drop a share beside a
+  correct `G` -- and step 8 does not lift it. Build step 8 for the rule and the
+  capability, and do not sell it as unblocking the mirror.
+
+  **The fixture is `Tests/UnitTests/ThetaPinchMMSTests.cpp`**, which already
+  runs a manufactured theta pinch at all five tier configurations -- tier 0
+  consistent, tier 1 reduced, tier 1 with `G'` differenced, tier 1 native on
+  `ThetaPinchPressureBalance`, tier 2 coupled -- transient and steady, with a
+  mesh study holding each lower tier to tier 2's answer. Geometry-reading
+  physics, no scalars, closed form, every tier. Steps 6 and 8 extend it rather
+  than building a case; D6's test list is written as though they had to start
+  from nothing.
+
+### 10.5 The fill-value bargain is reverted
+
+PR #136 shipped a bargain: a model that refuses geometry at the output points
+gets `NetCDFDoubleFill` written into the file and a warning, and the run
+continues. **Ian reversed it on 2026-12-26.** A physics case is handed the
+config file and chose the model it couples to, so a request the model cannot
+serve is a configuration error, not a runtime surprise, and MaNTA bails.
+
+Two findings behind the reversal: a fill value consumed by a case's own formula
+becomes *finite* garbage with nothing marking it, and nothing sets a
+`_FillValue` attribute on the variable, so a reader sees `9.96921e36` as an
+ordinary float rather than as missing data.
+
+What the revert removes: the `try`/`catch` in `geometryForOutput`, the
+`outputGeometryFailures` counter and its warn-once, the run-summary line,
+`NetCDFDoubleFill` itself (that was its only use), and the test
+`a_refused_output_point_writes_fill_values_and_the_run_completes`, inverted.
+Plus the three documentation passages that describe the bargain as the contract.
+
+**Two things must survive it.** `writeBeforeFailing` (step 0, PR #103) is a
+different guard for a different purpose: it stops an output throw from replacing
+the solver's own exception on an already-failing run, and from skipping
+`closeOutputFiles()`. And the better place to refuse is earlier still:
+**`prepareGeometry` announces the output points at setup**, before any solve, so
+a model that cannot serve them says so there and the run dies with a message
+naming the points rather than at the t0 slice. The bargain was designed before
+that announcement existed in the same change.
+
+This simplifies step 4: with no bargain there is no line for declared case
+outputs to fall on either side of.
+
+### 10.6 Still open
+
+* **Does the restart-file rule apply retroactively** to the profiles, `u_star`
+  and geometry group already written there (§10.4)?
+* **Is re-declaring `Neumann` as `FluxRow(zeros, e_i, zeros)` acceptable** for
+  the ends that read geometry? One line per end, and it changes that case's
+  output byte for byte. §8 Q5's route depends on it.
+* **The scalars-beside-geometry adjoint gap is recorded in no plan and not in
+  `TODO`.** It is what actually blocks coupled gradients for the mirror case,
+  it is larger than step 8, and nothing tracks it as open work.
