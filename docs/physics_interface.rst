@@ -289,6 +289,44 @@ can depend on :math:`t`:
    Value LowerBoundary(Index i, Time t) const override;
    Value UpperBoundary(Index i, Time t) const override;
 
+A datum that has to read the **geometry** at its own wall — a mirror's
+:math:`g_D = V'(x_{\text{wall}}) n_{\text{wall}}` — overrides one hook instead
+of that pair, and declares ``boundaryReadsGeometry`` beside ``readsGeometry``
+in its spec:
+
+.. code-block:: cpp
+
+   Value BoundaryValue(Index i, BoundarySide side, Time t, GeometryView g) const override;
+   Value dBoundaryValue_dt(Index i, BoundarySide side, Time t, GeometryView g) const override;
+   void  dBoundaryValue_dGeometry(Index i, BoundarySide side, VectorRef out, Time t,
+                                  GeometryView g) const override;
+
+``g`` is the geometry slots at that face, and is **empty** unless the flag is
+set and a field or equilibrium model is attached, so an override checks
+``g.size()`` before it indexes. The defaults forward to the pair above, so
+nothing changes for a case that leaves them alone. The datum is handed the
+geometry rather than a ``State`` at the face on purpose: at a Dirichlet face
+:math:`u` *is* the datum, so a datum reading it would be circular, and one
+reading :math:`q` or :math:`\sigma` is a nonlinear Robin condition that the
+trace machinery does not carry.
+
+``dBoundaryValue_dGeometry`` is the datum's share of the coupled Jacobian, and
+is needed for the same reason every other geometry derivative is: left
+unwritten it is zero, which costs Newton iterations rather than correctness.
+Under ``GeometryDerivatives::Differenced`` the solver differences
+``BoundaryValue`` for itself.
+
+.. note::
+
+   Only a **Dirichlet** end may read the geometry once the field is *coupled*
+   (``FieldCoupling = "coupled"`` or ``"reduced"``), and a run that asks for
+   anything else is refused when it starts. A Dirichlet datum enters the first
+   and last cells' rows, where the coupled Jacobian has a block for it; a
+   Neumann or Mixed datum enters the trace row, where it has none. Under
+   ``FieldCoupling = "consistent"`` the geometry is held fixed and all three
+   kinds are allowed. An adjoint is available at ``"coupled"`` and refused at
+   ``"reduced"``.
+
 A Dirichlet boundary fixes :math:`u`. **A Neumann boundary fixes** :math:`q`,
 the gradient — *not* the flux :math:`\hat\sigma`, which this said until it was
 measured. The two coincide only when :math:`\hat\sigma = q`, which is every case

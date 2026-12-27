@@ -41,9 +41,9 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 3 | a geometry source's own output group | design |
 | 4 | declared case outputs, handed geometry | design |
 | 5 | initial state with geometry (two-stage) | design |
-| 6 | boundary values with geometry: Dirichlet, every tier forward | design |
-| 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | design |
-| 8 | the transposed boundary coupling, for adjoints | design |
+| 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. C++ only; the trampolines and `manta.jax`'s `boundary_value` are P8's, per §10.1 |
+| 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | design (superseded by `BOUNDARY-CONDITIONS-PLAN.md` D7) |
+| 8 | the transposed boundary coupling, for adjoints | **built at tier 2** (P2), and it arrived free exactly as predicted: nothing was written for it, because `assembleAdjointOperator` rebuilds `A1` from the forward blocks and transposes wholesale. **Tier 1 is the case the fallback was kept for** and is refused; see §10.7 |
 
 Steps 0-2 fixed the immediate failure: a coupled run with output on failed at
 its first write. **That failure was live until PR #136 merged on 2026-12-26**
@@ -1730,6 +1730,33 @@ that announcement existed in the same change.
 
 This simplifies step 4: with no bargain there is no line for declared case
 outputs to fall on either side of.
+
+### 10.7 Step 8 at tier 1: the fallback was the right one to keep
+
+Step 8 shipped in step 6's PR on the argument that the Dirichlet term goes
+naturally into `A1` and `A_g`, and that `assembleAdjointOperator` transposes
+those wholesale, so the transposition arrives without being written. **At tier 2
+that is exactly what happened**: the forward term was added to `A1_cellwise`,
+nothing was written for the adjoint, and `the_adjoint_inverts_the_transpose_
+through_a_geometry_datum` passes at 9.6e-10 against 2.31 with the datum's rows
+dropped from the record.
+
+**At tier 1 it does not, and the reason is structural.** Tier 1's adjoint
+coupling variable is `op.n = nCells * nPerCell()` -- the geometry at the physics
+nodes, cell by cell -- while the forward coupling variable is longer than that
+whenever anything reads the geometry anywhere else. The scalar rows already hit
+this, which is why a tier-1 adjoint with scalars and geometry is refused; the
+boundary's two faces hit it the same way, because a cell's `A_g` columns are
+that cell's physics nodes and the faces are not among them (Chebyshev points of
+the first kind are strictly interior). The forward solve carries them in a block
+of its own, `ReducedBlocks::boundaryAg`, and `reducedAdjointCouplingOperator`
+has no place for it.
+
+So the refusal step 6 described is kept, at tier 1 only, in the same two places
+the scalar one is made. Lifting it is a real transposition -- an extended
+adjoint coupling variable with `applyCT`/`applyLT` over the appended points --
+and it would lift the scalar refusal with it, since both want the same thing.
+That is one piece of work, not two, and it belongs to neither P2 nor P7.
 
 ### 10.6 Still open
 

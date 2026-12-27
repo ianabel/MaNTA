@@ -346,6 +346,59 @@ public:
   virtual Value dLowerBoundary_dt(Index, Time) const { return 0.0; }
   virtual Value dUpperBoundary_dt(Index, Time) const { return 0.0; }
 
+  /*
+      The same boundary datum, handed the geometry at its own face.
+
+      `g` is the geometry slots a field or equilibrium model supplies at the
+      wall -- a mirror's `g_D = V'(x_wall) n_wall` is the case this exists for.
+      It is **empty** unless the case declares SystemSpec::boundaryReadsGeometry
+      and a model is attached, so an override must check `g.size()` before it
+      indexes, exactly as a physics hook checks State::geom().
+
+      One hook with a side rather than a Lower/Upper pair: it halves what the
+      Python trampolines and the stubs carry, and a Python override cannot be
+      told from the old pair by arity without `inspect`, which manta.jax's
+      decorated, jitted methods defeat.
+
+      The defaults forward to LowerBoundary / UpperBoundary and their time
+      derivatives, so a case that knows nothing about geometry is untouched and
+      the solver may call these everywhere it used to call that pair.
+
+      The datum gets the geometry, not a State at the face. At a Dirichlet face
+      `u` *is* the datum, so a datum reading it would be circular, and a datum
+      reading `q` or `sigma` is a nonlinear Robin condition, which the trace
+      machinery -- `a u + b q + d sigma = c` with constant coefficients -- does
+      not carry. Global scalars are out for the same reason: a controller-set
+      wall value would need its own Jacobian column.
+  */
+  virtual Value BoundaryValue(Index i, BoundarySide side, Time t, GeometryView) const
+  {
+    return side == BoundarySide::Lower ? LowerBoundary(i, t) : UpperBoundary(i, t);
+  }
+
+  // d/dt of the above at *fixed geometry*, which is what explicitTimeDerivative
+  // means by dF/dt at fixed state. Exact at tier 2, where the geometry is a
+  // function of psi and psi is state. At tiers 0 and 1 a model whose Solve
+  // depends explicitly on t moves the geometry at fixed state and no hook says
+  // by how much -- the same gap every physics hook has with geometry, which the
+  // consistency check in Solver.cpp catches and warns about.
+  virtual Value dBoundaryValue_dt(Index i, BoundarySide side, Time t, GeometryView) const
+  {
+    return side == BoundarySide::Lower ? dLowerBoundary_dt(i, t) : dUpperBoundary_dt(i, t);
+  }
+
+  // d(datum)/d(geometry slot) at that face: `out` is length nGeometry and
+  // arrives zeroed, so a case that leaves it alone contributes an identically
+  // zero coupling, which is right for a datum that does not read the geometry.
+  // This is the boundary's factor of A1; the other, dGeometry/dpsi, is the
+  // field model's, exactly as for dSigmaFn_dGeometry.
+  virtual void dBoundaryValue_dGeometry(Index, BoundarySide, VectorRef, Time, GeometryView) const {}
+
+  // Spec data: does any boundary datum read the geometry at its face? Gates the
+  // whole mechanism, so a case that does not declare it pays nothing -- no
+  // geometry evaluated at the faces, no plan site, no coupling block.
+  bool boundaryReadsGeometry() const { return m_spec.boundaryReadsGeometry; }
+
   // Not virtual: the boundary *kind* is part of what a case is, and lives in the
   // spec. Only the boundary *values* above depend on t and stay overridable.
   // This is also what retired the pair of uninitialised bools these used to
@@ -830,8 +883,15 @@ public:
 
       These are the first factor of A1; the second, dGeometry/dpsi, is the field
       model's. Note that q has no geometry dependence (q = d_x u is a definition,
-      not a physical relation) and neither do the trace rows, so there is no
-      hook for either -- a geometry-dependent boundary condition is out of scope.
+      not a physical relation), so there is no hook for it.
+
+      The trace rows have none either, and that is now a statement about
+      Neumann and Mixed ends rather than about boundaries in general: a
+      *Dirichlet* datum may read the geometry at its face
+      (boundaryReadsGeometry, BoundaryValue above), and its derivative is
+      dBoundaryValue_dGeometry, which enters the same A1 through the first and
+      last cells' Dirichlet rows. A Neumann or Mixed datum reading geometry
+      would need a trace-row block A1 does not have, and is refused.
   */
   virtual void dSigmaFn_dGeometry(Index, VectorRef, const State &, Position, Time) {}
   virtual void dSources_dGeometry(Index, VectorRef, const State &, Position, Time) {}

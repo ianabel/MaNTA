@@ -6,6 +6,7 @@
 #include <sundials/sundials_types.h>		/* defs of sunrealtype, sunindextype  */
 #include <nvector/nvector_serial.h>
 #include <algorithm>
+#include <array>
 #include <exception>
 #include <stdexcept>
 #include <filesystem>
@@ -1062,7 +1063,21 @@ class SystemSolver
         // constraints. `out` must arrive zeroed. Leaves the boundary data at
         // tEval.
         void explicitTimeDerivative(DGSoln const &Y_h, DGSoln const &dYdt_h, Time tEval, DGSoln &out);
-        void assembleBoundaryData(double t, bool timeDerivative);
+
+        // Fills RF_cellwise and L_global with the boundary data at (Y, t), or
+        // with its d/dt at fixed state.
+        //
+        // It takes the state because a datum may read the geometry at its own
+        // face (SystemSpec::boundaryReadsGeometry), and the geometry is a
+        // function of the state: at tier 2 of psi directly, at tiers 0 and 1 of
+        // whatever the equilibrium was solved from. `Y` is the state the data
+        // are to be right at -- the residual's trial state inside residual(),
+        // yJac inside a Jacobian build -- and *not* automatically the solver's
+        // own y, which is IDA's accepted solution and a different vector.
+        //
+        // A case that declares no geometry-reading boundary ignores Y entirely,
+        // asks for no geometry, and gets exactly the assembly it got before.
+        void assembleBoundaryData(DGSoln const &Y, double t, bool timeDerivative);
 
         // The algebraic components of dYdt at a consistent state (Yc, dYdt) at
         // time tc, from the total time derivative of every residual row
@@ -1145,6 +1160,13 @@ class SystemSolver
         void setTesting(bool t) { testing = t; }
         bool isTesting() const { return testing; }
 
+        // assembleBoundaryData's forward half, at a state.
+        void updateBoundaryConditions(DGSoln const &Y, double t);
+
+        // The same at the solver's own y. Correct wherever y *is* the state the
+        // data belong to -- setInitialConditions, and a test that has just
+        // built one -- and wrong anywhere the state is an argument, which is
+        // why residual() and updateMatricesForJacSolve() name theirs.
         void updateBoundaryConditions(double t);
 
 
@@ -1563,6 +1585,14 @@ class SystemSolver
         // assembleAdjointOperator every on-demand path.
         static std::string scalarGeometryAdjointRefusal();
 
+        // Why a geometry-reading boundary datum is refused on a trace row, and
+        // why its adjoint is refused at tier 1. Both are structural gaps rather
+        // than policy, and both are named by the same two points the refusal
+        // above is made at: initialize() for a run, and
+        // assembleAdjointOperator for every on-demand adjoint path.
+        static std::string boundaryGeometryTraceRefusal();
+        static std::string boundaryGeometryAdjointRefusal();
+
         // The geometry slots at x for the state Y, from whichever of the field
         // model and the equilibrium is attached; empty with neither. What
         // everything outside the residual and the Jacobian reads -- the case's
@@ -1573,6 +1603,55 @@ class SystemSolver
         // The same at many points, (slots, points), in one Geometry call for an
         // equilibrium.
         Matrix geometryAt(DGSoln const &Y, std::vector<Position> const &points, Time t);
+
+        // The geometry at the two boundary faces, (slots, 2) with the lower
+        // face in column 0 -- what a geometry-reading boundary datum is handed.
+        //
+        // Sized (0, 2), and so handed to the hook as an empty view, unless the
+        // case declares boundaryReadsGeometry *and* a geometry source is
+        // attached. That is the whole of what makes this inert for every case
+        // that does not ask: no points are evaluated, and BoundaryValue's
+        // default forwards to the pair it always called.
+        //
+        // Filled by assembleBoundaryData from the state it is given, and read
+        // by every other reader of a boundary datum at that same (Y, t) --
+        // boundaryFaceState, faceJumps -- which is why it is stored rather than
+        // recomputed: at tiers 0 and 1 a second evaluation is a second
+        // equilibrium solve.
+        Matrix boundaryGeometry = Matrix::Zero(0, 2);
+        void fillBoundaryGeometry(DGSoln const &Y, Time t);
+        GeometryView boundaryGeometryAt(BoundarySide side) const
+        {
+            return boundaryGeometry.col(side == BoundarySide::Lower ? 0 : 1);
+        }
+
+        // Variable `var`'s datum at that face, or its d/dt at fixed geometry,
+        // with whatever boundaryGeometry currently holds. Every site that used
+        // to call problem->LowerBoundary / UpperBoundary goes through here, so
+        // there is one place that decides what geometry a datum sees.
+        Value boundaryDatum(Index var, BoundarySide side, Time t, bool timeDerivative = false) const
+        {
+            return timeDerivative ? problem->dBoundaryValue_dt(var, side, t, boundaryGeometryAt(side))
+                                  : problem->BoundaryValue(var, side, t, boundaryGeometryAt(side));
+        }
+
+        // (nVars, nGeom): d(datum)/d(geometry slot) at that face, from the
+        // case's hook or -- under GeometryDerivatives::Differenced -- by a
+        // forward difference of BoundaryValue itself, which is two faces' worth
+        // of calls rather than a batch over the grid. Identically zero for a
+        // case that does not declare boundaryReadsGeometry.
+        Matrix boundaryDatumGeometryDerivative(BoundarySide side, Time t) const;
+
+        // (localDOF, nGeom): d(that boundary cell's residual rows)/d(geometry
+        // slot at the face), the first factor of the datum's share of A1 and
+        // the whole of its share of A_g.
+        //
+        // Only the q and u rows of the cell that owns the face, and only for a
+        // variable that is Dirichlet there -- those are the two terms
+        // assembleBoundaryData writes, < g_D, v.n > and < tau g_D, w >, with
+        // the sign the residual gives them. A1's q rows have been identically
+        // zero since A1 existed; this is the one thing that writes them.
+        Matrix boundaryDatumRows(BoundarySide side, Time t) const;
 
         // How the coupled Jacobian is solved once a field model is attached.
         // Iterative is block Gauss-Seidel and is the default; Exact is the
@@ -1937,6 +2016,18 @@ class SystemSolver
             // scalars, and when no constraint reads the geometry. It acts on
             // the last nGeom N(k+1) entries of c.
             Matrix scalarAg;
+
+            // The Dirichlet data's A_g: d(boundary cell rows)/d(geometry at
+            // that face), (localDOF, nGeom) per end, lower first. Empty unless
+            // the case declares boundaryReadsGeometry.
+            //
+            // Its own block rather than a column of Ag[0] and Ag[nCells-1],
+            // because a cell's Ag columns are that cell's *physics* nodes and
+            // the two faces are not among them: MaNTA's nodes are Chebyshev
+            // points of the first kind, which are strictly interior. The faces
+            // are appended to couplingPoints after the physics points and
+            // before the scalar block, so that scalarAg stays the tail.
+            std::array<Matrix, 2> boundaryAg;
             Index nPerCell() const
             {
                 return Ag.empty() ? 0 : static_cast<Index>(Ag.front().cols());
@@ -3421,7 +3512,7 @@ class SystemSolver
         };
         // u_face - lambda on every face, with the Dirichlet datum for lambda
         // where the trace row is not solved.
-        Matrix faceJumps(DGSoln const &Y, Time tEval) const;
+        Matrix faceJumps(DGSoln const &Y, Time tEval);
         TauJacobian faceTauJacobian(DGSoln const &Y, FaceStates const &faces,
                                     Matrix const &kh, Time tEval);
         // The nodal counterpart, from the derivatives the Jacobian build has just
