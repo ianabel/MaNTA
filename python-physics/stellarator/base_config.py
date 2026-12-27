@@ -199,7 +199,7 @@ BASE = {
     # apply to them all
     "surface": {
         # "rotating_ellipse", "fourier" or "qp"
-        "model": "rotating_ellipse",
+        "model": "fourier",
         # an ellipse making half a turn per field period, on a helical axis.
         # The edge mirror ratio is about sqrt(elongation) / aspect_ratio, less
         # what a counter-wound axis takes off: 0.14 here, to leave room under
@@ -232,8 +232,8 @@ BASE = {
             "aspect_ratio": 10,
             "elongation": 2,
             "mirror_ratio": 0.05,
-            "torsion": 0,
-            "NFP": 3,
+            "torsion": 0.4,
+            "NFP": 4,
         },
         "M": 4,
         "N": 4,
@@ -274,7 +274,7 @@ BASE = {
         # (lower, upper) on the rotational transform at yancc's surfaces, None
         # for no bound on that side; None altogether for no iota term
         "iota_bounds": None,
-        "iota_weight": 20.0,
+        "iota_weight": 100.0,
         # (lower, upper) on the effective ripple eps_eff (DESC's
         # EffectiveRipple, a bounce-averaged 1/nu measure) at ripple_rho, None
         # for no bound on that side; None altogether for no ripple term. A
@@ -401,14 +401,14 @@ BASE = {
         "initialTimestep": 1e4,
         "MinStepSize": 1e-10,
         "WriteDatFile": True,
-        "NewtonJacobianReuse": 5,
-        "NewtonMaxIterations": 15,
+        "NewtonJacobianReuse": 3,
+        "NewtonMaxIterations": 10,
         "zeroFlux": True,
         "SteadyStateTolerance": 2e-4,
         "SteadyStateStepTolerance": 0.33,
         "SteadyStateSolver": "Newton",
         "SteadyStateDiagnostics": True,
-        "MaxRejectedSteps": 0,
+        "MaxRejectedSteps": 1,
         "MaxContinuationSteps": 30,
         "SteadyStateStepDiagnostics": True,
         "PseudoTransientSERFloor": 2.0,

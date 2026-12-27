@@ -87,7 +87,7 @@ def yancc_moments(
     if evolveDensity:
         rtol, max_grids = 1e-4, 3
     else:
-        rtol, max_grids = 1e-5, 3
+        rtol, max_grids = 1e-4, 3
 
     # an AdaptivePitchGrid becomes this solve's grid here, where the plasma it
     # clusters for is known (pitch_grids.py)
