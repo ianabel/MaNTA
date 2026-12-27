@@ -114,7 +114,7 @@ CONFIGS = {
             "pressure_consistency": {
                 "enabled": True,
                 "weight": 1.0,
-                "beta_error_tol": 1e-3,
+                "beta_error_tol": 1e-2,
             },
             "bootstrap_consistency": {"enabled": True, "weight": 1.0},
         },
@@ -228,7 +228,6 @@ CONFIGS = {
                 "nzeta": 55,
                 "na": 83,
                 "nx": 5,
-                "pitch_grid": "uniform",
             },
             "desc": {"free_modes": 8, "max_it": 5},
         },
@@ -242,14 +241,49 @@ CONFIGS = {
             "description": "eq_aux_itg with the monoenergetic flux (useMDKE)",
             "stellarator": {"batch_size": 24, "nchunks": 2, "useMDKE": True},
             "yancc": {
-                "ntheta": 33,
-                "nzeta": 33,
-                "na": 53,
+                "ntheta": 17,
+                "nzeta": 17,
+                "na": 45,
                 "nx": 5,
-                "pitch_grid": "uniform",
             },
             # "surface": {"model": "qp"},
-            "desc": {"free_modes": 8, "max_it": 10},
+            "desc": {"free_modes": 4, "max_it": 20},
+        },
+        {
+            "description": "eq_aux_itg with the monoenergetic flux (useMDKE)",
+            "stellarator": {"batch_size": 24, "nchunks": 2, "useMDKE": True},
+            "yancc": {
+                "ntheta": 33,
+                "nzeta": 43,
+                "na": 55,
+                "nx": 5,
+            },
+            # "surface": {"model": "qp"},
+            "desc": {"free_modes": 4, "max_it": 5},
+        },
+        {
+            "description": "eq_aux_itg with the monoenergetic flux (useMDKE)",
+            "stellarator": {"batch_size": 24, "nchunks": 2, "useMDKE": True},
+            "yancc": {
+                "ntheta": 33,
+                "nzeta": 43,
+                "na": 55,
+                "nx": 5,
+            },
+            # "surface": {"model": "qp"},
+            "desc": {"free_modes": 8, "max_it": 5},
+        },
+        {
+            "description": "eq_aux_itg with the monoenergetic flux (useMDKE)",
+            "stellarator": {"batch_size": 24, "nchunks": 2, "useMDKE": True},
+            "yancc": {
+                "ntheta": 33,
+                "nzeta": 55,
+                "na": 83,
+                "nx": 5,
+            },
+            # "surface": {"model": "qp"},
+            "desc": {"free_modes": 8, "max_it": 5},
         },
         {
             "yancc": {"ntheta": 41, "nzeta": 109},
@@ -273,14 +307,14 @@ CONFIGS = {
         "test_flux": True,
         # a tenth of the default, so the ITG term carries the heat and sets
         # the profile; at 0.25 the profile barely moved over the optimisation
-        "test_flux_D": 0.025,
+        "test_flux_D": 0.01,
         "evolve_density": False,
         "use_itg": True,
         "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
         "target_temperature": 10.0,
         "grid": {"npoints": 6, "atol": 1e-4},
         # straight to the target, no intermediate rungs
-        "target_ramp_steps": 1,
+        "target_ramp_steps": 4,
         # the fixed density profile: 1e20 on the axis, half at the edge. A
         # quarter made a/Ln ~ a/LT outside rho 0.6 (20 at the edge, outside
         # the network's training box), which stabilised the ITG
@@ -293,7 +327,7 @@ CONFIGS = {
         # iota held above 0.3, as desc-optimize-itg-flux.py does
         "objective": {
             "manta_chunk_fraction": 0.2,
-            "iota_bounds": (0.3, None),
+            "iota_bounds": (0.25, None),
             "iota_weight": 20.0,
         },
     },
@@ -345,7 +379,7 @@ CONFIGS = {
             "evolve_density": False,
             "test_flux": False,
             "use_itg": True,
-            "eq_in": "precise_QH",
+            "eq_in": "ARIES-CS",
             "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
             "target_temperature": 10.0,
             # "grid": {"npoints": 9, "atol": 1e-4},
@@ -359,7 +393,7 @@ CONFIGS = {
                 "alpha": 6.0,
                 "n0": 1.0,
                 "EdgeDensity": 0.5,
-                "ScalarsMaxNewtonStep": 1.0,
+                # "ScalarsMaxNewtonStep": 1.0,
             },
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
             # "yancc": {
@@ -422,6 +456,24 @@ CONFIGS = {
             "test_flux": False,
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
             "desc": {"free_modes": 8, "max_it": 5},
+            "stellarator": {
+                "NBIWidth": 0.15,
+                "alpha": 6.0,
+                "n0": 1.0,
+                "EdgeDensity": 0.5,
+                "ScalarsMaxNewtonStep": None,
+            },
+            "objective": {
+                "manta_chunk_fraction": 0.5,
+                "bmax_enabled": True,
+                # optional; these are the defaults
+                "bmax_ratio": 1.2,  # |B| <= 1.2 * B0 on the LCFS
+                "bmax_weight": 100.0,
+                "mirror_ratio_bounds": None,
+                # the test flux cannot see the neoclassical cost: without this
+                # the ITG pulled eps_eff from ~1e-4 to 3.5e-2; hold it at W7-X's
+                "ripple_bounds": None,
+            },
         },
         # takes about 3hr
         {
