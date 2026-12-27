@@ -39,6 +39,7 @@ set(MANTA_TEST_SOURCES
   AutodiffSigmaTests.cpp
   AutodiffTest.cpp
   BoundaryGeometryTests.cpp
+    DeclaredOutputsTests.cpp
   ConfigSchemaTests.cpp
   ConfigSourceTests.cpp
   ConfigTests.cpp

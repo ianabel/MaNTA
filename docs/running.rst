@@ -76,6 +76,13 @@ whatever else it likes through the ``initialiseDiagnostics`` and
 ``writeDiagnostics`` hooks, which is how derived quantities end up in the same
 file.
 
+A case that declares **outputs** gets one further group, ``Outputs`` by default
+and renamed by ``SystemSpec::outputGroup``, with one spatial variable per
+declared output, sampled at the same ``OutputPoints`` positions as ``u`` at
+every output time. They are computed from the written state and are not in
+``<stem>.restart.nc``, which carries the state they are derived from; a
+restarted run recomputes them. :doc:`physics_interface` has what a case writes.
+
 .. _coupled-output:
 
 What a coupled run adds

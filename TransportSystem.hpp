@@ -1007,6 +1007,31 @@ public:
     return;
   }
 
+  /// The declared outputs, at the output points, for one written slice.
+  ///
+  /// `out` is (numOutputs(), points.size()) and arrives zeroed; row o is the
+  /// o'th entry of SystemSpec::outputs, column j the value at points[j].
+  /// `states` is the solution there with its geometry rows filled -- the state
+  /// the physics would see at that point: u* under Superconvergent, since that
+  /// is what the flux reads, and the NonNegative clamp applied, as at the
+  /// physics nodes.
+  ///
+  /// Batched, one call per written slice, because a JAX case compiles for the
+  /// shape it is given and the output grid is a shape of its own. The solver
+  /// announces it in the evaluation plan (EvaluationKind::Output) for the same
+  /// reason, so nothing meets an unannounced batch at the first write.
+  ///
+  /// Not pure virtual: a case declaring no outputs is never called, and the
+  /// default is what says so.
+  virtual void ComputeOutputs(MatrixRef, GlobalState const &, std::vector<Position> const &, Time) const
+  {
+    return;
+  }
+
+  std::vector<OutputSpec> const &outputs() const { return m_spec.outputs; }
+  Index numOutputs() const { return static_cast<Index>(m_spec.outputs.size()); }
+  std::string const &outputGroupName() const { return m_spec.outputGroup; }
+
   std::map<int, std::string> subVars = {{0, "u"}, {1, "q"}, {2, "sigma"}, {3, "S"}};
 
   /// The geometry at x for the state y. Set by the solver that runs this case --
