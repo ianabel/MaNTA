@@ -4,11 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The merge queue runs the required checks on a temporary branch that is
-  # main plus the queued PRs, which is what lets several merge without each
-  # one rebasing onto the last. Without this trigger nothing reports on a
-  # merge_group event and every queued PR waits for contexts that will never
-  # arrive -- the same failure as requiring a context nothing publishes.
+  # No merge queue is enabled on main; this trigger is here so that one can
+  # be. A queue tests each PR on a temporary branch of main plus everything
+  # ahead of it, which is what lets several merge without each rebasing onto
+  # the last, and the required contexts have to report on that branch. The
+  # trigger must be on main *before* the rule is enabled, or every queued PR
+  # waits for contexts that will never arrive -- the same failure as requiring
+  # a context nothing publishes. Harmless until then: nothing sends a
+  # merge_group event. docs/dev/ci.md has why the rule is still off.
   merge_group:
   workflow_dispatch:
 
