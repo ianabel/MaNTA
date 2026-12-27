@@ -6,7 +6,8 @@ hold a target plasma; or the stored energy, fusion power or triple product at
 fixed sources, or the ITG heat flux. Beside it, DESC keeps the mirror ratio
 in bounds and the volume at the start's, and optionally makes its pressure
 and current consistent with MaNTA's (pressure_consistency,
-bootstrap_consistency).
+bootstrap_consistency). An append first brings the volume, which drifts over a
+run, back to the start's (desc.volume_stage).
 
 aux_power fixes the plasma and minimises the sources: MaNTA runs with
 SourceScalars, so the heating height -- and, with evolveDensity, the particle
@@ -201,8 +202,12 @@ if bootstrap_consistency and not continue_current:
     eq.current = free_current(eq)
 if desc_cfg["resolution"] is not None or bootstrap_consistency:
     aux_setup.solve_tight(eq, cfg)
-eq_init = eq.copy()
 V0 = eqs[0].compute("V")["V"]
+# before eq_init, so every solve below is on the volume the run is held to. On
+# an append the accepted MaNTA state is left as it was, converged on the volume
+# before: the objective restarts from it, or --resolve brings it over
+eq, _ = aux_setup.volume_stage(eq, V0, cfg)
+eq_init = eq.copy()
 
 yancc_wrapper = yancc_data.from_eq(
     yancc_rho, eq=eq_init, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
@@ -777,17 +782,7 @@ objective_history = ObjectiveHistory(objectives[-1])
 # accepted; return that value instead of running MaNTA a second time
 manta_primal_cache = PrimalCache(objectives[-1])
 
-R_modes = np.vstack(
-    (
-        [0, 0, 0],
-        eq.surface.R_basis.modes[
-            np.max(np.abs(eq.surface.R_basis.modes), 1) > free_modes, :
-        ],
-    )
-)
-Z_modes = eq.surface.Z_basis.modes[
-    np.max(np.abs(eq.surface.Z_basis.modes), 1) > free_modes, :
-]
+R_modes, Z_modes = aux_setup.fixed_boundary_modes(eq, free_modes)
 
 constraints = [
     ForceBalance(eq=eq),

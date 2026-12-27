@@ -193,6 +193,13 @@ BASE = {
         "initial_trust_radius": None,
         # the equilibrium sub-solves; the initial re-solve uses maxiter 500
         "tight_solve": dict(ftol=1e-8, xtol=1e-8, gtol=1e-8, maxiter=100),
+        # before anything uses the starting equilibrium, bring its volume back
+        # to the family's first equilibrium's, moving only the free boundary
+        # modes. The optimisation holds the volume with a penalty, so it
+        # drifts, and further with every appended stage (-0.85% after
+        # eq_aux_itg_mdke's four). Skipped within "tol" (relative), as a fresh
+        # start is
+        "volume_stage": {"enabled": True, "tol": 1e-4, "max_it": 10},
     },
     # the starting boundary when neither eq_in nor append gives one. "model"
     # picks the shape, which reads its own parameters below; M, N, Psi, a and B
@@ -698,6 +705,9 @@ def _check(cfg):
         raise ValueError(
             f"objective.manta_chunk_fraction {o['manta_chunk_fraction']!r}: in (0, 1]"
         )
+    vs = cfg["desc"]["volume_stage"]
+    if not (vs["tol"] > 0 and vs["max_it"] >= 1):
+        raise ValueError(f"desc.volume_stage {vs!r}: tol > 0 and max_it >= 1")
     if not 0 <= cfg["bootstrap_consistency"]["rho_min"] < cfg["grid"]["rho_upper"]:
         raise ValueError(
             f"bootstrap_consistency.rho_min "

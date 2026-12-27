@@ -225,7 +225,7 @@ def optimiser_start(eq0, cfg, points):
     """The equilibrium a fresh desc-optimize.py run starts its MaNTA solves
     from, rebuilt from the family's first member: the zero pressure on the
     physics nodes, desc.resolution, the free current under bootstrap
-    consistency, and the tight solve when either applies. The saved
+    consistency, the tight solve when either applies, and the volume stage. The saved
     family's first member is the equilibrium before all of that (loosely
     solved, at the surface's own resolution), so analysing it directly gives
     a geometry the optimiser never saw. Mirrors desc-optimize.py's
@@ -244,7 +244,8 @@ def optimiser_start(eq0, cfg, points):
         eq.current = free_current(eq)
     if cfg["desc"]["resolution"] is not None or bootstrap:
         solve_tight(eq, cfg)
-    return eq
+    # nothing to do unless desc.resolution truncated eq0's boundary
+    return volume_stage(eq, eq0.compute("V")["V"], cfg)[0]
 
 
 def solve_tight(eq, cfg):
@@ -255,6 +256,77 @@ def solve_tight(eq, cfg):
         verbose=1,
         **{**cfg["desc"]["tight_solve"], "maxiter": 500},
     )
+
+
+def fixed_boundary_modes(eq, free_modes):
+    """(R modes, Z modes) of the boundary held fixed: the major radius, and
+    every mode with max(|m|, |n|) above free_modes."""
+    R, Z = eq.surface.R_basis.modes, eq.surface.Z_basis.modes
+    return (
+        np.vstack(([0, 0, 0], R[np.max(np.abs(R), 1) > free_modes, :])),
+        Z[np.max(np.abs(Z), 1) > free_modes, :],
+    )
+
+
+def volume_stage(eq, V0, cfg):
+    """(equilibrium, moved): eq with its volume brought to within
+    desc.volume_stage.tol of V0 by an optimisation of the volume alone, in the
+    optimisation's own free boundary modes and at eq's profiles and flux. The
+    volume is one number, so the least-squares step is the smallest change of
+    the (scaled) boundary that does it. eq itself, and False, when the stage is
+    off or the volume is there already."""
+    from desc.objectives import (
+        FixBoundaryR,
+        FixBoundaryZ,
+        FixCurrent,
+        FixPressure,
+        FixPsi,
+        ForceBalance,
+        ObjectiveFunction,
+        Volume,
+    )
+
+    vs, d = cfg["desc"]["volume_stage"], cfg["desc"]
+    if not vs["enabled"]:
+        return eq, False
+
+    def error(e):
+        return float(e.compute("V")["V"]) / float(V0) - 1
+
+    before = error(eq)
+    if abs(before) <= vs["tol"]:
+        print(f"volume stage: V / V0 - 1 = {before:.2e}, nothing to do")
+        return eq, False
+    R_modes, Z_modes = fixed_boundary_modes(eq, d["free_modes"])
+    new, _ = eq.optimize(
+        objective=ObjectiveFunction(Volume(eq=eq, target=V0)),
+        constraints=[
+            ForceBalance(eq=eq),
+            FixCurrent(eq=eq),
+            FixPressure(eq=eq),
+            FixPsi(eq=eq),
+            FixBoundaryR(eq=eq, modes=R_modes),
+            FixBoundaryZ(eq=eq, modes=Z_modes),
+        ],
+        optimizer="proximal-lsq-exact",
+        x_scale="ess",
+        maxiter=vs["max_it"],
+        # the volume is all there is to converge, and it is checked below
+        ftol=0,
+        xtol=0,
+        gtol=1e-8,
+        options={"solve_options": d["tight_solve"]},
+        verbose=1,
+        copy=True,
+    )
+    after = error(new)
+    print(f"volume stage: V / V0 - 1 = {before:.2e} -> {after:.2e}")
+    if not abs(after) <= vs["tol"]:
+        raise RuntimeError(
+            f"volume stage: V / V0 - 1 = {after:.2e} is not within "
+            f"{vs['tol']:g} after {vs['max_it']} iterations"
+        )
+    return new, True
 
 
 def effective_ripple(eq, rho):
