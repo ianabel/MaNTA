@@ -626,19 +626,27 @@ The solver holds the answer as a **cache, not as unknowns**:
   The restart file is written at the state, time and grid of the last slice,
   and the two writes share one call.
 
-* **A failed output never fails the run.** If ``OutputGeometry`` throws, the
-  slice's geometry is written as the netCDF fill value, the model, the time
-  and the message are reported, and the run carries on and finishes -- the
-  same bargain ``finishRun`` makes for the adjoint and ``writeBeforeFailing``
-  makes for the failure paths. The solution is not optional; the output is.
-  A model that cannot serve the output grid costs its user fill values in one
-  group of one file, not a solve.
+* **A failed output ends the run.** If ``OutputGeometry`` throws, the throw
+  reaches the caller with the model's own message. A physics case is handed the
+  config file and chose the model it couples to, so a request the model cannot
+  serve is a configuration error, not a runtime surprise to paper over.
 
-  The guard covers the *model's* slots. A case's own ``writeDiagnostics`` reads
-  geometry at the output points too, through the pointwise provider it is
-  handed, and a refusal there is the case's own error and still ends the run.
-  That is the reason the output grid is announced at all: a source that honours
-  the plan has no occasion to refuse.
+  An earlier version of this wrote the netCDF fill value and carried on. That
+  was reversed: a fill value a case's own formula consumes becomes *finite*
+  garbage with nothing marking it, and nothing set a ``_FillValue`` attribute
+  on the variable, so a reader saw :math:`9.97\times10^{36}` as an ordinary
+  float rather than as missing data.
+
+  **Refuse at setup, not at the first slice.** The geometry plan announces the
+  output points before any solve (:ref:`geometry-plans`), so a model that knows
+  it cannot serve them should say so from ``prepareGeometry``, where the
+  message can name the points and no time has been spent on a solve whose
+  output cannot be written.
+
+  A case's own ``writeDiagnostics`` reads geometry at the output points too,
+  through the pointwise provider it is handed, and a refusal there ends the run
+  in the same way. That is the reason the output grid is announced at all: a
+  source that honours the plan has no occasion to refuse.
 * **No adjoint** is solved through it, and a run asking for one -- or for the
   ``"Objective"`` steady test, which needs one -- is refused. A gradient with
   the field frozen would be wrong by the field's share: a third of the

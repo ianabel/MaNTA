@@ -10,7 +10,6 @@
 // "no value here". Named so that the one place MaNTA writes it deliberately --
 // a geometry source that could not serve the output grid -- says what it means
 // without every caller reaching for the C header.
-inline constexpr double NetCDFDoubleFill = NC_FILL_DOUBLE;
 
 #include "gridStructures.hpp"
 

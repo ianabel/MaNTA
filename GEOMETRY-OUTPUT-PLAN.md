@@ -12,6 +12,16 @@ conditions the design had wrong in the direction that costs a model work for
 nothing. The arithmetic in the sections below was unmeasured when written and is
 left as it was.
 
+**One thing it built has since been reverted (2026-12-27).** The fill-value
+guard of §6 -- a failed `OutputGeometry` writing `NetCDFDoubleFill`, warning
+once and letting the run finish -- is gone, with its failure counter and its
+run-summary line, and its test is inverted. A refusal ends the run. Ian reversed
+the bargain on 2026-12-26 (`GEOMETRY-IO-PLAN.md` §10.5): a fill value a case's
+own formula consumes becomes *finite* garbage with nothing marking it, and
+nothing set a `_FillValue` attribute, so a reader saw `9.96921e36` as an
+ordinary float. The sections below are left as they were written -- they are the
+record of what was built, not of what is there now.
+
 **Goal:** MaNTA announces every point it will ask geometry at before it asks,
 and the output path asks through a hook a model can serve from a snapshot, for
 the slots that are wanted. Then a coupled MEQ run can write a file.
@@ -21,7 +31,8 @@ the slots that are wanted. Then a coupled MEQ run can write a file.
 `prepareGeometry` in `initialize()`'s unconditional part before the first
 `Solve`; `OutputGeometry` on both models, whose defaults are today's behaviour;
 `FieldSlot::output` and `GeometryOutputSlots` for choosing what is written; and
-a guard that turns a failed output into fill values and a warning.
+a guard that turns a failed output into fill values and a warning (**reverted;
+see the note above**).
 
 **Design:** `GEOMETRY-IO-PLAN.md`, D1 and D2, which this executes — **with the
 amendments in §1 below, which are not optional reading.** That file's §5 lists
