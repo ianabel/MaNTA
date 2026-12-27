@@ -49,6 +49,7 @@ from config import rescale_config, field_norm_from_eq
 from yancc_wrapper import yancc_data
 
 import matplotlib.pyplot as plt
+import paper_style
 from desc.plotting import plot_boozer_surface, plot_boundaries, plot_qs_error, plot_1d
 from desc.plotting import plot_comparison
 from desc.objectives import (
@@ -697,8 +698,9 @@ fig.savefig("figs/" + eq_name + "final_boozer_surface.png")
 fig, ax = plot_qs_error(eqfam[-1])
 fig.savefig("figs/" + eq_name + "final_qs_error.png")
 
-fig, ax = plot_1d(eq_init, "iota", color="r", label="initial")
-plot_1d(eq, "iota", ax=ax, color="b", label="final")
+fig, ax = plot_1d(eq_init, "iota", label="Initial", **paper_style.INITIAL)
+plot_1d(eq, "iota", ax=ax, label="Optimized", **paper_style.WITH_NC)
+ax.set_ylabel(r"$\iota(\rho)$")  # DESC's has iota's empty units, "()"
 fig.savefig("figs/" + eq_name + "iota.pdf", dpi=500)
 
 fig, ax = plot_history(W_all, W_runs, "stored energy $G$")

@@ -2,14 +2,18 @@
 Script for putting together plots of equilibria
 """
 
+import os
+import sys
+
 import numpy as np
 import matplotlib.pyplot as plt
 import paper_style
+
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import aux_setup
 import desc
 import desc.io
 import desc.plotting
-from desc.grid import LinearGrid
-from desc.integrals import Bounce2D
 from desc.plotting import plot_boozer_surface, plot_boundaries, plot_qs_error, plot_1d
 from desc import set_device
 
@@ -63,18 +67,7 @@ if row_titles is not None:
 
 
 def plot_effective_ripple(eq, c, label, linespecs, **marker):
-    grid = LinearGrid(rho=rho, M=eq.M_grid, N=eq.N_grid, NFP=eq.NFP, sym=False)
-    field_period_transits = 32
-    data = eq.compute(
-        "effective ripple",
-        grid,
-        angle=Bounce2D.angle(eq, X=16, Y=16, rho=rho),
-        field_period_transits=field_period_transits,
-        num_well=3 * field_period_transits,
-        num_quad=16,
-        num_pitch=15,
-    )
-    eps = grid.compress(data["effective ripple"])
+    eps = aux_setup.effective_ripple(eq, rho)
     ax_ripple.semilogy(rho, eps, color=c, label=label, linestyle=linespecs, **marker)
 
 
@@ -100,7 +93,10 @@ for eq_name, ax, c, marker in zip(eq_names, ax_lists, colors, markers):
         },
         **paper_style.boundaries(c),
     )
-    plot_boozer_surface(eqs[-1], rho=0.4, fieldlines=4, ax=ax[1], fill=True)
+    paper_style.final_on_top(ax[0], c)
+    plot_boozer_surface(
+        eqs[-1], rho=0.4, fieldlines=4, ax=ax[1], fill=False, ncontours=20
+    )
 
 
 # fig.tight_layout()
@@ -112,8 +108,7 @@ eq_qh = desc.examples.get("precise_QH")
 plot_effective_ripple(eq_qh, colors[-1], "Precise QH", "-")
 
 ax_ripple.legend()
-ax_ripple.set_ylabel(r"$\epsilon_{eff}$")
-ax_ripple.set_xlabel(r"\rho")
+paper_style.ripple_axes(ax_ripple)
 
 fig.savefig("figs/" + output_name + "_fields.pdf", dpi=500)
 fig_ripple.savefig("figs/" + output_name + "_ripple.pdf", dpi=500)

@@ -257,6 +257,28 @@ def solve_tight(eq, cfg):
     )
 
 
+def effective_ripple(eq, rho):
+    """eps_eff on the surfaces `rho` (> 0), for a plot. The bounce integrals'
+    settings are desc-optimize.py's EffectiveRipple objective's; on the
+    eq_aux_itg_test optimum they are within 2% of twice the resolution."""
+    from desc.grid import LinearGrid
+    from desc.integrals import Bounce2D
+
+    rho = np.asarray(rho, dtype=float)
+    grid = LinearGrid(rho=rho, M=eq.M_grid, N=eq.N_grid, NFP=eq.NFP, sym=False)
+    data = eq.compute(
+        "effective ripple",
+        grid,
+        angle=Bounce2D.angle(eq, X=16, Y=32, rho=rho),
+        field_period_transits=20,
+        num_well=60,
+        num_quad=32,
+        num_pitch=31,
+        surf_batch_size=1,
+    )
+    return np.asarray(grid.compress(data["effective ripple"]))
+
+
 def ramp_solve(cfg, st_config, nodes, make_transport, start=None):
     """The first MaNTA solve, from the initial profile, writing the accepted
     restart. Returns the transport object of the last rung.

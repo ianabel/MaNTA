@@ -54,6 +54,7 @@ the run's other outputs.
 
 import json
 import os
+import sys
 
 import base_config
 
@@ -92,6 +93,10 @@ from consistency import (
 import aux_setup
 from yancc_wrapper import yancc_data
 import matplotlib.pyplot as plt
+
+# appended, so that nothing in paper/ shadows a module here
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "paper"))
+import paper_style
 from desc.profiles import PowerSeriesProfile, SplineProfile
 from desc.plotting import plot_boozer_surface, plot_boundaries, plot_qs_error, plot_1d
 from desc.plotting import plot_comparison
@@ -830,18 +835,41 @@ if jax.process_index() == 0:
     eqs.save(eq_name + "_all_equilibria.h5")
 
     os.makedirs("figs", exist_ok=True)
+    paper_style.use()
+    final_style = paper_style.final(cfg)
     fig, ax = plot_comparison(eqs=[eqs[0], eq], labels=["Initial", "optimized"])
     fig.savefig("figs/" + eq_name + "final_comparison.png")
-    fig, ax = plot_boundaries(eqs=[eqs[0], eq], labels=["Initial", "optimized"])
+    fig, ax = plot_boundaries(
+        eqs=[eqs[0], eq],
+        labels=["Initial", "optimized"],
+        **paper_style.boundaries(final_style["color"]),
+    )
+    paper_style.final_on_top(ax, final_style["color"])
     fig.savefig("figs/" + eq_name + "final_comparison_boundary.png")
     fig, ax = plot_boozer_surface(eqfam[-1], fieldlines=8)
     fig.savefig("figs/" + eq_name + "final_boozer_surface.png")
     fig, ax = plot_qs_error(eqfam[-1])
     fig.savefig("figs/" + eq_name + "final_qs_error.png")
-    fig, ax = plot_1d(eq_init, "iota", color="r", label="initial")
-    plot_1d(eq, "iota", ax=ax, color="b", label="final")
+    lw = paper_style.LINE_WIDTH
+    fig, ax = plot_1d(eq_init, "iota", label="Initial", lw=lw, **paper_style.INITIAL)
+    plot_1d(eq, "iota", ax=ax, label="Optimized", lw=lw, **final_style)
+    ax.set_ylabel(r"$\iota(\rho)$")  # DESC's has iota's empty units, "()"
     fig.savefig("figs/" + eq_name + "iota.pdf", dpi=500)
 
     fig, ax = plot_history(r_all, r_runs, f"{'1 / ' if maximise else ''}{label} $G$")
     fig.savefig("figs/" + eq_name + f"{spec['function']}_history.png", dpi=200)
+
+    # last: the only plot that costs anything, and the rest are saved by now
+    rho_ripple = np.linspace(0.05, 1.0, 20)
+    fig, ax = plt.subplots()
+    for _eq, name, style in (
+        (eq_init, "Initial", paper_style.INITIAL),
+        (eq, "Optimized", final_style),
+    ):
+        eps = aux_setup.effective_ripple(_eq, rho_ripple)
+        ax.semilogy(rho_ripple, eps, label=name, **style)
+    paper_style.ripple_axes(ax)
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig("figs/" + eq_name + "ripple.pdf", dpi=500)
     plt.show()

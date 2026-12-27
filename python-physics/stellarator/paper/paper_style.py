@@ -50,12 +50,37 @@ def final(cfg):
 
 def boundaries(color):
     """desc.plotting.plot_boundaries keywords for [initial, final], the final one
-    in `color`."""
-    return {
-        "color": [INITIAL["color"], color],
-        "ls": [INITIAL["ls"], "-"],
-        "lw": LINE_WIDTH,
-    }
+    in `color`. Both solid: dashes are hard to follow where the cross-sections
+    overlap."""
+    return {"color": [INITIAL["color"], color], "ls": "-", "lw": LINE_WIDTH}
+
+
+def final_on_top(ax, color):
+    """Lift what plot_boundaries drew in `color` above the initial equilibrium.
+    The outlines are in order already, but matplotlib puts every axis marker, the
+    final equilibrium's too, under every line."""
+    from matplotlib.colors import same_color
+
+    for line in ax.lines:
+        if same_color(line.get_color(), color):
+            line.set_zorder(3)
+    for points in ax.collections:
+        if same_color(points.get_facecolor()[0], color):
+            points.set_zorder(4)
+
+
+# the effective ripple below which neoclassical losses are usually called acceptable
+RIPPLE_THRESHOLD = 1e-2
+
+
+def ripple_axes(ax):
+    """Labels for eps_eff against rho on a log axis, and RIPPLE_THRESHOLD marked
+    and kept in view. Call it once the curves are drawn."""
+    ax.axhline(RIPPLE_THRESHOLD, color="0.4", ls=":", lw=1.0, zorder=0)
+    lo, hi = ax.get_ylim()
+    ax.set_ylim(min(lo, 0.5 * RIPPLE_THRESHOLD), max(hi, 2 * RIPPLE_THRESHOLD))
+    ax.set_xlabel(r"$\rho$")
+    ax.set_ylabel(r"$\epsilon_\mathrm{eff}(\rho)$")
 
 
 def use(font_size=10):
