@@ -1197,6 +1197,60 @@ from each plan in ``prepareEvaluation`` (for the autodiff cases, in
 ``AutodiffTransportSystem``'s). ``RebuildPhysicsOnRegrid`` is for cases outside the
 tree that predate plans.
 
+Declared outputs
+----------------
+
+A case **declares** the derived quantities it wants written and **returns**
+their values; MaNTA owns the file. Declare them in the spec and write one hook:
+
+.. code-block:: cpp
+
+   SystemSpec{
+       .variables = { ... },
+       .outputs = {{"n", "density", "m^-3"},
+                   {"p", "pressure", "Pa"}},
+   }
+
+   void ComputeOutputs(MatrixRef out, GlobalState const &states,
+                       std::vector<Position> const &points, Time t) const override
+   {
+       for (Eigen::Index j = 0; j < out.cols(); ++j)
+       {
+           const State s = states[j];
+           out(0, j) = s.u(0) / s.geom()(0);   // row 0 is the first declared output
+           out(1, j) = s.u(1);
+       }
+   }
+
+``out`` is ``(outputs.size(), points.size())`` and arrives zeroed, row *o* being
+the *o*'th declared output and column *j* the value at ``points[j]``. The
+points are the output grid — the same ``x`` the solution profiles are written
+on, from ``OutputPoints``.
+
+``states`` is the solution at those points **as the physics would see it**:
+:math:`u^*` under the superconvergent scheme, since that is what the flux
+reads; the ``NonNegative`` clamp applied, as at the physics nodes; and the
+**geometry rows filled**, so an output may be a function of the metric a field
+or equilibrium model supplies. ``State::sigma`` is the physical flux here, as in
+every other hook, not the stored negated one.
+
+The outputs go into one netCDF group, ``Outputs`` by default and renamable with
+``SystemSpec::outputGroup``; profiles are on ``(t, x)``. They are written at
+every slice — the ``t0`` slice, each output time, a steady solve's slice, and a
+failure path that writes before giving up. They are **not** written into the
+restart file: they are functions of the state, which the restart file carries,
+so a restarted run computes its first slice from the file's state.
+
+The call is batched, one per written slice, and announced in the evaluation
+plan as ``EvaluationKind::Output`` — so a case that compiles per batch shape
+knows the shape in advance. Changing only the number of output points is
+**not** a regrid: a ``Fixed`` case is refused a new mesh or a new degree, but
+not more output points, because nothing it compiled for the residual depends on
+where a slice is written.
+
+A case that declares no outputs is never called, has no group in its file, and
+has the evaluation plan it had before.
+
 Diagnostics
 -----------
 
@@ -1206,6 +1260,11 @@ units come from the spec and need no hooks. The ``t`` ``writeDiagnostics`` is
 handed is the time the state was solved at, which is the slice's stamp except
 in a steady solve: its answer is stamped ``1`` and evaluated at ``t_initial``
 (:ref:`steady-state-solver`).
+
+They remain for a C++ case that wants raw ``NetCDFIO`` access. Prefer declared
+outputs for anything that is a profile: the hook above is the one a Python or
+``manta.jax`` case can also write, because it hands back values rather than
+taking a file handle.
 
 Registration
 ------------

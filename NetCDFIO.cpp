@@ -220,11 +220,22 @@ void NetCDFIO::StoreGridInfo(const Grid &grid, unsigned int k)
 void SystemSolver::initialiseNetCDF(std::string const &NetcdfOutputFile, size_t nOut)
 {
 	nc_output.Open(NetcdfOutputFile);
-	std::vector<double> gridpoints(nOut);
-	for (unsigned int i = 0; i < nOut; ++i)
-		gridpoints[i] = grid.lowerBoundary() + i * (grid.upperBoundary() - grid.lowerBoundary()) / (nOut - 1);
-
-	nc_output.SetOutputGrid(gridpoints);
+	// outputGridFor is the one authority on these points, shared with the
+	// evaluation plan's Output site and the geometry plan's AtOutput set, so a
+	// point announced to a case or a source is the point it is asked at. Its
+	// nOut argument is the member, which is what `nOut` here already was:
+	// Solver.cpp passes it in.
+	//
+	// The argument says the same thing as the member -- Solver.cpp passes the
+	// member in -- and now that the grid is built from the member, a caller
+	// that disagreed would get a file whose points were not the announced
+	// ones, silently. Checked rather than trusted.
+	if (static_cast<int>(nOut) != this->nOut)
+		throw std::logic_error("initialiseNetCDF was given " + std::to_string(nOut) +
+							   " output points but the solver is configured for " +
+							   std::to_string(this->nOut) +
+							   "; the announced output grid is built from the latter");
+	nc_output.SetOutputGrid(outputGridFor(grid));
 
 	nc_output.StoreGridInfo(grid, k);
 
@@ -266,6 +277,7 @@ void SystemSolver::initialiseNetCDF(std::string const &NetcdfOutputFile, size_t 
 	// nothing in the time loop moves it, so the two are the same here -- but t is
 	// what the rest of this function's state was built at.
 	initialiseFieldOutput(nc_output, t);
+	initialiseDeclaredOutputs(nc_output, t);
 
 	const ScopedOutputSlice slice(problem, nc_output.OutputGrid(), t);
 	problem->initialiseDiagnosticsAt(y, dydt, t, nc_output);
@@ -321,11 +333,15 @@ void SystemSolver::initialiseFieldOutput(NetCDFIO &file, Time tEval)
 
 	if (!writeGeometry)
 		return;
+	// G's rows are outputGeometrySlotsWanted(), which is geometryOutputSlots
+	// itself unless the case declares outputs -- see the declaration. So the
+	// row a slot is on is looked up rather than assumed to be r.
 	Matrix const &G = geometryForOutput(y, tEval, file.OutputGrid());
+	const std::vector<Index> wanted = outputGeometrySlotsWanted();
 	for (size_t r = 0; r < geometryOutputSlots.size(); ++r)
 	{
 		FieldSlot const &slot = (*out.geometry)[geometryOutputSlots[r]];
-		const Vector row = G.row(static_cast<Eigen::Index>(r)).transpose();
+		const Vector row = G.row(rowOfOutputSlot(wanted, geometryOutputSlots[r])).transpose();
 		file.AddValues(out.name, slot.name, slot.description, slot.units,
 					   std::vector<double>(row.data(), row.data() + row.size()));
 	}
@@ -347,12 +363,122 @@ void SystemSolver::writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval
 	if (!writeGeometry)
 		return;
 	Matrix const &G = geometryForOutput(y, tEval, file.OutputGrid());
+	const std::vector<Index> wanted = outputGeometrySlotsWanted();
 	for (size_t r = 0; r < geometryOutputSlots.size(); ++r)
 	{
-		const Vector row = G.row(static_cast<Eigen::Index>(r)).transpose();
+		const Vector row = G.row(rowOfOutputSlot(wanted, geometryOutputSlots[r])).transpose();
 		file.AppendValues(name, tIndex, geometry[geometryOutputSlots[r]].name,
 						  std::vector<double>(row.data(), row.data() + row.size()));
 	}
+}
+
+// See the declaration. The state the physics would see at the output points,
+// built the way physicsNodesAt builds the state at the physics nodes and
+// differing from it only in where it is evaluated.
+//
+// GlobalState's shape is (nCells, k) and its column count nCells * (k + 1), so
+// a point set that no cell count divides is given as (points.size(), 0) -- one
+// "cell" a point, with one node each. faceStates does the same thing with
+// k = 1 for the two faces of every cell; the pair of them is why the shape is
+// worth stating here rather than being inferred from the solver's own.
+GlobalState SystemSolver::outputStatesAt(DGSoln const &Y, std::vector<Position> const &points, Time tEval)
+{
+    const Index n = static_cast<Index>(points.size());
+    GlobalState states(n, 0, nVars, nScalars, nAux, nGeom);
+
+    // u* is what the flux reads under the superconvergent scheme, so it is
+    // what an output derived from u should read too. computeUStar is the same
+    // call initialiseNetCDF and WriteTimeslice already make before writing, and
+    // it is idempotent at a given state.
+    if (superconvergent)
+        postprocessor->computeUStar(Y);
+
+    for (Index j = 0; j < n; ++j)
+    {
+        const Position x = points[static_cast<size_t>(j)];
+        State s(nVars, nScalars, nAux, nGeom);
+        for (Index v = 0; v < nVars; ++v)
+        {
+            s.u(v) = superconvergent ? postprocessor->uStar(v)(x) : Y.u(v)(x);
+            s.q(v) = Y.q(v)(x);
+            // The *physical* flux, as every other physics hook is handed:
+            // DGSoln::sigma is the stored, negated one. See the sign
+            // convention in docs/formulation.rst.
+            s.sigma(v) = -Y.sigma(v)(x);
+        }
+        for (Index a = 0; a < nAux; ++a)
+            s.phi(a) = Y.Aux(a)(x);
+        for (Index c = 0; c < nScalars; ++c)
+            s.scalars()(c) = Y.Scalar(c);
+        states.setWithState(j, s);
+    }
+
+    // The NonNegative clamp, as at the physics nodes. Written out rather than
+    // through clampForPhysics because that takes a PhysicsNodes, whose
+    // `clamped` list exists to zero Jacobian entries; nothing here is
+    // differentiated, so there is nothing to record.
+    if (!clampedVars.empty())
+    {
+        Matrix &u = states.Variable();
+        for (Index v : clampedVars)
+            for (Index c = 0; c < u.cols(); ++c)
+                u(v, c) = std::max(u(v, c), 0.0);
+    }
+
+    if (nGeom > 0)
+        states.GeometryMatrix() = geometryForOutput(Y, tEval, points);
+
+    return states;
+}
+
+// See the declaration. One ComputeOutputs call, on the state above.
+Matrix SystemSolver::computeDeclaredOutputs(DGSoln const &Y, std::vector<Position> const &points, Time tEval)
+{
+    const Index nOutputs = problem->numOutputs();
+    if (nOutputs == 0 || points.empty())
+        return Matrix(0, 0);
+
+    const GlobalState states = outputStatesAt(Y, points, tEval);
+    Matrix out = Matrix::Zero(nOutputs, static_cast<Index>(points.size()));
+    problem->ComputeOutputs(out, states, points, tEval);
+    return out;
+}
+
+void SystemSolver::initialiseDeclaredOutputs(NetCDFIO &file, Time tEval)
+{
+    if (problem->numOutputs() == 0)
+        return;
+    std::vector<Position> const &points = file.OutputGrid();
+    if (points.empty())
+        return;
+
+    const Matrix values = computeDeclaredOutputs(y, points, tEval);
+    file.AddGroup(problem->outputGroupName(), "Derived quantities the physics case declares");
+    auto const &outputs = problem->outputs();
+    for (Index o = 0; o < static_cast<Index>(outputs.size()); ++o)
+    {
+        const Vector row = values.row(o).transpose();
+        file.AddValues(problem->outputGroupName(), outputs[o].name, outputs[o].description,
+                       outputs[o].units, std::vector<double>(row.data(), row.data() + row.size()));
+    }
+}
+
+void SystemSolver::writeDeclaredOutputs(NetCDFIO &file, size_t tIndex, Time tEval)
+{
+    if (problem->numOutputs() == 0)
+        return;
+    std::vector<Position> const &points = file.OutputGrid();
+    if (points.empty())
+        return;
+
+    const Matrix values = computeDeclaredOutputs(y, points, tEval);
+    auto const &outputs = problem->outputs();
+    for (Index o = 0; o < static_cast<Index>(outputs.size()); ++o)
+    {
+        const Vector row = values.row(o).transpose();
+        file.AppendValues(problem->outputGroupName(), tIndex, outputs[o].name,
+                          std::vector<double>(row.data(), row.data() + row.size()));
+    }
 }
 
 void SystemSolver::WriteTimeslice(double tLabel, Time tEval)
@@ -379,6 +505,7 @@ void SystemSolver::WriteTimeslice(double tLabel, Time tEval)
 		nc_output.AppendToTimeSeries(problem->getScalarName(i), y.Scalar(i), tIndex);
 
 	writeFieldTimeslice(nc_output, tIndex, tEval);
+	writeDeclaredOutputs(nc_output, tIndex, tEval);
 
 	const ScopedOutputSlice slice(problem, nc_output.OutputGrid(), tEval);
 	problem->writeDiagnostics(y, dydt, tEval, nc_output, tIndex);

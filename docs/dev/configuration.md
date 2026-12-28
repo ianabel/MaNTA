@@ -99,6 +99,35 @@ That is pinned by `test_output_filename_keeps_only_the_basename`, which records
 it as behaviour to change deliberately rather than by accident. An explicit
 `RestartFile` is *not* filtered that way and is opened as given.
 
+**A case's declared outputs are a group MaNTA writes, not a hook that writes.**
+`SystemSpec::outputs` names them and `TransportSystem::ComputeOutputs` returns
+their values at the output grid; `NetCDFIO.cpp`'s `initialiseDeclaredOutputs`
+and `writeDeclaredOutputs` do the writing, beside the field group and under the
+same guards. Three things about them are load-bearing:
+
+* **The state the hook is handed is built by the solver** (`outputStatesAt`),
+  the way `physicsNodesAt` builds the state at the physics nodes and differing
+  only in where it is evaluated: u\* under the superconvergent scheme, the
+  `NonNegative` clamp applied, the geometry rows filled, and `State::sigma` the
+  *physical* flux rather than the stored negated one.
+* **The geometry at the output points is asked for once.** With outputs
+  declared, `geometryForOutput` computes *every* slot rather than the file's
+  chosen ones (`outputGeometrySlotsWanted`), because an output may read any of
+  them, and the field group selects its rows out of the same matrix
+  (`rowOfOutputSlot`). With no outputs declared it is what it was, which is
+  what keeps `write_geometry_off_asks_nothing_for_output` true.
+* **`outputGridFor` is the one authority on the points.** The evaluation plan's
+  `Output` site, the geometry plan's `AtOutput` set and `SetOutputGrid` all
+  take them from it. Three copies of the arithmetic is how a case gets
+  announced one set of points and asked at another — the lesson
+  `DGSoln::getDoF()` is in CLAUDE.md for. `initialiseNetCDF` still takes an
+  `nOut` argument, and now checks it against the member rather than using it.
+
+They are not written into the restart file: they are functions of the state it
+carries, so a restarted run recomputes its first slice
+(`a_restarted_run_writes_the_outputs_of_its_file_state`, which measures 0
+against 0.19 for a cold start).
+
 **Not every `.nc` in the tree is output.** `clean_data` sweeps generated data
 from the directories listed in `cmake/MantaCleanData.cmake`, sparing
 `*.ref.nc` / `*.ref.dat`.

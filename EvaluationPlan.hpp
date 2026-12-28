@@ -72,6 +72,8 @@ enum class EvaluationKind
     BoundaryRows,      // addBoundaryRows() and applyBoundaryRowJacobian(): the rows of a
                        // general end that the case supplies, and their derivatives, at
                        // that end's face
+    Output,            // ComputeOutputs(): the case's declared outputs, at the output
+                       // grid's points with their geometry, once per written slice
 };
 
 /// Which TransportSystem entry point receives the points.
@@ -88,6 +90,7 @@ enum class EvaluationEntry
     BoundaryRows,                 // BoundaryRows, dBoundaryRows or dBoundaryRows_dt: one
                                   // call per end, at each point of `points`, which are
                                   // boundary faces; not batched
+    ComputeOutputs,               // batched; `points` is the output grid exactly
 };
 
 /// When the evaluation happens. A cadence, not a count.
@@ -103,6 +106,10 @@ enum class EvaluationCadence
     OncePerSolver,       // the first initialize() of a SystemSolver, at most
     PerObjectiveEstimate, // every objective estimate: the end of each steady solve, or
                           // of each slice of one
+    PerOutput,            // every written slice: t0, each output time, a steady solve's
+                          // slice, and a failure path that writes before it gives up.
+                          // Not a recurring cadence -- it is not bounded by
+                          // MaxPhysicsBatch, and does not enter residualOccupancy
 };
 
 /// One kind of evaluation, through one entry point, at one cadence.
@@ -171,12 +178,21 @@ struct EvaluationPlan
 
     /// Every distinct point set the plan lists, each once, in lexicographic
     /// order: what evaluatesAtTheSamePointsAs compares.
+    ///
+    /// **The Output site is left out**, and is the only site that is. Its
+    /// points are the output grid, which is not where anything is solved: a
+    /// case whose RegridPolicy is Fixed is refused a new mesh or a new degree,
+    /// but not a reconfigure that asks for a different number of output points.
+    /// Nothing a residual compiled for depends on them. The site is still
+    /// listed, still announced, and still counts for `==`, so a case *is* told
+    /// that its output points changed -- it is just not refused for it.
     std::vector<std::vector<Position>> pointSets() const
     {
         std::vector<std::vector<Position>> sets;
         sets.reserve(sites.size());
         for (auto const &s : sites)
-            sets.push_back(s.points);
+            if (s.kind != EvaluationKind::Output)
+                sets.push_back(s.points);
         std::sort(sets.begin(), sets.end());
         sets.erase(std::unique(sets.begin(), sets.end()), sets.end());
         return sets;
@@ -279,6 +295,7 @@ inline char const *toString(EvaluationKind kind)
     case EvaluationKind::MassMatrix: return "MassMatrix";
     case EvaluationKind::DiscretisationEstimate: return "DiscretisationEstimate";
     case EvaluationKind::BoundaryRows: return "BoundaryRows";
+    case EvaluationKind::Output: return "Output";
     }
     return "?";
 }

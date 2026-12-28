@@ -13,6 +13,7 @@
 #include <cstring>
 #include <exception>
 #include <format>
+#include <numeric>
 #include <ostream>
 #include <print>
 
@@ -548,7 +549,7 @@ Matrix const &SystemSolver::geometryForOutput(DGSoln const &Y, Time t,
         std::memcmp(outputGeometryCache.input.data(), Y.data(), n * sizeof(double)) == 0)
         return outputGeometryCache.g;
 
-    std::vector<Index> const &slots = geometryOutputSlots;
+    const std::vector<Index> slots = outputGeometrySlotsWanted();
     Matrix g = Matrix::Zero(static_cast<Eigen::Index>(slots.size()),
                             static_cast<Eigen::Index>(points.size()));
 
@@ -582,6 +583,25 @@ Matrix const &SystemSolver::geometryForOutput(DGSoln const &Y, Time t,
     outputGeometryCache.g = std::move(g);
     outputGeometryCache.valid = true;
     return outputGeometryCache.g;
+}
+
+// See the declaration.
+std::vector<Index> SystemSolver::outputGeometrySlotsWanted() const
+{
+    if (problem->numOutputs() == 0 || nGeom == 0)
+        return geometryOutputSlots;
+    std::vector<Index> all(static_cast<size_t>(nGeom));
+    std::iota(all.begin(), all.end(), Index{0});
+    return all;
+}
+
+Index SystemSolver::rowOfOutputSlot(std::vector<Index> const &wanted, Index slot)
+{
+    auto const it = std::find(wanted.begin(), wanted.end(), slot);
+    if (it == wanted.end())
+        throw std::logic_error("A geometry slot the output file carries was not among the slots "
+                               "computed for it; outputGeometrySlotsWanted must cover them");
+    return static_cast<Index>(it - wanted.begin());
 }
 
 // See the declaration for why this is once per residual rather than once per
@@ -804,6 +824,29 @@ void SystemSolver::subtractA1Times(Vector const &dpsi, N_Vector work) const
 // requires each call to match a site here, so a new evaluation that is not
 // added to this list fails there rather than surprising a case that compiled
 // for the shapes the plan promised.
+// See the declaration. The one authority on where a slice is written, which
+// three callers want and used to spell out for themselves: the geometry plan's
+// AtOutput set, the evaluation plan's Output site, and initialiseNetCDF, whose
+// SetOutputGrid is what the file actually carries. A point announced to a
+// source or a case has to be the point it is later asked at, to the last bit,
+// so the arithmetic lives once -- the lesson DGSoln::getDoF() is in CLAUDE.md
+// for.
+//
+// nOut == 1 gives an empty grid rather than dividing by zero. That is a
+// pre-existing edge of the output path, not a new one: the callers all guarded
+// it, and the guard is now here.
+std::vector<Position> SystemSolver::outputGridFor(Grid const &gridPlan) const
+{
+    if (nOut <= 1)
+        return {};
+    std::vector<Position> points(static_cast<size_t>(nOut));
+    for (int i = 0; i < nOut; ++i)
+        points[static_cast<size_t>(i)] =
+            gridPlan.lowerBoundary() +
+            i * (gridPlan.upperBoundary() - gridPlan.lowerBoundary()) / (nOut - 1);
+    return points;
+}
+
 EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kPlan) const
 {
     using Kind = EvaluationKind;
@@ -1054,6 +1097,17 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     add(Kind::MassMatrix, Entry::Pointwise, Cadence::OncePerSolver, (k + 1) * (k + 1),
         gaussPerCell, gauss);
 
+    // The case's declared outputs, on the output grid, once per written slice.
+    // Listed only when the case declares outputs *and* the run writes, so every
+    // case that declares none has the plan it had before, site for site.
+    //
+    // `perCell` is 0: the output grid is not a per-cell set -- it is a uniform
+    // grid of nOut points over the whole domain, which no cell count divides.
+    // batchSize() reads the whole point set, which is what a case compiles for.
+    if (problem->numOutputs() > 0 && writeOutput && nOut > 1)
+        add(Kind::Output, Entry::ComputeOutputs, Cadence::PerOutput, 1, 0,
+            outputGridFor(grid));
+
     return plan;
 }
 
@@ -1189,15 +1243,8 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
     // nOut == 1 makes no grid at all (the formula divides by nOut - 1), which is
     // a pre-existing edge the output path shares.
     if (writeOutput && nOut > 1)
-    {
-        std::vector<Position> outputGrid(static_cast<size_t>(nOut));
-        for (int i = 0; i < nOut; ++i)
-            outputGrid[static_cast<size_t>(i)] =
-                gridPlan.lowerBoundary() +
-                i * (gridPlan.upperBoundary() - gridPlan.lowerBoundary()) / (nOut - 1);
         add(GeometryCadence::AtOutput, "the output grid: every slice, and the restart file",
-            std::move(outputGrid));
-    }
+            outputGridFor(gridPlan));
 
     return plan;
 }

@@ -1225,6 +1225,12 @@ class SystemSolver
         GeometryPlan geometryPlan() const { return geometryPlanFor(grid, k); }
         GeometryPlan geometryPlanFor(Grid const &grid, unsigned int k) const;
 
+        // Where a slice is written: nOut points spread evenly over the domain.
+        // The one authority on them, shared by the two plans and by the file
+        // itself, so an announced point is the point later asked at bit for
+        // bit. Empty when nOut <= 1, which writes no grid at all.
+        std::vector<Position> outputGridFor(Grid const &grid) const;
+
         void setAdjointProblem(AdjointProblem *ap) { adjointProblem = ap; };
         void runAdjointSolve();
 
@@ -3299,9 +3305,45 @@ class SystemSolver
         // and off the output equilibrium, cached per written state.
         Matrix const &geometryForOutput(DGSoln const &Y, Time t, std::vector<Position> const &points);
 
+        // The solution at the output points, as the physics would see it
+        // there: u* under the superconvergent scheme, the NonNegative clamp
+        // applied, and the geometry rows filled from geometryForOutput. What
+        // ComputeOutputs is handed. Never called for a case that declares no
+        // outputs.
+        GlobalState outputStatesAt(DGSoln const &Y, std::vector<Position> const &points, Time tEval);
+
+        // The declared outputs' values at the output points: (numOutputs(),
+        // points.size()), one ComputeOutputs call. Empty when the case declares
+        // none, which is what the two writers below check.
+        Matrix computeDeclaredOutputs(DGSoln const &Y, std::vector<Position> const &points, Time tEval);
+
+        // The outputs' group and its t0 slice; and a later slice of the same.
+        // Both no-ops for a case that declares no outputs. Not written into the
+        // restart file: the outputs are functions of the state, which the
+        // restart file carries, so a restarted run computes its first slice
+        // from the file's state (GEOMETRY-IO-PLAN.md D4).
+        void initialiseDeclaredOutputs(NetCDFIO &file, Time tEval);
+        void writeDeclaredOutputs(NetCDFIO &file, size_t tIndex, Time tEval);
+
         // Which geometry slots the output file carries, as indices into the
         // model's spec, resolved in initialize() once the model is known.
         std::vector<Index> geometryOutputSlots;
+
+        // Which slots geometryForOutput actually computes, which is not the
+        // same question: the file carries geometryOutputSlots, but a declared
+        // output may read any slot, and ComputeOutputs is handed the whole
+        // geometry. So a case with outputs asks for all of them -- in one call,
+        // out of one cache, with the file's rows selected from the result --
+        // and a case with none asks for exactly what it asked for before.
+        //
+        // That last clause is what keeps the feature inert: with no outputs
+        // declared this is geometryOutputSlots itself, so a run that writes no
+        // geometry still asks a model for nothing
+        // (write_geometry_off_asks_nothing_for_output).
+        std::vector<Index> outputGeometrySlotsWanted() const;
+
+        // Where slot `slot` sits in a row of what the call above asked for.
+        static Index rowOfOutputSlot(std::vector<Index> const &wanted, Index slot);
 
         // The run's override of the spec's own choice, if the configuration
         // made one. Presence is the signal: an empty vector is "none", which is

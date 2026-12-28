@@ -55,6 +55,7 @@ std::string name(EvaluationEntry e)
     case EvaluationEntry::InitialScalarDerivative: return "InitialScalarDerivative";
     case EvaluationEntry::Pointwise: return "Pointwise";
     case EvaluationEntry::BoundaryRows: return "BoundaryRows";
+    case EvaluationEntry::ComputeOutputs: return "ComputeOutputs";
     }
     return "?";
 }

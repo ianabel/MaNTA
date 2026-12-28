@@ -313,6 +313,24 @@ struct AuxSpec
     std::optional<double> maxNewtonStep = std::nullopt;
 };
 
+/// One derived quantity a case declares and the solver writes.
+///
+/// The case says what it wants written and returns the values; MaNTA owns the
+/// file. See GEOMETRY-IO-PLAN.md D4. The alternative -- binding the netCDF
+/// handle into the case's hands -- was rejected there: it makes a JAX case
+/// write files from inside what should be a pure function, and it is why the
+/// existing diagnostics hooks cannot be given to Python at all.
+///
+/// A `Profile` is a value at each output point, written on (t, x). Its value
+/// comes from ComputeOutputs, which is handed the state at those points with
+/// its geometry rows filled -- the state the physics would see there.
+struct OutputSpec
+{
+    std::string name;
+    std::string description;
+    std::string units;
+};
+
 struct SystemSpec
 {
     std::vector<FieldSpec> variables;
@@ -363,6 +381,20 @@ struct SystemSpec
     //
     // Trailing and defaulted for the same reason as `regrid`.
     bool boundaryReadsGeometry = false;
+
+    // Derived quantities the case asks the solver to write, as profiles on the
+    // output grid. Empty in every case that declares none, and then nothing
+    // about the run changes: no plan site is announced, no states are built at
+    // the output points, and no group appears in the file.
+    //
+    // Trailing and defaulted for the same reason as `regrid`.
+    std::vector<OutputSpec> outputs;
+
+    // The netCDF group the outputs go in. A group at the file's root, so it
+    // shares a namespace with the variables' and the field's groups, which
+    // validate() checks. Renamable because "Outputs" is a plausible name for a
+    // case's own variable.
+    std::string outputGroup = "Outputs";
 
     /// Does any variable's source read du/dt?
     ///
@@ -415,12 +447,38 @@ struct SystemSpec
             seen.push_back(name);
         };
 
+        // The outputs live in a group of their own, so their names share a
+        // namespace with each other rather than with the unknowns -- a case
+        // may well want to write an output called after the variable it is
+        // derived from. The group's own name is checked below, against the
+        // groups the variables take.
+        std::vector<std::string> seenOutputs;
+        for (auto const &o : outputs)
+        {
+            if (o.name.empty())
+                throw std::invalid_argument("An output was declared with an empty name");
+            if (std::find(seenOutputs.begin(), seenOutputs.end(), o.name) != seenOutputs.end())
+                throw std::invalid_argument("Duplicate output name '" + o.name + "'");
+            seenOutputs.push_back(o.name);
+        }
+        if (!outputs.empty() && outputGroup.empty())
+            throw std::invalid_argument("Outputs are declared but outputGroup is empty: they need a group to go in");
+
         for (auto const &v : variables)
             check(v.name, "variable");
         for (auto const &s : scalars)
             check(s.name, "scalar");
         for (auto const &a : aux)
             check(a.name, "auxiliary variable");
+
+        // The output group is a group at the file's root, where the variables
+        // and the aux variables already have theirs. netCDF would refuse the
+        // duplicate at the first write -- a run that has already solved -- so
+        // it is refused at construction instead.
+        if (!outputs.empty() && std::find(seen.begin(), seen.end(), outputGroup) != seen.end())
+            throw std::invalid_argument("The output group '" + outputGroup +
+                                        "' has the name of a variable or auxiliary variable, which has a "
+                                        "netCDF group of its own; rename one of them");
 
         // A Mixed end has to constrain a derivative quantity. Rejecting b = d = 0
         // keeps there from being two inequivalent spellings of a Dirichlet
