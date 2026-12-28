@@ -277,6 +277,9 @@ void SystemSolver::initialiseNetCDF(std::string const &NetcdfOutputFile, size_t 
 	// nothing in the time loop moves it, so the two are the same here -- but t is
 	// what the rest of this function's state was built at.
 	initialiseFieldOutput(nc_output, t);
+	// After MaNTA's own writes to the group, so that a name the model tries to
+	// take is refused against what is already there rather than racing it.
+	initialiseModelOutput(nc_output, t);
 	initialiseDeclaredOutputs(nc_output, t);
 
 	const ScopedOutputSlice slice(problem, nc_output.OutputGrid(), t);
@@ -345,6 +348,89 @@ void SystemSolver::initialiseFieldOutput(NetCDFIO &file, Time tEval)
 		file.AddValues(out.name, slot.name, slot.description, slot.units,
 					   std::vector<double>(row.data(), row.data() + row.size()));
 	}
+}
+
+// See the declarations. The model's own group, through its three hooks.
+//
+// The equilibrium handed over is outputEquilibriumAt's -- the state being
+// written, which at an output time is the output cache's and not the last one
+// Solve returned -- so a model's own output and the geometry slots beside it
+// describe one state rather than two. A field model gets psi from the solution
+// vector instead, where it already is.
+bool SystemSolver::modelWritesOutput() const
+{
+	if (equilibriumModel)
+		return equilibriumModel->getSpec().writesOutput;
+	if (fieldModel)
+		return fieldModel->getSpec().writesOutput;
+	return false;
+}
+
+std::vector<std::string> SystemSolver::modelOutputReservedNames() const
+{
+	std::vector<std::string> names;
+	// A FieldModelEquilibrium's spec carries the geometry slots and not the
+	// DOFs, and a run at tier 0 writes no DOFs into the group -- so asking the
+	// attached source for what it declares is also asking what the group holds.
+	if (fieldModel)
+	{
+		for (FieldDOF const &d : fieldModel->getSpec().dofs)
+			names.push_back(d.name);
+		for (FieldSlot const &g : fieldModel->getSpec().geometry)
+			names.push_back(g.name);
+	}
+	else if (equilibriumModel)
+	{
+		for (FieldSlot const &g : equilibriumModel->getSpec().geometry)
+			names.push_back(g.name);
+	}
+	return names;
+}
+
+void SystemSolver::initialiseModelOutput(NetCDFIO &file, Time tEval)
+{
+	if (!modelWritesOutput())
+		return;
+
+	std::string const &name =
+		fieldModel ? fieldModel->getSpec().name : equilibriumModel->getSpec().name;
+	modelOutputWriter = std::make_unique<ModelOutput>(file, name, modelOutputReservedNames());
+
+	const ModelOutput::Scope open(*modelOutputWriter);
+	if (equilibriumModel)
+		equilibriumModel->initialiseOutput(*modelOutputWriter, outputEquilibriumAt(y, tEval), tEval);
+	else
+	{
+		const Vector psi = y.getField();
+		fieldModel->initialiseOutput(*modelOutputWriter, psi, tEval);
+	}
+}
+
+void SystemSolver::writeModelTimeslice(size_t tIndex, Time tEval)
+{
+	if (!modelOutputWriter)
+		return;
+
+	const ModelOutput::Scope open(*modelOutputWriter);
+	if (equilibriumModel)
+		equilibriumModel->writeOutput(*modelOutputWriter, outputEquilibriumAt(y, tEval), tEval, tIndex);
+	else
+	{
+		const Vector psi = y.getField();
+		fieldModel->writeOutput(*modelOutputWriter, psi, tEval, tIndex);
+	}
+}
+
+void SystemSolver::finaliseModelOutput()
+{
+	if (!modelOutputWriter)
+		return;
+
+	const ModelOutput::Scope open(*modelOutputWriter);
+	if (equilibriumModel)
+		equilibriumModel->finaliseOutput(*modelOutputWriter);
+	else
+		fieldModel->finaliseOutput(*modelOutputWriter);
 }
 
 void SystemSolver::writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval)
@@ -505,6 +591,7 @@ void SystemSolver::WriteTimeslice(double tLabel, Time tEval)
 		nc_output.AppendToTimeSeries(problem->getScalarName(i), y.Scalar(i), tIndex);
 
 	writeFieldTimeslice(nc_output, tIndex, tEval);
+	writeModelTimeslice(tIndex, tEval);
 	writeDeclaredOutputs(nc_output, tIndex, tEval);
 
 	const ScopedOutputSlice slice(problem, nc_output.OutputGrid(), tEval);

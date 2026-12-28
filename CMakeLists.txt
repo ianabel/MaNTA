@@ -75,6 +75,7 @@ set(MANTA_CORE_SOURCES
   MaNTA.cpp
   Matrices.cpp
   MeshAdaptation.cpp
+  ModelOutput.cpp
   NetCDFIO.cpp
   ParallelFill.cpp
   PhysicsCases.cpp

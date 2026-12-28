@@ -28,7 +28,12 @@ EquilibriumSpec equilibriumSpecOf(FieldModel const &model, bool differenced)
     return {.geometry = f.geometry,
             .label = f.label,
             .name = f.name,
-            .response = differenced ? EquilibriumResponse::Differenced : EquilibriumResponse::Model};
+            .response = differenced ? EquilibriumResponse::Differenced : EquilibriumResponse::Model,
+            // Carried across: the three output hooks are forwarded, so a field
+            // model that writes its own group writes it whichever tier it is
+            // run at. Left false here, a model run as an equilibrium would
+            // simply stop being asked, with nothing said.
+            .writesOutput = f.writesOutput};
 }
 
 FieldModelState const &asState(Equilibrium const &e)

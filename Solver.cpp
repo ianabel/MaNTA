@@ -78,6 +78,9 @@ void SystemSolver::initialize()
 	outputEquilibriumCache = {};
 	outputGeometryCache = {};
 	outputEquilibriumSolves = 0;
+	// It holds a netCDF group of the last run's closed file. RF_cellwise again:
+	// state a run changes is reset in initialize()'s unconditional part.
+	modelOutputWriter.reset();
 	// RF_cellwise: a run changes this, so a reused solver must not inherit it.
 	equilibriumAdapts = 0;
 	// Tier 1's blocks hold an equilibrium of the last run's; nothing may read
@@ -1588,7 +1591,14 @@ void SystemSolver::finishRun()
 	}
 
 	if (writeOutput)
+	{
 		problem->finaliseDiagnostics(nc_output);
+		// After the case's, and before the file closes: the last chance a model
+		// has to write what it knows only at the end. The writer survives this
+		// call -- it is reset at the next initialize() -- so that a model which
+		// kept it is told so rather than reading freed memory.
+		finaliseModelOutput();
+	}
 	closeOutputFiles();
 
 	if (writeOutput)

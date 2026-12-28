@@ -104,6 +104,18 @@ public:
     // the transport state, so it runs coupled, never as an equilibrium.
     bool readsTransportTimeDerivatives = false;
 
+    /// Whether the model writes anything of its own into its output group
+    /// (FieldModel's initialiseOutput / writeOutput / finaliseOutput).
+    ///
+    /// Declared as data rather than inferred from the override, as
+    /// EquilibriumSpec::writesRestart is and for the same reason: a default
+    /// that writes nothing looks from outside exactly like one that does. It
+    /// buys less here than on EquilibriumSpec -- psi is in the solution vector,
+    /// so a field model's hooks cost nothing to call -- but the two specs are
+    /// read by the same authors, and a flag that existed on one of them would
+    /// be a rule learnt once and then not applied.
+    bool writesOutput = false;
+
     Index nFieldDOF() const { return static_cast<Index>(dofs.size()); }
     Index nGeometry() const { return static_cast<Index>(geometry.size()); }
 

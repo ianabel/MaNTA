@@ -1338,6 +1338,90 @@ and has all three derived by ``jax.grad``, as its other derivatives are; and an
 objective reading ``state.Geometry`` sends its ``dg/d(geometry)`` rows to the
 solver, which contracts them into the field's share of the gradient.
 
+.. _model-own-output:
+
+A model's own output group
+--------------------------
+
+A geometry source already owns a netCDF group: the one named by its spec, which
+carries ``label``, the field DOFs and the geometry slots. Three optional hooks
+let it write anything else of its own into that same group — ``psi(R, Z)`` at
+each slice, a flux-surface table, a convergence history — so that a run leaves
+one file with one time axis rather than two to keep in step by hand.
+
+.. code-block:: cpp
+
+   // EquilibriumModel
+   virtual void initialiseOutput(ModelOutput &out, Equilibrium const &e, Time t);
+   virtual void writeOutput(ModelOutput &out, Equilibrium const &e, Time t, size_t tIndex);
+   virtual void finaliseOutput(ModelOutput &out);
+
+   // FieldModel: the same, with the field unknowns in place of the equilibrium
+   virtual void initialiseOutput(ModelOutput &out, Vector const &psi, Time t);
+   virtual void writeOutput(ModelOutput &out, Vector const &psi, Time t, size_t tIndex);
+   virtual void finaliseOutput(ModelOutput &out);
+
+``initialiseOutput`` declares the dimensions and variables and writes the
+``t0`` slice; ``writeOutput`` writes slice ``tIndex``; ``finaliseOutput`` runs
+once, after the last slice and before the file closes, for whatever is known
+only at the end. ``FieldModelEquilibrium`` forwards all three, so a field model
+run as an equilibrium writes the same group it writes at tier 2: a model's own
+output does not depend on the ``FieldCoupling`` key it is run under.
+
+**A model that implements them must declare** ``writesOutput`` in its spec, or
+they are never called. This is ``writesRestart``'s rule and it is load-bearing
+for the same reason: the hooks are handed the equilibrium at the state being
+written, and on a run with ``WriteGeometry = false`` neither cache is at that
+state, so finding out whether a model had anything to write would itself cost
+an equilibrium solve. A model with nothing to write must not pay it.
+
+``ModelOutput`` writes into that one group and cannot leave it:
+
+.. code-block:: cpp
+
+   out.addDimension("R", R);                 // a dimension of the model's own,
+   out.addDimension("Z", Z);                 //   with its coordinate values
+   out.addVariable("psi_RZ", {"t", "R", "Z"}, "poloidal flux", "Wb");
+   out.put("psi_RZ", values, tIndex);        // values is (|R|, |Z|)
+   out.addVariable("psi_axis", {"t"}, "flux on axis", "Wb");
+   out.put("psi_axis", Matrix::Constant(1, 1, psi0), tIndex);
+   out.addAttribute("code_version", version);
+
+``t`` and ``x`` in a dimension list are the run's own — its time axis and its
+output grid — and any other name must have come from ``addDimension`` first.
+``put`` takes up to two non-time dimensions; ``putTensor`` takes a flat
+row-major buffer and a shape, for any rank. A time index is required exactly
+when the variable has ``t``.
+
+Four things are refused, each naming what collided and where:
+
+* a variable or dimension whose name is one the group already holds — a
+  geometry slot or a field DOF, **whether or not this run writes it**. Which
+  slots are written is configuration (``GeometryOutputSlots``), and a collision
+  reported by only some runs would be worse than one reported by none. Left to
+  netCDF this is an ``NcNameInUse`` naming ``ncGroup.cpp`` and neither the model
+  nor MaNTA, which is what the naming refusals in ``FieldModelSpec::validate``
+  already exist to avoid;
+* ``t`` and ``x`` as new dimension names, and ``description`` and ``label`` as
+  attributes: the run's own and the group's own, and a model that redefined
+  either would be rewriting what the file says about itself;
+* ``t`` anywhere but first in a dimension list, since netCDF grows only its
+  unlimited dimension and only in first position;
+* any use of the writer outside the call it was handed to. It is alive for the
+  length of the run but valid only inside the three hooks, so a model that
+  stashes it and writes at its own convenience is told so rather than writing
+  into a closed file.
+
+The group goes into the slice file and into **neither restart file**. A restart
+carries what reconstructs MaNTA's state and nothing derived, and a model's own
+output is derived; a model with state to carry across a restart writes it
+through ``WriteRestart``, which is a different hook with a different rule.
+
+A model that wants a format netCDF cannot hold still writes its own file. That
+needs no API and remains the fallback — at the cost of two time axes to keep in
+step, a steady solve's label to reproduce, and a restart that knows of only one
+of the two files.
+
 Current restrictions
 --------------------
 
