@@ -6582,8 +6582,9 @@ SystemSolver::ObjectiveEstimate SystemSolver::estimateObjective(Time tEst)
     setJacEvalY(Y, zeroDeriv);
     updateMatricesForJacSolve();
     residual(tEst, Y, zeroDeriv, F);
+    allocateSteadyScratch(); // resScale: a time march has not filled it
+    out.residualNorm = N_VWL2Norm(F, resScale);
     solveJacEq(F, delta);
-
 
     double const *deltaData = N_VGetArrayPointer(delta);
     // The scalars' part of the correction, which an objective reading them sees

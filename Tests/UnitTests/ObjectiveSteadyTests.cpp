@@ -379,8 +379,9 @@ BOOST_AUTO_TEST_CASE(an_objective_solve_spends_newtons_sweeps_and_no_adjoint_sol
 {
     // Newton mode, full Newton: one flux sweep builds sigma from the initial
     // condition, then each iteration evaluates the residual at its iterate and
-    // builds the Jacobian there -- 1 + n flux sweeps and n derivative sweeps,
-    // NewtonStep's budget exactly. The estimate each iteration adds to neither,
+    // builds the Jacobian there, and the reported residual takes one more at the
+    // state returned -- 2 + n flux sweeps and n derivative sweeps, NewtonStep's
+    // budget exactly. The estimate each iteration adds to neither,
     // and solves for nothing: it is the objective's dg dotted with the
     // correction the iteration has already solved for.
     Run run({.relative = {1e-8}}, "objective_sweeps");
@@ -398,9 +399,9 @@ BOOST_AUTO_TEST_CASE(an_objective_solve_spends_newtons_sweeps_and_no_adjoint_sol
     BOOST_TEST((a.outcome == SystemSolver::SteadyOutcome::Converged));
     BOOST_TEST(a.stats.steps == 1);
     BOOST_TEST(a.stats.newtonIters > 2);
-    BOOST_TEST(a.calls / nodes == 1 + a.stats.newtonIters);
+    BOOST_TEST(a.calls / nodes == 2 + a.stats.newtonIters);
     BOOST_TEST(a.derivCalls / nodes == a.stats.newtonIters);
-    BOOST_TEST(a.stats.residualEvals == a.stats.newtonIters);
+    BOOST_TEST(a.stats.residualEvals == 1 + a.stats.newtonIters);
     BOOST_TEST(a.stats.jacBuilds == a.stats.newtonIters);
     BOOST_TEST(a.stats.adjointSolves == 0);
     removeOutput("objective_sweeps");

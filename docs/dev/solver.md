@@ -186,10 +186,14 @@ must therefore name `Residual`, as the ones in `SolverLifecycleTests.cpp` do.
 It is IDA's corrector test,
 `ss * ||J0^-1 F||_WRMS(ewt) <= SteadyStateStepTolerance`, on the undamped Newton
 correction, with `SUNNonlinSol_Newton` as the inner solver because KINSOL has no
-hook for a convergence test of the caller's own. Its budget is `1 + n` flux
+hook for a convergence test of the caller's own. Its budget is `2 + n` flux
 sweeps and `n` derivative sweeps over `n` Newton iterations in `Newton` mode,
-pinned by `a_newton_step_solve_spends_one_flux_and_one_derivative_sweep_per_iteration`;
-no merit evaluation exists to be duplicated. A damped continuation step is a
+pinned by `a_newton_step_solve_spends_one_flux_and_one_derivative_sweep_per_iteration`:
+the initial `sigma`, one per iteration, and `finalResidualNorm()`'s, which
+evaluates `F` at the state returned so that `SteadyStats::residualNorm` is that
+state's and not the last step's starting one. That last sweep is per solve, so
+per slice of a sliced one, and is free when `EstimateObjectiveOnFinish` has just
+evaluated `F` there. The per-step records keep the starting norm. A damped continuation step is a
 single Newton iteration, accepted as it stands (Kelley and Keyes), halved when
 its correction reverses the last one -- the signature of a kink in the flux, which
 no `dt` damps because sigma and q are algebraic -- and only the undamped solve

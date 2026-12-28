@@ -1118,6 +1118,12 @@ still writes the result; ``abandon()``, and any exception out of the block, ends
 it and writes nothing. ``runner.configure(...)`` while a loop is live abandons it
 the same way.
 
+``residual_norm`` is the steady :math:`\|F\|` at the state the slice returned, under
+every ``SteadyStateTest``. The ``NewtonStep`` and ``Objective`` tests accept a step
+without evaluating :math:`F` at its result, so for them it costs one residual a
+slice, or none when the objective estimate is on and has just evaluated it. It is
+``nan`` where the case has no residual at that state.
+
 ``OutOfSteps`` is *returned*, not raised — a budget, ``MaxContinuationSteps`` or
 ``MaxRejectedSteps``, is spent and nothing is wrong. So is ``Stalled``, under the
 objective test, which ends the loop. A genuine ``SolverFailed`` raises, having written the last state it
