@@ -1,7 +1,8 @@
 # The JAX interface: compile each quantity once, evaluate it once
 
-**Status:** built on `docs/jax-interface-design` (2026-11-17), except where
-"What was built" below says otherwise. Written at the user's request after the
+**Status:** built, on `docs/jax-interface-design` (2026-11-17) and, for proposal 5
+and the ahead-of-time half of 6, on 2026-12-28. The one part left out is in "What
+was built" below, with its reason. Written at the user's request after the
 mirror-physics case's compile cost was cut by doing inside the case what this
 document proposes for `manta.jax` itself.
 
@@ -13,8 +14,8 @@ document proposes for `manta.jax` itself.
 | 2. batched scalar coupling | superseded on `main`, see below | `Matrices.cpp`'s `dSources_dScalars_Mat` reads the `Scalars` block of the batched source derivative; `manta.jax` fills it in both forms |
 | 3. scalars as one vector | the vector built; "the physics in hand" not | `scalars.py`: `scalars`, `_scalars_values`, one `jacrev` |
 | 4. jitted initial hooks | built | `hooks.py`, both bases' `__init_subclass__` |
-| 5. one batch shape | not built | |
-| 6. cache; ahead-of-time | the cache built; ahead-of-time not | `cache.py`: `enable_compilation_cache` |
+| 5. one batch shape | built 2026-12-28 | `vectorized.py`: `_batch_shape`, `_evaluate`; `compiling.py`: `in_one_shape` |
+| 6. cache; ahead-of-time | built, ahead-of-time on 2026-12-28 | `cache.py`: `enable_compilation_cache`; `vectorized.py`: `_compile_ahead`; `compiling.py`: `compile_programs` |
 
 **Proposal 2 was built here and superseded on `main` before this branch
 merged.** This branch added a hook of its own, `ComputeSourceScalarDerivatives`,
@@ -47,16 +48,29 @@ code of its own.
   calls from the solver and their program traces the physics again either way.
   The saving is in the case's code, not in compile time.
 
-**Not built, and why.**
+**Proposals 5 and 6, as built (2026-12-28).** Measured on mirror-physics's GF1
+case with its hooks put back to the base class's, 12 cells at k = 3, on a shared
+machine:
 
-- **One batch shape (5).** The two shapes are different point sets, the
-  residual's physics nodes and the face sets of `TauKappa = "Face"`, for
-  instance. Padding one to the other costs run time on every call, in
-  proportion to the difference, to save one compile. It is worth doing only
-  once it is measured to matter.
-- **Ahead-of-time compilation (6).** With the cache, a rerun already loads its
-  programs. Compiling before the first residual would only move the first
-  run's compile earlier, and report it.
+- **The second shape was mostly not a second point count.** The initial condition
+  has been on the physics nodes since this was written. What compiled the values
+  twice was its missing `du/dt`, a different set of inputs; it is now zeros. A case
+  reading `VariableDot` without asking whether it was there used to fail at that
+  call, and no longer does.
+- **A larger batch is split, not padded to.** The estimate's enriched nodes
+  outnumber the residual's, and padding every residual up to them would be the
+  wrong way round.
+- **A batch visited on every residual keeps its shape.** A second Jacobian shape
+  costs about 7 s once; padding 24 points to 48 costs 84 ms on every call. They
+  break even near 85 calls, which `tauUpdate = "Residual"` passes within a few
+  Jacobian builds.
+- **Compiling ahead is worth having for running the compiles side by side**, not for
+  moving them: four programs took 14.4 s in turn and 9.2 s together (means of two).
+- **Both together**, with `TauKappa = "Face"` and `tauUpdate = "JacobianBuild"`:
+  two Jacobian programs became one, and 23.5 s to the first Jacobian build became
+  17.3 s (one run each).
+- **The parameters became an argument of the programs.** They were read off the
+  static `self`, so a driver that replaced them went on getting the old physics.
 
 **Checked:** `python/Tests/test_jax_physics_vector.py` holds the two forms to
 round-off hook by hook, the batched coupling to the pointwise one, the

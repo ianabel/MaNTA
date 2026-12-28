@@ -209,6 +209,18 @@ three properties of the subpackage are load-bearing rather than stylistic:
   the plan's `Residual` points; with uniform fields, or a coupling that does not
   read them, a wrong lookup is exact, which is why
   `test_a_spatial_scalar_coupling_reads_each_nodes_parameters` uses neither.
+* **`VectorizedTransportSystem` compiles each program once, at the physics nodes'
+  shape, before the first residual** (`_batch_shape`, `_compile_ahead`,
+  `manta/jax/compiling.py`). Four things hold it up. Compiling ahead is triggered
+  by the first call at the physics nodes rather than by `prepareEvaluation`, which
+  a case may override without `super()`, and that call supplies the real states to
+  lower for. `lower().compile()` fills the cache a later call reads, only if the
+  arguments match in dtype and weak type as well as shape:
+  `test_a_run_compiles_each_program_once` counts. A face batch visited on every
+  residual is *not* padded: on GF1 (12 cells, k = 3) a second Jacobian shape costs
+  about 7 s once and padding 84 ms a call, so they break even near 85 calls. And
+  **a program must not read `self.params`**: `self` is static, so it would be the
+  first trace's for ever, which is what it was until 2026-12-28.
 
 `python/` holds exactly two things: `manta/` and `Tests/`. Every driver, config
 and notebook is one self-contained directory under either **`python-examples/`**

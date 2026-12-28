@@ -8,6 +8,7 @@ from functools import partial
 from .state import MaNTA_Decorator, Physics_Decorator, State
 from .scalars import ScalarConstraints
 from .hooks import InputCache, jit_initial_hooks
+from .compiling import compile_programs, in_one_shape
 from abc import abstractmethod
 import equinox as eqx
 
@@ -32,6 +33,9 @@ same states in turn, and the Jacobian is kept, keyed on its inputs
 and sources share is computed once, in the case's own code, and traced once.
 `sigma`, `source` and `aux` by index are the vector's components.
 
+Either way each program compiles once, at the shape of the physics nodes, and
+before the first residual: see `one_batch_shape` and `compile_ahead` on the class.
+
 **Channel by channel** (`sigma`, `source`, `aux`, each with a traced `index`).
 Every hook is then its own compiled program -- the values of each kind, and
 their gradients -- and a case that writes its channels as a `lax.switch`
@@ -40,11 +44,31 @@ coupling is batched too, from the `dSources` program they compile anyway.
 """
 
 
+_BATCHED = (
+    MaNTA.EvaluationEntry.ComputePhysics,
+    MaNTA.EvaluationEntry.ComputePhysicsDerivatives,
+    MaNTA.EvaluationEntry.ComputeSourceTimeDerivatives,
+)
+
+
+def _with_udot(states, udot):
+    return eqx.tree_at(lambda s: s.VariableDot, states, udot, is_leaf=lambda leaf: leaf is None)
+
+
 # Base class for JAX-based transport systems
 class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
     # A subclass may define physics(state, x, t, params) -> (2 nVars + nAux,):
     # the module docstring says what it buys.
     physics = None
+
+    # Evaluate every batch at the shape of the physics nodes, a smaller one
+    # padded by repeating its last point and a larger one split, so each program
+    # compiles once. The exceptions are in `_batch_shape`.
+    one_batch_shape = True
+
+    # Compile the programs side by side at the first call of a run, rather than
+    # each at the call that first needs it.
+    compile_ahead = True
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -54,6 +78,8 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
         MaNTA.TransportSystem.__init__(self, spec)
         self._check_scalar_hooks()
         self._jacobian_cache = InputCache()
+        self._reads_udot = any(v.source_reads_time_derivatives for v in self.spec.variables)
+        self._compiled_ahead = None
 
         self.dSourcedstate = jax.jit(jax.grad(self.source, argnums=1))
         self.dSigmadstate = jax.jit(jax.grad(self.sigma, argnums=1))
@@ -81,19 +107,127 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
         """Whether the case writes its physics as one vector (`physics`)."""
         return callable(getattr(type(self), "physics", None))
 
-    @partial(jax.jit, static_argnames=("self",))
-    def _physics_v(self, states, positions, t):
+    # The programs take the parameters as an argument. `self` is static, so
+    # anything read off it is a constant of the first trace: read there,
+    # self.params would go on giving the old physics after a driver replaced it.
+    # filter_jit traces the arrays among them and keeps the rest -- a Python
+    # float, a flag -- constant, compiling again when one changes. It would do
+    # that to a Python index or time too, hence `_index` and jnp.asarray(t).
+
+    @eqx.filter_jit
+    def _physics_program(self, states, positions, t, params):
         return jax.vmap(lambda s, p, params: self.physics(s, p, t, params), in_axes=self.vmap_axes)(
-            states, positions, self.params
+            states, positions, params
         )
 
-    @partial(jax.jit, static_argnames=("self",))
+    @eqx.filter_jit
+    def _jacobian_program(self, states, positions, t, params):
+        return jax.vmap(
+            lambda s, p, params: jax.jacrev(self.physics, argnums=0)(s, p, t, params), in_axes=self.vmap_axes
+        )(states, positions, params)
+
+    @eqx.filter_jit
+    def _channel_program(self, kind, index, states, positions, t, params):
+        """`kind` -- "sigma", "source" or "aux" -- of one index at every point."""
+        f = getattr(self, kind)
+        return jax.vmap(lambda s, p, params: f(index, s, p, t, params), in_axes=self.vmap_axes)(
+            states, positions, params
+        )
+
+    @eqx.filter_jit
+    def _channel_gradient_program(self, kind, index, states, positions, t, params):
+        f = jax.grad(getattr(self, kind), argnums=1)
+        return jax.vmap(lambda s, p, params: f(index, s, p, t, params), in_axes=self.vmap_axes)(
+            states, positions, params
+        )
+
+    @staticmethod
+    def _index(index):
+        return jnp.asarray(index, dtype=jnp.int_)
+
+    def _physics_v(self, states, positions, t):
+        return self._physics_program(states, positions, jnp.asarray(t), self.params)
+
     def _jacobian_v(self, states, positions, t):
         """d(physics)/d(state) at every point: a State whose leaves carry the
         output's index after the point's, (points, outputs, ...)."""
-        return jax.vmap(
-            lambda s, p, params: jax.jacrev(self.physics, argnums=0)(s, p, t, params), in_axes=self.vmap_axes
-        )(states, positions, self.params)
+        return self._jacobian_program(states, positions, jnp.asarray(t), self.params)
+
+    # ------------------------------------------- one shape, compiled ahead --
+
+    def _answers_the_solver(self):
+        """Whether the solver's batched calls reach the hooks below. A case that
+        overrides them may hand on batches of its own making, which are its to
+        shape and to compile."""
+        cls, base = type(self), VectorizedTransportSystem
+        return (
+            cls.ComputePhysics is base.ComputePhysics
+            and cls.ComputePhysicsDerivatives is base.ComputePhysicsDerivatives
+        )
+
+    def _batch_shape(self, n):
+        """The points per call to evaluate a batch of `n` at.
+
+        The physics nodes' count, for any batch size the plan announces, unless:
+
+        - it is visited on every residual. Padding costs run time in proportion
+          to the points added, against one compile saved: for a large case the
+          two break even after of order a hundred calls;
+        - the parameters are spatial, one value per physics node, so that a
+          batch elsewhere has none.
+        """
+        if not self.one_batch_shape or self.vmap_axes[2] == 0 or not self._answers_the_solver():
+            return n
+        plan = self.evaluationPlan
+        if plan is None:
+            return n
+        nodes, announced = n, False
+        for site in plan.sites:
+            if site.kind == MaNTA.EvaluationKind.Residual:
+                nodes = site.batchSize()
+            if site.entry in _BATCHED and site.batchSize() == n:
+                if site.cadence == MaNTA.EvaluationCadence.PerResidual:
+                    return n
+                announced = True
+        return nodes if announced else n
+
+    def _evaluate(self, program, states, positions, t):
+        """program(states, positions, t), whose result carries the point first,
+        in calls of `_batch_shape` points."""
+        # The calls that build the initial condition come before there is a
+        # du/dt and carry none. Zero is what the pointwise state reads there, and
+        # it keeps the call to the residual's shape.
+        filled = self._reads_udot and states.VariableDot is None
+        if filled:
+            states = _with_udot(states, jnp.zeros_like(states.Variable))
+        self._compile_ahead(states, positions, t)
+        out = in_one_shape(program, self._batch_shape(len(positions)), states, positions, t)
+        return _with_udot(out, None) if filled and isinstance(out, State) else out
+
+    def _compile_ahead(self, states, positions, t):
+        """Compile what a run will call, once for each new set of physics nodes."""
+        if not self.compile_ahead or not self._answers_the_solver():
+            return
+        plan = self.evaluationPlan
+        if plan is None:
+            return
+        n = len(positions)
+        if n == self._compiled_ahead or n != len(plan.points(MaNTA.EvaluationKind.Residual)):
+            return
+        self._compiled_ahead = n
+        cls, t = type(self), jnp.asarray(t)
+        rest = (states, positions, t, self.params)
+        if self._vector:
+            programs = [("values", cls._physics_program, rest), ("derivatives", cls._jacobian_program, rest)]
+        else:
+            kinds = ["sigma", "source"] + (["aux"] if self.nAux > 0 else [])
+            programs = [
+                (name.format(kind), program, (kind, self._index(0)) + rest)
+                for kind in kinds
+                for name, program in (("{}", cls._channel_program), ("d {}", cls._channel_gradient_program))
+            ]
+        programs += self._scalar_programs(states, float(t), plan)
+        compile_programs([(name, program, (self,) + args) for name, program, args in programs])
 
     def _jacobian(self, states, positions, t):
         """`_jacobian_v`, kept until the inputs change: the solver asks for the
@@ -101,7 +235,7 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
         turn. The parameters are part of the key: a driver
         may change them between solves that revisit the same states."""
         return self._jacobian_cache.get(
-            lambda s, p, t, params: self._jacobian_v(s, p, t), states, positions, t, self.params
+            lambda s, p, t, params: self._evaluate(self._jacobian_v, s, p, t), states, positions, t, self.params
         )
 
     def _rows(self, values):
@@ -114,17 +248,17 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
     @Physics_Decorator
     def ComputePhysics(self, states, positions, t):
         if self._vector:
-            return self._rows(self._physics_v(states, positions, t))
+            return self._rows(self._evaluate(self._physics_v, states, positions, t))
         index = jnp.arange(0, self.nVars)
         fluxes = []
         sources = []
         aux = []
         for i in index:
-            fluxes.append(self.SigmaFn_v(i, states, positions, t))
-            sources.append(self.Sources_v(i, states, positions, t))
+            fluxes.append(self._evaluate(partial(self.SigmaFn_v, i), states, positions, t))
+            sources.append(self._evaluate(partial(self.Sources_v, i), states, positions, t))
 
         for i in range(0, self.nAux):
-            aux.append(self.AuxG_v(i, states, positions, t))
+            aux.append(self._evaluate(partial(self.AuxG_v, i), states, positions, t))
 
         return [fluxes, sources, aux]
 
@@ -137,52 +271,31 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
         sources = []
         aux = []
         for i in index:
-            fluxes.append(self.dSigma(i, states, positions, t))
-            sources.append(self.dSources(i, states, positions, t))
+            fluxes.append(self._evaluate(partial(self.dSigma, i), states, positions, t))
+            sources.append(self._evaluate(partial(self.dSources, i), states, positions, t))
 
         for i in range(0, self.nAux):
-            aux.append(self.AuxGPrime_v(i, states, positions, t))
+            aux.append(self._evaluate(partial(self.AuxGPrime_v, i), states, positions, t))
 
         return [fluxes, sources, aux]
 
-    @partial(jax.jit, static_argnames=("self",))
     def SigmaFn_v(self, index, states, positions, t):
-        return jax.vmap(
-            lambda s, p, params: self.sigma(index, s, p, t, params),
-            in_axes=(self.vmap_axes),
-        )(states, positions, self.params)
+        return self._channel_program("sigma", self._index(index), states, positions, jnp.asarray(t), self.params)
 
-    @partial(jax.jit, static_argnames=("self",))
     def Sources_v(self, index, states, positions, t):
-        return jax.vmap(
-            lambda s, p, params: self.source(index, s, p, t, params),
-            in_axes=(self.vmap_axes),
-        )(states, positions, self.params)
+        return self._channel_program("source", self._index(index), states, positions, jnp.asarray(t), self.params)
 
-    @partial(jax.jit, static_argnames=("self",))
     def AuxG_v(self, index, states, positions, t):
-        return jax.vmap(
-            lambda s, p, params: self.aux(index, s, p, t, params),
-            in_axes=(self.vmap_axes),
-        )(states, positions, self.params)
+        return self._channel_program("aux", self._index(index), states, positions, jnp.asarray(t), self.params)
 
-    @partial(jax.jit, static_argnames=("self",))
     def dSigma(self, index, states, positions, t):
-        return jax.vmap(
-            lambda s, p, params: jax.grad(self.sigma, argnums=1)(
-                index, s, p, t, params
-            ),
-            in_axes=(self.vmap_axes),
-        )(states, positions, self.params)
+        return self._channel_gradient_program("sigma", self._index(index), states, positions, jnp.asarray(t), self.params)
 
-    @partial(jax.jit, static_argnames=("self",))
     def dSources(self, index, states, positions, t):
-        return jax.vmap(
-            lambda s, p, params: jax.grad(self.source, argnums=1)(
-                index, s, p, t, params
-            ),
-            in_axes=(self.vmap_axes),
-        )(states, positions, self.params)
+        return self._channel_gradient_program("source", self._index(index), states, positions, jnp.asarray(t), self.params)
+
+    def AuxGPrime_v(self, index, states, positions, t):
+        return self._channel_gradient_program("aux", self._index(index), states, positions, jnp.asarray(t), self.params)
 
     def ComputeSourceTimeDerivatives(self, states, positions, t):
         """dS_i/d(udot_j) for every variable, one GlobalState dict each.
@@ -213,7 +326,7 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
             grad = (
                 jax.tree_util.tree_map(lambda a: a[:, self.nVars + i], J)
                 if J is not None
-                else self.dSources(i, states_, positions_, t)
+                else self._evaluate(partial(self.dSources, i), states_, positions_, t)
             )
             block = eqx.combine(grad, empty).to_manta()
             out.append(
@@ -226,13 +339,6 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
                 }
             )
         return out
-
-    @partial(jax.jit, static_argnames=("self",))
-    def AuxGPrime_v(self, index, states, positions, t):
-        return jax.vmap(
-            lambda s, p, params: jax.grad(self.aux, argnums=1)(index, s, p, t, params),
-            in_axes=(self.vmap_axes),
-        )(states, positions, self.params)
 
     @MaNTA_Decorator
     def dSources_dScalars(self, index, state, x, t):
