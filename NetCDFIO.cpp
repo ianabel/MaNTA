@@ -487,10 +487,10 @@ GlobalState SystemSolver::outputStatesAt(DGSoln const &Y, std::vector<Position> 
         {
             s.u(v) = superconvergent ? postprocessor->uStar(v)(x) : Y.u(v)(x);
             s.q(v) = Y.q(v)(x);
-            // The *physical* flux, as every other physics hook is handed:
-            // DGSoln::sigma is the stored, negated one. See the sign
+            // The stored flux, as every other physics hook is handed:
+            // State::sigmaHat negates it into the physical one. See the sign
             // convention in docs/formulation.rst.
-            s.sigma(v) = -Y.sigma(v)(x);
+            s.sigma(v) = Y.sigma(v)(x);
         }
         for (Index a = 0; a < nAux; ++a)
             s.phi(a) = Y.Aux(a)(x);

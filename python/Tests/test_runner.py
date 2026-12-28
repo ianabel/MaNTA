@@ -142,6 +142,23 @@ def test_wrong_parameter_type_is_rejected(tmp_path):
     assert "GridSize" in str(excinfo.value)
 
 
+@pytest.mark.parametrize(
+    "key, value",
+    (
+        ("SteadyStateSolver", "Foo"),
+        ("BoundStepFraction", 0.0),
+        ("AbsoluteTolerance", [1e-3, 1e-3, 1e-3]),
+        ("GridPoints", [0.0, 0.5, 0.25, 1.0]),
+    ),
+)
+def test_a_bad_value_raises_what_a_bad_key_does(tmp_path, key, value):
+    """Found while loading, building the mesh or setting up the solver, it is one
+    kind of error to a driver."""
+    runner = MaNTA.Runner(LinearDiffusion())
+    with pytest.raises(RuntimeError):
+        runner.configure(base_config(tmp_path, **{key: value}))
+
+
 def test_configure_accepts_the_minimal_required_set(tmp_path):
     runner = MaNTA.Runner(LinearDiffusion())
     runner.configure(base_config(tmp_path))
@@ -797,7 +814,7 @@ def test_a_restart_with_the_wrong_variable_count_is_rejected():
         first.run(0.1)
 
         second = MaNTA.Runner(TwoVariable())
-        with pytest.raises(ValueError, match="inconsistent with physics case"):
+        with pytest.raises(RuntimeError, match="inconsistent with physics case"):
             second.configure(
                 _cwd_config(
                     OutputFilename=name,

@@ -229,6 +229,7 @@ set(MANTA_INSTALL_HEADERS
   FieldModel.hpp
   FieldModelEquilibrium.hpp
   FieldModelSpec.hpp
+  GeometryPlan.hpp
   Logging.hpp
   NetCDFIO.hpp
   PhysicsCases.hpp

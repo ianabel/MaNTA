@@ -68,7 +68,20 @@ void PyRunner::instantiatePhysicsCase(const py::dict &config) {
   }
 }
 
+// std::invalid_argument is the right C++ type for a bad value, and pybind maps it
+// to ValueError -- but configure() has raised RuntimeError for a bad
+// configuration since it existed, and a driver catching that is entitled to go
+// on working. Translated here, over the whole of it, rather than by weakening
+// the types the C++ tests check.
 void PyRunner::configure(const py::dict &config) {
+  try {
+    configureFrom(config);
+  } catch (std::invalid_argument const &e) {
+    throw std::runtime_error(e.what());
+  }
+}
+
+void PyRunner::configureFrom(const py::dict &config) {
   if (!pProblem && caseName.empty())
     throw std::runtime_error("Transport system not set. Please set transport "
                              "system before configuring solver.");
@@ -97,21 +110,7 @@ void PyRunner::configure(const py::dict &config) {
   // wanted `t_initial`, and to default Absolute_tolerance to a different
   // number.
   DictConfigSource source(config);
-  cfg = [&] {
-    try
-    {
-      return loadSolverConfig(source, ConfigSchema::Reader::Dict);
-    }
-    catch (std::invalid_argument const &e)
-    {
-      // std::invalid_argument is the right C++ type and pybind maps it to
-      // ValueError -- but configure() has raised RuntimeError for a bad
-      // configuration since it existed, and a driver catching that is entitled
-      // to go on working. Translated here rather than weakening the loader's
-      // type, which the C++ tests check.
-      throw std::runtime_error(e.what());
-    }
-  }();
+  cfg = loadSolverConfig(source, ConfigSchema::Reader::Dict);
 
   netCDF::NcFile restart_file;
   if (cfg.restart) {
@@ -153,23 +152,19 @@ void PyRunner::configure(const py::dict &config) {
   // uses -- its nested tables are the models' own, as they are a named case's
   // -- or from the model object set_equilibrium_model handed over.
   geometry = GeometrySource{};
-  try {
-    if (equilibriumObject) {
-      if (!cfg.FieldModel.empty() || !cfg.EquilibriumModel.empty())
-        throw std::invalid_argument(
-            "This Runner was handed an equilibrium model object, and the dict also names one (" +
-            (cfg.FieldModel.empty() ? "EquilibriumModel = \"" + cfg.EquilibriumModel
-                                    : "FieldModel = \"" + cfg.FieldModel) +
-            "\"). A run takes its geometry from one source.");
-      geometry = geometrySourceFor(cfg, pProblem->spec(), nullptr, equilibriumObject);
-    } else {
-      toml::value const table = caseName.empty() ? physicsConfigFromDict(config) : physicsTable;
-      geometry = geometrySourceFromConfig(cfg, table, *grid, pProblem->spec());
-    }
-    refuseAdaptationWithGeometry(cfg, geometry);
-  } catch (std::invalid_argument const &e) {
-    throw std::runtime_error(e.what());
+  if (equilibriumObject) {
+    if (!cfg.FieldModel.empty() || !cfg.EquilibriumModel.empty())
+      throw std::invalid_argument(
+          "This Runner was handed an equilibrium model object, and the dict also names one (" +
+          (cfg.FieldModel.empty() ? "EquilibriumModel = \"" + cfg.EquilibriumModel
+                                  : "FieldModel = \"" + cfg.FieldModel) +
+          "\"). A run takes its geometry from one source.");
+    geometry = geometrySourceFor(cfg, pProblem->spec(), nullptr, equilibriumObject);
+  } else {
+    toml::value const table = caseName.empty() ? physicsConfigFromDict(config) : physicsTable;
+    geometry = geometrySourceFromConfig(cfg, table, *grid, pProblem->spec());
   }
+  refuseAdaptationWithGeometry(cfg, geometry);
 
   if (cfg.restart) {
     std::vector<double> Y, dYdt;
@@ -216,7 +211,7 @@ void PyRunner::configure(const py::dict &config) {
   // Refused here, at configure(), rather than by the driver, when the run is
   // one that may evaluate the case on more than one plan. The driver checks
   // again, for every caller that is not this one.
-  try {
+  {
     PhysicsInstance physics(pProblem, adjoint, *grid, rebuildFunction());
     if (cfg.MeshAdaptation)
       physics.requireAdaptable("MeshAdaptation");
@@ -224,8 +219,6 @@ void PyRunner::configure(const py::dict &config) {
       physics.requireAdaptable("DegreeAdaptation");
     else if (hasLadder())
       physics.requireAdaptable("A DegreeLadder or GridLadder");
-  } catch (std::invalid_argument const &e) {
-    throw std::runtime_error(e.what());
   }
 
   system = std::make_unique<SystemSolver>(*grid, k, pProblem.get());

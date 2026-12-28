@@ -280,5 +280,5 @@ def test_write_adjoints_puts_z_beside_u(tmp_path, monkeypatch):
 
 def test_write_adjoints_needs_solve_adjoint(tmp_path):
     runner = MaNTA.Runner(ParametricDiffusion(np.array([KAPPA0, SOURCE0])))
-    with pytest.raises(ValueError, match="WriteAdjoints needs solveAdjoint"):
+    with pytest.raises(RuntimeError, match="WriteAdjoints needs solveAdjoint"):
         runner.configure(adjoint_config(tmp_path, solveAdjoint=False, WriteAdjoints=True))

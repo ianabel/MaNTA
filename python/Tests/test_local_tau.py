@@ -14,7 +14,7 @@ The formula and the Jacobian wiring are covered in C++
   * tauUpdate = "ContinuationStep" converging to the same steady state as
     "Residual" -- the two differ in how tau is updated on the way, not in the
     equations at the end -- and being refused for a time march;
-  * the refusals reaching Python as ValueError. Diffusive with solveAdjoint is
+  * the refusals reaching Python as RuntimeError. Diffusive with solveAdjoint is
     refused too, and tested in C++ (ConfigSourceTests.cpp): from here a case
     needs an adjoint problem before the configuration is looked at.
 """
@@ -150,5 +150,5 @@ def test_a_tau_frozen_per_step_is_refused_for_a_time_march():
 ])
 def test_bad_tau_scaling_configurations_are_refused(overrides, needle):
     runner = manta.Runner(WallLayer())
-    with pytest.raises(ValueError, match=needle):
+    with pytest.raises(RuntimeError, match=needle):
         runner.configure(config("refused", **overrides))
