@@ -169,8 +169,6 @@ points_np = np.asarray(points)
 # and, with exclude_edge_cell, inside MaNTA's last cell
 jb_rho_max = nodes[-2] if bc["exclude_edge_cell"] else np.inf
 jb_keep = (points_np >= bc["rho_min"]) & (points_np <= jb_rho_max)
-
-jb_keep = points_np >= bc["rho_min"]
 consistency = pressure_consistency or bootstrap_consistency
 st_config = aux_setup.stellarator_config(cfg)
 initial_solver_config, _ = aux_setup.initial_solver_config(cfg, nodes)
