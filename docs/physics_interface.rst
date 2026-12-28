@@ -1231,8 +1231,8 @@ on, from ``OutputPoints``.
 :math:`u^*` under the superconvergent scheme, since that is what the flux
 reads; the ``NonNegative`` clamp applied, as at the physics nodes; and the
 **geometry rows filled**, so an output may be a function of the metric a field
-or equilibrium model supplies. ``State::sigma`` is the physical flux here, as in
-every other hook, not the stored negated one.
+or equilibrium model supplies. ``State::sigma`` is the stored flux and
+``State::sigmaHat`` the physical one, as in every other hook.
 
 The outputs go into one netCDF group, ``Outputs`` by default and renamable with
 ``SystemSpec::outputGroup``; profiles are on ``(t, x)``. They are written at

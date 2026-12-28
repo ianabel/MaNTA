@@ -126,7 +126,9 @@ public:
                      .readsGeometry = true};
         if (declareOutputs)
             s.outputs = {{"n", "u divided by the metric factor", ""},
-                         {"g_seen", "the geometry slot the output hook was handed", "1"}};
+                         {"g_seen", "the geometry slot the output hook was handed", "1"},
+                         {"flux", "State::sigmaHat, the flux SigmaFn returns", ""},
+                         {"stored", "State::sigma, its negation", ""}};
         return s;
     }
 
@@ -186,6 +188,8 @@ public:
             const double g = haveGeometry ? s.geom()(0) : NO_GEOMETRY;
             out(0, j) = haveGeometry ? s.u(0) / g : NO_GEOMETRY;
             out(1, j) = g;
+            out(2, j) = s.sigmaHat(0);
+            out(3, j) = s.sigma(0);
         }
     }
 
@@ -313,6 +317,28 @@ BOOST_AUTO_TEST_CASE(declared_outputs_match_their_closed_form)
 
 // The same, on a steady solve's slice, which is written at physical t0 and by
 // a different path through Solver.cpp.
+// sigma_hat = q = pi cos(pi x) here, so its sign is the closed form's. The hook
+// was once handed the physical flux as State::sigma, which made sigmaHat the
+// physical flux negated.
+BOOST_AUTO_TEST_CASE(an_output_reads_the_flux_with_the_sign_every_hook_does)
+{
+    const std::string stem = "declared_outputs_flux";
+    ManufacturedOutputDiffusion problem;
+    Grid grid(0.0, 1.0, 8);
+    march(problem, grid, 2, stem, 21, std::make_shared<FixtureGeometry>());
+
+    const size_t last = sliceCount(stem + ".nc") - 1;
+    const Slice flux = readOutput(stem + ".nc", "Outputs", "flux", last);
+    const Slice stored = readOutput(stem + ".nc", "Outputs", "stored", last);
+    for (size_t i = 0; i < flux.x.size(); ++i)
+    {
+        BOOST_TEST(std::abs(flux.values[i] - pi * std::cos(pi * flux.x[i])) < 0.05);
+        BOOST_TEST(stored.values[i] == -flux.values[i]);
+    }
+
+    removeOutput(stem);
+}
+
 BOOST_AUTO_TEST_CASE(a_steady_solve_writes_its_declared_outputs)
 {
     const std::string stem = "declared_outputs_steady";
