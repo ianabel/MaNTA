@@ -1428,6 +1428,178 @@ needs no API and remains the fallback — at the cost of two time axes to keep i
 step, a steady solve's label to reproduce, and a restart that knows of only one
 of the two files.
 
+.. _model-restart:
+
+A model's own restart data
+--------------------------
+
+A geometry model usually has state that is not in MaNTA's solution vector and
+not reproducible from it: a mesh it adapted, an iterate it converged, a session
+it opened. Four hooks carry it across a restart, two per tier:
+
+.. code-block:: cpp
+
+   // EquilibriumModel
+   virtual void WriteRestart(Equilibrium const &e, std::string const &path);
+   virtual std::unique_ptr<Equilibrium> ReadRestart(std::string const &path,
+                                                    GlobalState const &states,
+                                                    std::vector<Position> const &points,
+                                                    Vector const &weights, Time t0);
+
+   // FieldModel
+   virtual void WriteRestart(Vector const &psi, std::string const &path);
+   virtual void ReadRestart(Vector const &psi, std::string const &path);
+
+Both halves name the same file: the run's restart file with ``.nc`` replaced by
+``.<name>.nc``, ``<name>`` being the model's spec name lowercased. A run
+restarted from a file ``RestartFile`` names looks beside **that** file, not
+beside ``<OutputFilename>.restart.nc``.
+
+**What the equilibrium reader returns becomes the warm start of the run's first
+solve**, under a cache key that can never satisfy a lookup — the same mechanism
+the initial equilibrium uses on a cold run, and for the same reason: it came out
+of a file rather than out of a solve at this state. Null, the default, leaves
+the first solve cold and content-driven, which is what every restarted coupled
+run got before this existed. The reader is given the whole of ``Solve``'s
+arguments and not just the path, where the writer is given only the
+equilibrium: the writer is handed something that already carries everything,
+while the reader has a file and must be able to *pose* on the restored state.
+
+A field model's reader returns nothing, because at tier 2 :math:`\psi` is a
+solver unknown and travels in MaNTA's own restart file already; ``psi`` is
+passed in only so the model can check its file against the state it is resuming
+at. At tier 0, behind ``FieldModelEquilibrium``, :math:`\psi` is the model's
+alone and is the obvious thing to put in the file — and it comes back by the
+model's own ``InitialFieldValue`` returning what it restored, which is what
+``FieldModelEquilibrium::Solve`` asks for when it has no warm start.
+
+**The flag gates the cost, not the call.** ``writesRestart`` on either spec
+exists for one reason: writing an equilibrium model's restart means handing it
+the equilibrium *at the state the restart file holds*, and when neither cache is
+at that state — every run with ``WriteGeometry`` off — finding one costs an
+equilibrium solve. So the flag now gates exactly that solve. When an equilibrium
+is already in hand the call is free and is made whether or not the flag is set,
+and a field model's write is free outright. The reading half is gated by nothing
+at all beyond the file existing, because reading costs nothing: a flag in front
+of a free hook is a flag that gets forgotten.
+
+Neither half is fatal. A throw out of the writer leaves the run's own output and
+restart file intact; a throw out of the reader leaves the restored transport
+state intact and loses only the warm start. Both are reported. A model's restart
+file must never be more dangerous than no restart file at all.
+
+A model that declares ``writesRestart`` and finds no file on a restart is
+warned, because it is about to cold-start without being told; a model that never
+wrote one is not, because that is almost every model.
+
+.. _initial-state-geometry:
+
+An initial state formed from the geometry
+-----------------------------------------
+
+MaNTA evolves *contents*: for a mirror, :math:`V'(x) n_i(x)` rather than
+:math:`n_i(x)`. A case's initial condition is naturally the other one — a
+physicist specifies a density profile, not a density times a flux-surface
+volume — and :math:`V'` is a function of the equilibrium, which is a function
+of the state. So neither the state nor the geometry can be formed first.
+
+The way out is that the *profile* depends on neither. A case that declares
+``SystemSpec::initialStateReadsGeometry`` forms its initial condition in three
+stages instead of the pointwise ``InitialValue`` and ``InitialDerivative``:
+
+.. code-block:: cpp
+
+   // 1. The case's physical profiles, by name, at the k+1 basis nodes.
+   //    They do not depend on the geometry, which is the whole point.
+   virtual InitialProfiles InitialProfilesAt(std::vector<Position> const &points,
+                                             Time t0) const;
+
+   // 2. The source solves its initial equilibrium from them.
+   //    EquilibriumModel::InitialEquilibrium, or, at tier 2,
+   //    FieldModel::InitialFieldFromProfiles, which gives psi0 directly.
+
+   // 3. The case forms the transport state on the geometry of that result.
+   virtual void InitialState(GlobalState &out, GlobalState const &at,
+                             std::vector<Position> const &points, Time t0) const;
+
+``at`` carries the geometry at ``points`` and nothing else: its ``Variable``,
+``Derivative``, ``Flux`` and ``Aux`` rows are zero, because none of them exists
+yet. With no source attached — or with a tier-0 model that supplies no initial
+equilibrium — the geometry rows are **empty**, and the case gives its bare
+profile. That is deliberate: a case has one initial-condition path whatever it
+is coupled to, rather than two that must agree. **Every case still owes an
+initial guess before it has a geometry**, so ``InitialValue`` and
+``InitialDerivative`` remain pure virtual whatever else a case declares.
+
+``out`` arrives zeroed and shaped like ``at``. Fill ``Variable`` and, if the
+case has auxiliary variables, ``Aux``. ``Derivative`` is *optional*: the block
+is empty, and a case that can give :math:`q_0` exactly calls
+``out.useDerivative()`` and writes into it. A case that leaves it alone gets
+:math:`q_0` from the derivative of the interpolated :math:`u_0`, cell by cell.
+That has to be the default — ``manta.jax``'s ``jax.grad(InitialValue, x)``
+cannot differentiate through geometry handed in as slot data, so a content
+:math:`V' n` would silently lose its :math:`n \, \mathrm{d}V'/\mathrm{d}x`
+term — and a case carrying :math:`\mathrm{d}V'/\mathrm{d}x` as a slot of its
+own fills it exactly instead.
+
+A global scalar whose initial value is an integral of the state reads the
+geometry too, through ``InitialScalarValueFromState``, which is handed the
+nodal states and the quadrature weights. Its default forwards to
+``InitialScalarValue``, so a geometry-free scalar is untouched.
+
+**The state is set by interpolation at the basis nodes, not by the** :math:`L^2`
+**projection at Gauss points that the pointwise path takes.** The basis is
+nodal, so a cell's stored coefficients *are* the values at its nodes; setting
+them from ``out`` is exact there. The two agree for any :math:`u_0` in
+:math:`P_k` and differ otherwise, which is why the whole mechanism is opt-in:
+turning it on for an existing case would change its answer.
+
+The initial equilibrium becomes the **warm start of the run's first**
+``Solve``, and nothing else: it is not the equilibrium of the state that was
+then formed from it, so it is stored under a key that can never satisfy a cache
+lookup. Every run of a case that declares the flag prints one line measuring
+how far ``Solve(u0)`` landed from it,
+
+.. code-block:: text
+
+   Initial geometry: Solve(u0) differs from the initial equilibrium by 6.55 times
+   the run's relative tolerance at the basis nodes, after 0 Picard pass(es)
+
+which is the only evidence that can say whether closing that gap is worth
+paying for. A restart makes none of these calls: the file holds the state.
+
+Closing the gap: ``InitialGeometryIterations``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``InitialGeometryIterations`` (default 0) is how many Picard passes MaNTA may
+take at :math:`t_0`, each one solving the model's equilibrium at the state just
+formed and re-forming the state on its geometry. The loop stops on any of three
+conditions:
+
+* the contents moved by at most a tenth of the run's own error-weighted
+  tolerance — the state the first Newton step would have reached anyway;
+* a pass moved them at least as far as :math:`0.9` times the one before, which
+  means the iteration is not contracting usefully. It stops and warns: each
+  pass is a full equilibrium solve, so a loop that is not converging is
+  spending the most expensive thing in the run to no purpose;
+* the configured bound is reached.
+
+**A steady solve takes no passes whatever the key says.** It converges to the
+consistent state regardless, so starting inconsistent costs Newton iterations
+and never correctness. At tier 2 the key has no effect either, and says so:
+:math:`\psi` is a solver unknown with its own initial value, so the geometry at
+:math:`t_0` does not depend on the transport state and there is nothing to
+iterate.
+
+The geometry plan announces the basis nodes at a cadence of its own,
+``GeometryCadence::OncePerRun``, and the evaluation plan lists an
+``InitialState`` site in place of the Gauss-point ``InitialProjection`` one. The
+pass count in both is an **upper bound**, not a schedule: how many passes a run
+takes is a function of the run, which a plan may not be, so a run that converges
+in one pass announces points it asks for once. That is the safe direction — the
+promise is that MaNTA never asks outside the plan, not that it asks everywhere
+in it.
+
 Current restrictions
 --------------------
 

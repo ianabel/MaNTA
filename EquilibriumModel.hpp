@@ -165,6 +165,37 @@ public:
                                                Vector const &weights, Time t,
                                                Equilibrium const *warm) = 0;
 
+    /// The equilibrium of the case's *physical* profiles, at t0, before any
+    /// transport state exists (GEOMETRY-IO-PLAN.md D5, stage 2).
+    ///
+    /// This is what breaks the chicken-and-egg at t0 (section 1.3): the
+    /// geometry is a function of the transport state and the initial state is
+    /// a function of the geometry, so neither exists first -- but the physical
+    /// profiles depend on neither, and a table-driven solve from them does.
+    ///
+    /// `profiles` are the case's, by name, at `points` (the basis nodes), with
+    /// `weights` the quadrature weights that integrate a nodal function over
+    /// the domain; they are empty when the case declares no profiles, which
+    /// leaves a model solving from its own configuration. Called once per run,
+    /// from setInitialConditions, and never on a restart -- the file holds the
+    /// state.
+    ///
+    /// **Null means "this model has no initial equilibrium"**, which is the
+    /// default and today's behaviour: the case's InitialState hook then sees
+    /// empty geometry rows. A non-null return becomes the warm start of the
+    /// run's first Solve, stored under an empty cache key so that it can never
+    /// satisfy a lookup -- it is not the equilibrium of the state that is then
+    /// formed, and must not be served as one.
+    ///
+    /// It must be a function of its arguments and not of the model's history,
+    /// or a reused solver stops matching a fresh one bit for bit.
+    virtual std::unique_ptr<Equilibrium> InitialEquilibrium(InitialProfiles const & /*profiles*/,
+                                                            std::vector<Position> const & /*points*/,
+                                                            Vector const & /*weights*/, Time /*t0*/)
+    {
+        return nullptr;
+    }
+
     /// The geometry slots of `e` at each of `points`: g is (nGeometry, points.size()).
     virtual void Geometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points) = 0;
 
@@ -326,6 +357,41 @@ public:
     /// leave it that way: an empty file is worse than no file, because a
     /// restart would find it and read it as authoritative.
     virtual void WriteRestart(Equilibrium const & /*e*/, std::string const & /*path*/) {}
+
+    /// The other half: the model's own restart data read back, at the start of
+    /// a restarted run, from the file WriteRestart wrote.
+    ///
+    /// `path` is derived from the restart file the run was actually loaded
+    /// from -- `RestartFile` names it, and it need not be
+    /// `<OutputFilename>.restart.nc` -- with `.nc` replaced by
+    /// `.<name>.nc`, `<name>` being the spec's name lowercased. **It is called
+    /// only when that file exists**, so a model that wrote nothing is never
+    /// asked, and `writesRestart` does not gate it: reading a file costs no
+    /// equilibrium solve, and a flag between a model and a free hook is a flag
+    /// that gets forgotten (GEOMETRY-IO-PLAN.md 8 Q3).
+    ///
+    /// **What it returns becomes the warm start of the run's first `Solve`**,
+    /// under a cache key that can never satisfy a lookup -- exactly as the
+    /// initial equilibrium does on a cold run. Null, the default, means the
+    /// first `Solve` is cold and content-driven, which is what every restarted
+    /// coupled run gets today.
+    ///
+    /// It takes `Solve`'s arguments and not just the path, where WriteRestart
+    /// takes only the equilibrium, and the asymmetry is the point: the writer
+    /// is handed an equilibrium that already carries everything, while the
+    /// reader has a file and must be able to *pose* on the restored state --
+    /// read its mesh from the file, then answer at the state the run is
+    /// resuming from. `states` is the restored transport state at `points`,
+    /// which are this run's basis nodes.
+    ///
+    /// Throwing is not fatal: the run reports it and starts cold.
+    virtual std::unique_ptr<Equilibrium> ReadRestart(std::string const & /*path*/,
+                                                     GlobalState const & /*states*/,
+                                                     std::vector<Position> const & /*points*/,
+                                                     Vector const & /*weights*/, Time /*t0*/)
+    {
+        return nullptr;
+    }
 
     // ---- The model's own output -----------------------------------------
     //

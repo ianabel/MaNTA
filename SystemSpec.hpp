@@ -382,6 +382,27 @@ struct SystemSpec
     // Trailing and defaulted for the same reason as `regrid`.
     bool boundaryReadsGeometry = false;
 
+    // Whether the case forms its whole initial state from the geometry at the
+    // basis nodes, through InitialProfilesAt and InitialState, instead of the
+    // pointwise InitialValue / InitialDerivative / InitialAuxValue at the Gauss
+    // points (GEOMETRY-IO-PLAN.md D5).
+    //
+    // Per case rather than per variable, deliberately. A case that needs the
+    // geometry for one initial profile is unlikely to ignore it for the rest,
+    // and under the Picard loop a profile that does not change costs little to
+    // carry; a case wanting it for one variable writes all of them through the
+    // hook and ignores the argument in the others, at no cost.
+    //
+    // It does *not* require readsGeometry, and that is the deliberate
+    // difference from boundaryReadsGeometry above. With it set and no geometry
+    // source attached, InitialState is still called, with empty geometry rows,
+    // so a case has one initial-condition path whatever it is coupled to.
+    //
+    // The contract this sits beside: **every case must give an initial guess
+    // before it has a geometry** (8 Q4). The pointwise hooks are that guess,
+    // and a case that sets this flag still supplies them -- they seed pass 0.
+    bool initialStateReadsGeometry = false;
+
     // Derived quantities the case asks the solver to write, as profiles on the
     // output grid. Empty in every case that declares none, and then nothing
     // about the run changes: no plan site is announced, no states are built at

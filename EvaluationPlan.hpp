@@ -74,6 +74,9 @@ enum class EvaluationKind
                        // that end's face
     Output,            // ComputeOutputs(): the case's declared outputs, at the output
                        // grid's points with their geometry, once per written slice
+    InitialState,      // InitialProfilesAt(), InitialState() and the geometry overload of
+                       // InitialScalarValue(), on the k+1 basis nodes at t0, for a case
+                       // that declares initialStateReadsGeometry
 };
 
 /// Which TransportSystem entry point receives the points.
@@ -91,6 +94,8 @@ enum class EvaluationEntry
                                   // call per end, at each point of `points`, which are
                                   // boundary faces; not batched
     ComputeOutputs,               // batched; `points` is the output grid exactly
+    InitialState,                 // batched; InitialProfilesAt and InitialState together,
+                                  // `points` the basis nodes exactly
 };
 
 /// When the evaluation happens. A cadence, not a count.
@@ -296,6 +301,7 @@ inline char const *toString(EvaluationKind kind)
     case EvaluationKind::DiscretisationEstimate: return "DiscretisationEstimate";
     case EvaluationKind::BoundaryRows: return "BoundaryRows";
     case EvaluationKind::Output: return "Output";
+    case EvaluationKind::InitialState: return "InitialState";
     }
     return "?";
 }

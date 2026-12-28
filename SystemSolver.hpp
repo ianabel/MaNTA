@@ -1312,6 +1312,17 @@ class SystemSolver
 
         void setInputFile(std::string const &fn) { inputFilePath = fn; };
 
+        // The restart file this run was loaded from, exactly as the caller
+        // opened it. A geometry model's own restart data sits beside it, and
+        // this is the only way the solver can know where: `RestartFile` names
+        // the file, and it need not be `<OutputFilename>.restart.nc`.
+        //
+        // Empty -- the default, and what a caller that built its restart state
+        // by hand leaves -- means no model restart is read. The transport state
+        // is still restored; only the model's own warm start is skipped.
+        void setRestartPath(std::string const &path) { restartPath = path; };
+        std::string const &getRestartPath() const { return restartPath; };
+
         void setZeroFlux(bool in) { zeroFlux = in; };
 
         // Switch the residual and Jacobian to the superconvergent interpolatory
@@ -1581,6 +1592,26 @@ class SystemSolver
         // Equilibrium solves made for reads outside the solve (geometryAt) at a
         // state the solve itself had not reached: output, diagnostics.
         long getOutputEquilibriumSolves() const { return outputEquilibriumSolves; };
+
+        // How many Picard passes MaNTA may take at t0 to make the initial state
+        // and the geometry consistent (InitialGeometryIterations).
+        //
+        // Zero by default, and zero is not a degenerate case: the default is
+        // that a case gives u0 in the variables it evolves, with no geometry at
+        // all, and the model's geometry follows from that state. Only a case
+        // whose initial condition is naturally a physical profile -- n_i rather
+        // than V'<n_i> -- asks for passes, and it must also declare
+        // SystemSpec::initialStateReadsGeometry, which is what the passes
+        // iterate.
+        //
+        // **A steady solve takes none whatever this says.** It converges to the
+        // consistent state regardless, so starting inconsistent costs Newton
+        // steps and never correctness.
+        void setInitialGeometryIterations(Index n) { initialGeometryIterations = n; };
+        Index getInitialGeometryIterations() const { return initialGeometryIterations; };
+        // How many it actually took on the last run: 0 when the state was
+        // already consistent, or when the case asked for none.
+        Index getInitialGeometryPasses() const { return initialGeometryPasses; };
 
         // MEQ's AS-4. Whether the solver offers the equilibrium model a safe
         // point to move its own mesh at (EquilibriumModel::Adapt). Off by
@@ -3607,6 +3638,26 @@ class SystemSolver
         // <base>.restart.<model name lowercased>.nc. Nothing without a model,
         // and nothing from a model that has never solved. See its definition.
         void writeModelRestart(std::string const &baseName);
+
+        // The other half (GEOMETRY-IO-PLAN.md 8 Q3): the geometry model's own
+        // restart data read back, and -- for an equilibrium model -- seeded as
+        // the warm start of the run's first Solve.
+        //
+        // Called from setInitialConditions' restart branch, once the state is
+        // in `y` and before anything evaluates physics at it, so that the first
+        // Solve is the one that gets the warm start. Does nothing when
+        // setRestartPath was not called, or when the model's file is absent.
+        void readModelRestart();
+
+        // `<restart file, minus its .nc>.<name>.nc`, the file both restart
+        // halves use. One function, because a writer and a reader that spell a
+        // filename separately are a writer and a reader that stop agreeing.
+        std::string modelRestartPath(std::string const &restartFile) const;
+
+        // Is an equilibrium already in hand at (Y, t)? outputEquilibriumAt's
+        // own test, lifted out so that writeModelRestart can ask whether
+        // writing the model's restart would *cost* a solve without taking one.
+        bool haveEquilibriumAt(DGSoln const &Y, Time t) const;
         void WriteAdjoints();
 
         // The field model's own netCDF group: one time series per FieldDOF, one
@@ -3640,6 +3691,63 @@ class SystemSolver
         // absent for the same reason where that is: a run that failed writes
         // its last state through writeBeforeFailing and closes, and a model's
         // summary of a run that did not finish would be a summary of nothing.
+        // The basis nodes of a grid and degree, cell-major: cell i owns
+        // [i*(k+1), (i+1)*(k+1)). One authority, because three callers need the
+        // *same* points bit for bit -- the evaluation plan announces them to the
+        // case, the geometry plan announces them to the source, and
+        // setInitialStateFromGeometry asks at them. A case may tabulate on what
+        // it was announced and a model may refuse what it was not promised, so
+        // two spellings of this arithmetic is the getDoF() defect waiting to
+        // happen.
+        static std::vector<Position> basisNodesOf(Grid const &g, unsigned int kk);
+
+        // The t0 state formed from the geometry, for a case that declares
+        // SystemSpec::initialStateReadsGeometry (GEOMETRY-IO-PLAN.md D5).
+        //
+        // Three stages: the case's physical profiles at the basis nodes, the
+        // source's initial equilibrium from them, and the case's transport
+        // state from the geometry of that equilibrium. Then, if the run asks
+        // for them, Picard passes against the model's own Geometry, and in
+        // every case one info line measuring how far Solve(u0) landed from the
+        // initial equilibrium -- which is the only evidence that can say
+        // whether a pass is worth paying for.
+        //
+        // Called from setInitialConditions' cold branch only. A restart holds
+        // the state, so no profile, equilibrium or initial-state hook is
+        // called there.
+        void setInitialStateFromGeometry();
+
+        // The geometry at `points` off the initial equilibrium -- or off psi0
+        // at tier 2, where psi has its own initial value and the geometry is
+        // known before the transport state is (section 1.3).
+        //
+        // Not evaluateGeometry, which keys the solve cache on a transport state
+        // that does not exist yet. Empty (0 rows) when nothing supplies
+        // geometry, or when a tier-0 model has no initial equilibrium: the
+        // case's hook then sees no geometry, which is today's behaviour.
+        Matrix initialGeometryAt(Equilibrium const *eq0, std::vector<Position> const &points) const;
+
+        // The WRMS change in the contents between two Picard passes, in the
+        // run's own error weights -- 1/(rtol |u| + atol), getErrorWeights'
+        // scaling, so the test means the same thing at every tolerance setting.
+        //
+        // On the contents and not on the whole vector: what iterates is `u`,
+        // because V' changes under it, and sigma and the trace do not exist yet.
+        double initialStateChange(Matrix const &next, Matrix const &previous) const;
+
+        // How many Picard passes a run may take (InitialGeometryIterations,
+        // default 0) and how many it took. The second is state a run changes,
+        // so it is reset in initialize()'s unconditional part.
+        Index initialGeometryIterations = 0;
+        Index initialGeometryPasses = 0;
+
+        // Converged: a change at or below a tenth of the run's own tolerance.
+        // The state the first Newton step would have reached anyway, so another
+        // equilibrium solve buys nothing. Fixed rather than configurable: it is
+        // expressed in the run's error weights, so tightening the tolerances
+        // tightens this with them, which is the only knob that should move it.
+        static constexpr double initialGeometryTolerance = 0.1;
+
         void initialiseModelOutput(NetCDFIO &file, Time tEval);
         void writeModelTimeslice(size_t tIndex, Time tEval);
         void finaliseModelOutput();
@@ -3708,6 +3816,9 @@ class SystemSolver
 #endif
 
         std::filesystem::path inputFilePath;
+
+        // See setRestartPath.
+        std::string restartPath;
         double dt0 = 0.0; // initial dt for CalcIC
         // ConfigSchema's OutputPoints default. Given one because geometryPlan()
         // is public and reads it, so a caller that asks a freshly built solver
