@@ -443,6 +443,10 @@ def make_objective(
             dp, dpi, djbs = _tangent_out(
                 tree_in, v, G_all, G_p, st.points, boundary_tangent, layout
             )
+            if dpi is not None:
+                # a JVP's tangent has its primal's dtype, and getPressure's need
+                # not be the FFI's
+                dpi = dpi.astype(pi.dtype)
             # what was read from the runner; dp and dpi are tracers whenever the
             # tangent is (DESC's Jacobian), and say nothing about the runner
             _release_if_concrete(st, (G_all, G_p, pi))

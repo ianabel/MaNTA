@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 """A LaTeX table of desc-optimize.py runs' objective and sources: for each run,
-the content its source scalars hold fixed (the stored energy, and with the
-density evolving the particle content), then the source strengths -- the
+the stored energy its source scalars hold fixed, then the source strengths -- the
 heating power, which is what is optimised, in bold -- and the energy
 confinement time tau_E = W / P_aux they give, at the start and at the end of
 the optimisation.
@@ -29,6 +28,12 @@ Where the values come from:
   per run, so run it where the runs ran. --no-recompute leaves them out.
   Both ends are read with the one stage's targets, so a run whose stages
   change them (eq_random*) gets a wrong initial W and tau_E;
+* the heating power, for an aux_power run with its <eq_name>_aux_power_history.npy:
+  the first and last values there, G in MW m^-3 times the volume inside the
+  last node, rather than the heights. It is the quantity optimised, and its
+  first value outlives an _initial.nc overwritten by a later solve. A file whose
+  own height gives a power more than MISMATCH away is not that end's state: it
+  is reported, and its particle source left out;
 * totals: a height h is the peak of a Gaussian source density, so the total
   is h ref * int shape(rho) V_r(rho) drho over that equilibrium (the first
   member of the family, prepared, or the last), ref being the physical value
@@ -38,7 +43,7 @@ Where the values come from:
 * the set content: the target profile the scalar constraint holds (the
   scalar's target, StellaratorTransport.scalar_target) integrated over the
   start's volume: W = int (3/2) n T dV summed over ions and electrons, in MJ, and
-  N = int n dV, the particle content. Without evolveDensity only the ions are
+  N = int n dV, the particle content, printed but not in the table. Without evolveDensity only the ions are
   transported, and W is their energy alone;
 * tau_E: W / P_aux, the aux_power objective as a time. The scalar holds the
   target profile, not the energy in MJ, so each W is over its own
@@ -111,6 +116,10 @@ from sources import SourceScalar, scalar_kinds, source_shape  # noqa: E402
 from stellarator_multichannel import StellaratorTransport  # noqa: E402
 
 N_QUAD = 64  # Gauss-Legendre points for the radial integrals
+# relative difference between the history's heating power and an output file's.
+# Above the ~10% the start moves when the profiles are first made consistent,
+# after _initial.nc is written
+MISMATCH = 0.25
 
 HEAT = {"Ion": "ions", "Electron": "electrons"}
 
@@ -140,6 +149,13 @@ def volume_derivative(eq, rho):
     """DESC's dV/drho [m^3] at rho."""
     grid = LinearGrid(rho=rho, M=eq.M_grid, N=eq.N_grid, NFP=eq.NFP)
     return np.asarray(grid.compress(eq.compute("V_r(r)", grid=grid)["V_r(r)"]))
+
+
+def history_power(path, volume):
+    """{"initial", "final"}: the aux heating [W] at the ends of an aux_power
+    history, given the volumes [m^3] its G is averaged over."""
+    h = np.atleast_1d(np.load(path))
+    return {"initial": h[0] * volume["initial"] * 1e6, "final": h[-1] * volume["final"] * 1e6}
 
 
 def scalar_name(kind, st_config):
@@ -249,6 +265,29 @@ def run_table(name, index, label, run_dir):
             totals[when] = h * ref[units] * float(w @ (shape * Vr[when]))
         rows.append((kind, totals))
 
+    history_file = os.path.join(run_dir, out["history_file"])
+    if cfg["objective"]["function"] == "aux_power" and os.path.exists(history_file):
+        volume = {}
+        for when, eq in (("initial", eq_start), ("final", eq_final)):
+            grid = LinearGrid(
+                rho=float(points[-1]), M=eq.M_grid, N=eq.N_grid, NFP=eq.NFP
+            )
+            V = grid.compress(eq.compute("V(r)", grid=grid)["V(r)"])
+            volume[when] = float(np.asarray(V)[0])
+        power = dict(rows)[SourceScalar.HeatingPower]
+        for when, P in history_power(history_file, volume).items():
+            if when in power and abs(power[when] - P) > MISMATCH * abs(P):
+                f = initial_file if when == "initial" else final_file
+                print(
+                    f"{label}: WARNING: {f} has {power[when] / 1e6:.3g} MW of "
+                    f"heating where the history's {when} value is {P / 1e6:.3g} MW: "
+                    "it is not that state (overwritten?). Using the history's"
+                )
+                for kind, totals in rows:
+                    if kind != SourceScalar.HeatingPower:
+                        totals.pop(when, None)
+            power[when] = P
+
     c = params.constants
     W_MJ = {
         when: held[SourceScalar.HeatingPower] * c.n0 * c.T0 * 1e-6
@@ -286,16 +325,15 @@ def latex(blocks):
         r"\begin{table}",
         r"  \begin{center}",
         r"\def~{\hphantom{0}}",
-        r"  \begin{tabular}{lcclccc}",
-        r"    Config & Stored energy (MJ) & $N$ ($10^{20}$) & Quantity & Initial & Final & Change \\",
+        r"  \begin{tabular}{lclccc}",
+        r"    Config & Stored energy (MJ) & Quantity & Initial & Final & Change \\",
         r"    \hline",
     ]
     for i, b in enumerate(blocks):
-        # the run's label and set content on its first row only
+        # the run's label and set energy on its first row only
         head = [
             rf"\emph{{{b['label']}}}",
             fmt(b["W_MJ"]["initial"], 1.0),
-            fmt(b["N"], 1e20),
         ]
         rows = []
         for kind, t in b["rows"]:
@@ -325,7 +363,7 @@ def latex(blocks):
             ]
         )
         for j, cells in enumerate(rows):
-            lead = head if j == 0 else ["", "", ""]
+            lead = head if j == 0 else ["", ""]
             lines.append("     " + " & ".join(lead + cells) + r" \\")
         if i < len(blocks) - 1:
             lines.append(r"    \hline")

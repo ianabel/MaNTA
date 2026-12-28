@@ -256,6 +256,7 @@ Checks, all under `TEST_STELLARATOR=true`:
 | | what it checks |
 |---|---|
 | `diagnostics/itg_check.py` | the bare ensemble on the table reproduces `NNITGProxy.compute`; interpolation between table points; units; the `compute_dke_sol` signature through `vmap_batched`; Jacobians; floor; no retrace on a new equilibrium; `d/d(params)` through the builder |
+| `diagnostics/fd_check_objective.py` | the objective's gradient, and with `--pressure --bootstrap` the consistency rows', against central differences in DESC's data; `--evolve-density --source-scalars --objective HeatingPower` is the aux-power case |
 | `diagnostics/fd_check_itg.py --mode params` | the ITG adjoint columns: fields fixed, builder `params` perturbed, JVP against central differences |
 | `diagnostics/fd_check_itg.py --mode proximal` | the same objective inside `ProximalProjection` over `ForceBalance`, as `scan_eq_ambipolar.py` uses it |
 

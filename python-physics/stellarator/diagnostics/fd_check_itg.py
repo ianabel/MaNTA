@@ -63,7 +63,13 @@ import manta as MaNTA
 import objective as objective_module
 from objective import ObjectiveFromUserWithParams, make_objective
 from itg_wrapper import ITGFluxBuilder, build_itg_proxy, itg_field_lines
-from fd_check_objective import DATA_NAMES, YANCC_RES, load_eq, make_config
+from fd_check_objective import (
+    DATA_NAMES,
+    YANCC_RES,
+    load_eq,
+    make_config,
+    solve_failed,
+)
 
 MODEL_ROOT = os.environ.get(
     "ITG_MODEL_DIR", "/home/eatocco/projects/itg-proxy/demo/neural_networks"
@@ -96,9 +102,11 @@ def parse_args():
     # read by fd_check_objective.make_config
     p.add_argument("--source-scalars", action="store_true",
                    help="SourceScalars: source heights as global scalars pinned to "
-                   "the initial profile's content")
+                   "the content of a target profile (fd_check_objective.make_config)")
     p.add_argument("--heating-channel", choices=["Ion", "Electron"], default="Ion")
-    p.add_argument("--ss-test", default="Residual", help="SteadyStateTest")
+    p.add_argument("--ss-test", default=None,
+                   help="SteadyStateTest; default Residual, or NewtonStep with "
+                   "--source-scalars")
     p.add_argument("--itg-scale", type=float, default=1.0,
                    help="ITGScale. Below 1 the ITG term is a small share of the "
                    "transport, and the proximal JVP's ITG part (0.3%% of it at "
@@ -189,7 +197,7 @@ def check_params(args, fun, grid, data, eq):
     t0 = time.time()
     G0 = float(f(base))  # the JVP restarts from this solve's restart file
     print(f"base G = {G0:.12e}  ({time.time() - t0:.1f} s)")
-    if G0 == 1e-10:
+    if solve_failed(G0):
         sys.exit("base solve did not converge (objective returned its 1e-10 sentinel)")
 
     t0 = time.time()

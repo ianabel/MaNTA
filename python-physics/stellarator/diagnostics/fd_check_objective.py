@@ -1,7 +1,8 @@
-"""Finite-difference check of the custom JVP in `objective.py`.
+"""Finite-difference check of the derivative rules in `objective.py`.
 
-`make_objective`'s JVP contracts MaNTA's spatial adjoint gradient `G_p` with
-the tangent DESC hands it, after ravelling each node's tangent and prepending
+`make_objective`'s custom VJP (mode "rev", what desc-optimize.py uses and the
+default here) and custom JVP (`--mode fwd`) contract MaNTA's spatial adjoint
+gradient `G_p` with the tangent DESC hands them, after ravelling each node's tangent and prepending
 `1 + 2 nzeta + 2 ntheta` zeros. Whether that dot product is the directional
 derivative depends on three layouts agreeing element for element:
 
@@ -18,25 +19,36 @@ ways:
 1. `--layout-only` (cheap, no MaNTA solve): traces the real tangent structure
    through a probe with the same `filter_custom_jvp` signature and prints the
    three layouts side by side.
-2. The default: for each DESC data quantity, `jax.jvp` of the objective along
-   a smooth perturbation of that quantity against a central difference.
+2. The default: for each DESC data quantity, the derivative of the objective
+   along a smooth perturbation of that quantity against a central difference.
+   With `--pressure` and `--bootstrap` the node pressures and bootstrap
+   currents that the consistency terms differentiate are checked as well, each
+   as one sum over the nodes with unequal weights, so rows in the wrong order
+   show.
 
 The perturbations are applied to DESC's *data* (|B|, B^theta, V_r(r), ...),
 and the Fields are rebuilt from it with `yancc_data.from_data`, the same
-construction as `objective_from_user_fun` in `desc-optimize-ambipolar.py`. So
+construction as `objective_from_user_fun` in `desc-optimize.py`. So
 the tangent has the structure the optimizer gives it, without differentiating
 through DESC itself.
 
-Under TEST_STELLARATOR the fluxes and sources depend on the field only through
-V' and V'', so the expected derivative is nonzero for the V(r) quantities and
-zero for everything else. That is what makes it an alignment test: a shifted
-tangent puts the V'/V'' sensitivity on another quantity's row, or the dot
-product fails on a shape mismatch.
+The drift-kinetic solve is replaced by one of dke_sol.py's mocks. `--flux
+physical` (the default) reads <|B|>, so |B| and sqrt(g) as well as V' and V'',
+and has a bootstrap current, which reads a; `--flux linear`, the one
+`desc-optimize.py --test-flux` runs, reads V' and V'' alone. Every other
+quantity should give zero. That is what makes it an alignment test: a shifted
+tangent puts one quantity's sensitivity on another's row, or the dot product
+fails on a shape mismatch. What neither mock reaches is yancc's own derivative:
+the adaptive pitch grid, useMDKE, reuseF1. The ITG columns are
+fd_check_itg.py's.
 
-Run only with TEST_STELLARATOR=true:
+Run only with TEST_STELLARATOR=true; --M 4 --N 4 makes it quicker. The
+objective the paper's runs optimise, with both consistency terms:
 
     TEST_STELLARATOR=true PYTHONPATH=$PWD/build/python \\
-        python python-physics/stellarator/diagnostics/fd_check_objective.py --layout-only
+        python python-physics/stellarator/diagnostics/fd_check_objective.py \\
+        --evolve-density --source-scalars --objective HeatingPower \\
+        --pressure --bootstrap
 """
 
 import os
@@ -54,25 +66,6 @@ if os.environ.get("TEST_STELLARATOR") != "true":
 import argparse
 import tempfile
 import time
-
-import numpy as np
-import jax
-
-jax.config.update("jax_enable_x64", True)
-
-import jax.numpy as jnp
-import equinox as eqx
-from jax.flatten_util import ravel_pytree
-
-import desc
-import desc.examples
-import desc.io
-from desc.grid import LinearGrid
-from desc.backend import tree_unstack
-
-import manta as MaNTA
-from yancc_wrapper import yancc_data
-from objective import make_objective
 
 DATA_NAMES = [
     "B^theta",
@@ -92,8 +85,19 @@ DATA_NAMES = [
     "V_rr(r)",
 ]
 
-# what the test flux can see; everything else should difference to zero
-EXPECTED_NONZERO = {"V(r)", "V_r(r)", "V_rr(r)"}
+# the quantities that vary on a flux surface; the rest are functions of rho or
+# numbers
+SURFACE_NAMES = DATA_NAMES[:8]
+
+# G when the steady solve fails, and the same as the FFI returns it: a manta
+# built without MANTA_FFI_FP64 hands back float32
+FAILED = 1e-10
+
+
+def solve_failed(G):
+    return bool(np.isclose(G, FAILED, rtol=1e-6, atol=0.0))
+
+
 
 
 def parse_args():
@@ -104,7 +108,13 @@ def parse_args():
     p.add_argument("--M", type=int, default=None, help="DESC grid M (default eq.M_grid)")
     p.add_argument("--N", type=int, default=None, help="DESC grid N (default eq.N_grid)")
     p.add_argument("--keys", default=",".join(DATA_NAMES), help="data quantities to perturb")
-    p.add_argument("--eps", type=float, default=1e-4, help="relative perturbation size")
+    p.add_argument(
+        "--eps",
+        type=float,
+        default=None,
+        help="relative perturbation size. Default 1e-4, or 1e-3 where manta's FFI "
+        "is float32: G is then good to 6e-8, which 1e-4 makes 6e-4 of a derivative",
+    )
     p.add_argument("--tol", type=float, default=1e-3, help="relative agreement required")
     p.add_argument("--ss-tol", type=float, default=1e-10, help="primal SteadyStateTolerance")
     p.add_argument("--evolve-density", action="store_true")
@@ -112,7 +122,30 @@ def parse_args():
         "--source-scalars",
         action="store_true",
         help="SourceScalars: the particle and heating heights as global scalars "
-        "pinned to the initial profile's content",
+        "pinned to the content of the target profile",
+    )
+    p.add_argument(
+        "--target-density", type=float, default=0.6,
+        help="nTarget, with --source-scalars and --evolve-density. Not the "
+        "initial profile's 0.5: equal, a constraint gradient taken at the wrong "
+        "one of the two would pass",
+    )
+    p.add_argument(
+        "--target-temperature", type=float, default=1.3,
+        help="TTarget, with --source-scalars; likewise not the initial 1.0",
+    )
+    p.add_argument(
+        "--pressure", action="store_true",
+        help="PressureObjectives: check the node pressures' derivatives too",
+    )
+    p.add_argument(
+        "--bootstrap", action="store_true",
+        help="BootstrapObjectives: check the node bootstrap currents' too "
+        "(needs --evolve-density and --flux physical)",
+    )
+    p.add_argument(
+        "--flux", choices=["physical", "linear"], default="physical",
+        help="the mock standing in for yancc",
     )
     p.add_argument("--heating-channel", choices=["Ion", "Electron"], default="Ion")
     p.add_argument(
@@ -122,19 +155,56 @@ def parse_args():
     )
     p.add_argument(
         "--ss-test",
-        default="Residual",
-        help="SteadyStateTest: Residual (KINSOL) or NewtonStep (the default loop)",
+        default=None,
+        help="SteadyStateTest: Residual (KINSOL) or NewtonStep. Default Residual, "
+        "or NewtonStep with --source-scalars, which refuses the other",
     )
     p.add_argument("--layout-only", action="store_true")
     p.add_argument(
         "--mode",
         choices=["fwd", "rev"],
-        default="fwd",
-        help="make_objective's mode: fwd checks jax.jvp of its custom JVP, rev "
-        "contracts one jax.grad of its custom VJP with each perturbation",
+        default="rev",
+        help="make_objective's mode: rev (what the optimiser uses) contracts one "
+        "jax.vjp of its custom VJP with each perturbation, fwd checks jax.jvp of "
+        "its custom JVP",
     )
-    return p.parse_args()
+    args = p.parse_args()
+    if args.bootstrap and not (args.evolve_density and args.flux == "physical"):
+        p.error(
+            "--bootstrap needs --evolve-density and --flux physical: there is no "
+            "bootstrap current otherwise"
+        )
+    return args
 
+
+# The flux is chosen when stellarator_multichannel is imported, so the arguments
+# are read first. Not when fd_check_itg.py imports this file: the flux is its
+# own affair.
+ARGS = parse_args() if __name__ == "__main__" else None
+if ARGS is not None:
+    os.environ["STELLARATOR_TEST_FLUX"] = ARGS.flux
+
+# before anything else that might touch a device (jax_setup.py)
+import stellarator_multichannel  # noqa: F401
+import numpy as np
+import jax
+
+jax.config.update("jax_enable_x64", True)
+
+import jax.numpy as jnp
+import equinox as eqx
+from jax.flatten_util import ravel_pytree
+
+import desc
+import desc.examples
+import desc.io
+from desc.grid import LinearGrid
+from desc.backend import tree_unstack
+
+import manta as MaNTA
+from manta.jax.ffi_runner import cpu_fp_dtype
+from yancc_wrapper import yancc_data
+from objective import make_objective
 
 def load_eq(name):
     if name.endswith(".h5"):
@@ -144,7 +214,10 @@ def load_eq(name):
 
 
 def make_config(args):
+    """The case's config; fd_check_itg.py calls this with arguments of its own,
+    which need not have the ones read with getattr."""
     nodes = np.linspace(0.0, 1.0, args.cells + 1)
+    ss_test = args.ss_test or ("NewtonStep" if args.source_scalars else "Residual")
     st_config = {
         "ParticleSourceCenter": 0.0,
         "ParticleSourceHeight": 0.02,
@@ -166,6 +239,26 @@ def make_config(args):
         "useBatching": True,
         "adaptiveGrid": False,
     }
+    if args.source_scalars:
+        # the heights are initial guesses now: above what the targets need, with
+        # their steps capped, as the drivers start. From the small ones above,
+        # Newton on the physical mock heads for a hollow profile and stalls
+        heated, other = "NBI", "ECH"
+        if args.heating_channel == "Electron":
+            heated, other = other, heated
+        st_config.update(
+            {
+                "ParticleSourceHeight": 0.2,
+                heated + "Power": 5.0,
+                heated + "Width": 0.25,
+                other + "Power": 0.0,
+                "ScalarsMaxNewtonStep": 0.5,
+            }
+        )
+        st_config["TTarget"] = getattr(args, "target_temperature", 1.3)
+        # with the density fixed, its profile is not the scalars' to move
+        if args.evolve_density:
+            st_config["nTarget"] = getattr(args, "target_density", 0.6)
     solver_config = {
         "OutputFilename": "fd_check",
         "PolynomialDegree": args.degree,
@@ -174,13 +267,13 @@ def make_config(args):
         "tau": 0.5,
         "LowerBoundary": 0.0,
         "UpperBoundary": 1.0,
-        "Relative_tolerance": 1e-8,
-        "Absolute_tolerance": [1e-12],
+        "RelativeTolerance": 1e-8,
+        "AbsoluteTolerance": [1e-12],
         "delta_t": 1.0,
         "initialTimestep": 1e-2,
         "MinStepSize": 1e-12,
         "SteadyStateSolver": "PseudoTransient",
-        "SteadyStateTest": args.ss_test,
+        "SteadyStateTest": ss_test,
         "SteadyStateTolerance": args.ss_tol,
         "MaxRejectedSteps": 10,
         "restart": False,
@@ -188,7 +281,13 @@ def make_config(args):
         "solveAdjoint": False,
     }
     return (
-        {"Stellarator": st_config, "Solver": solver_config, "Objective": args.objective},
+        {
+            "Stellarator": st_config,
+            "Solver": solver_config,
+            "Objective": args.objective,
+            "PressureObjectives": getattr(args, "pressure", False),
+            "BootstrapObjectives": getattr(args, "bootstrap", False),
+        },
         nodes,
     )
 
@@ -201,18 +300,24 @@ def build_tree(data, grid):
     return (w.fields, w.Vp, w.Vpp)
 
 
-def perturbation(data, key, rho_nodes):
-    """A smooth relative perturbation of one quantity, zeros elsewhere.
+def perturbation(data, key, grid):
+    """A smooth relative perturbation of one quantity, zeros elsewhere: a
+    function of rho, and on the surface too for what varies there, so that a
+    tangent with its angles out of order shows.
 
     `name<r` restricts the perturbation to rho < r, which leaves the Dirichlet
     edge value (V'(x_R), through `InitialValue`) untouched.
     """
     key, _, cut = key.partition("<")
+    rho_nodes, theta, zeta = jnp.asarray(grid.nodes).T
     mask = (rho_nodes < float(cut)) if cut else jnp.ones_like(rho_nodes)
     tangent = {k: jnp.zeros_like(v) for k, v in data.items()}
     v = data[key]
     if v.shape == rho_nodes.shape:
-        tangent[key] = v * (1.0 + 0.5 * rho_nodes) * mask
+        shape = 1.0 + 0.5 * rho_nodes
+        if key in SURFACE_NAMES:
+            shape += 0.3 * jnp.cos(theta) + 0.2 * jnp.sin(grid.NFP * zeta + theta)
+        tangent[key] = v * shape * mask
     else:
         tangent[key] = v * jnp.ones_like(v)
     return tangent
@@ -319,75 +424,113 @@ def layout_report(data, grid):
 # ---------------------------------------------------------------------------
 
 
+def expected_nonzero(args):
+    """{output: the quantities it must depend on}, so that a derivative lost on
+    both sides does not pass as zero. Everything else differences to zero."""
+    volume = {"V(r)", "V_r(r)"}
+    plasma = {"V_r(r)", "V_rr(r)"}
+    if args.flux == "physical":
+        plasma |= {"|B|", "sqrt(g)"}
+    # two objectives the plasma does not enter: the energy content, when the
+    # scalars hold it, and the heating, when they do not
+    fixed = {"StoredEnergy": True, "HeatingPower": False}.get(args.objective)
+    G = volume if fixed == args.source_scalars else plasma
+    # V(r) is only the total volume V' is normalised by: it scales G, and leaves
+    # the profiles alone
+    return {"G": G | volume, "p": plasma, "jb": plasma | {"a"}}
+
+
 def fd_check(args, data, grid, config):
-    objective = make_objective(config, yancc_res=YANCC_RES, mode=args.mode)
+    objective = make_objective(
+        config, yancc_res=YANCC_RES, failure_value=FAILED, mode=args.mode
+    )
+
+    names = ["G"] + ["p"] * args.pressure + ["jb"] * args.bootstrap
+    # unequal weights, all of one sign so nothing cancels
+    weights = np.random.default_rng(0).uniform(0.5, 1.5, (2, grid.num_rho))
 
     def f(d):
-        G, _ = objective(build_tree(d, grid), grid)
-        return jnp.ravel(G)[0]
+        """G, then the weighted sums of the node pressures and currents."""
+        out = objective(build_tree(d, grid), grid)
+        values = [jnp.ravel(out[0])[0]]
+        if args.pressure:
+            values.append(jnp.dot(weights[0], out[1]))
+        if args.bootstrap:
+            values.append(jnp.dot(weights[1], out[2]))
+        # float64 whatever the FFI's width, so the cotangents are one dtype
+        return jnp.stack([v.astype(jnp.float64) for v in values])
 
-    rho_nodes = jnp.asarray(grid.nodes[:, 0])
     keys = [k.strip() for k in args.keys.split(",") if k.strip()]
 
     t0 = time.time()
-    # the JVP rule restarts from this run's restart file, so the base primal
-    # has to be the last solve before the JVPs
-    G0 = float(f(data))
-    print(f"\nbase G = {G0:.12e}  ({time.time() - t0:.1f} s)")
-    if G0 == 1e-10:
-        sys.exit("base solve did not converge (objective returned its 1e-10 sentinel)")
+    # the derivative rules restart from this run's restart file, so the base
+    # primal has to be the last solve before them
+    f0 = np.asarray(f(data))
+    print(f"\nbase {dict(zip(names, f0.tolist()))}  ({time.time() - t0:.1f} s)")
+    if solve_failed(f0[0]):
+        sys.exit("base solve did not converge")
 
-    jvps = {}
+    ad = {}
+    t0 = time.time()
     if args.mode == "rev":
-        # one gradient, then every directional derivative is a dot product
-        t0 = time.time()
-        grad = jax.grad(f)(data)
-        print(f"  grad (one vjp) ({time.time() - t0:.1f} s)")
+        # one gradient run, then every directional derivative is a dot product
+        _, pullback = jax.vjp(f, data)
+        grads = [pullback(row)[0] for row in jnp.eye(len(names))]
         for k in keys:
-            dk = perturbation(data, k, rho_nodes)
-            jvps[k] = float(
-                sum(jnp.vdot(grad[q], dk[q]) for q in data if dk[q] is not None)
+            dk = perturbation(data, k, grid)
+            ad[k] = np.array(
+                [float(sum(jnp.vdot(g[q], dk[q]) for q in data)) for g in grads]
             )
-            print(f"  vjp  {k:10s} {jvps[k]: .6e}")
-    for k in keys if args.mode == "fwd" else ():
-        t0 = time.time()
-        _, dG = jax.jvp(f, (data,), (perturbation(data, k, rho_nodes),))
-        jvps[k] = float(dG)
-        print(f"  jvp  {k:10s} {jvps[k]: .6e}  ({time.time() - t0:.1f} s)")
+        print(f"  vjp ({time.time() - t0:.1f} s)", flush=True)
+    else:
+        for k in keys:
+            ad[k] = np.asarray(jax.jvp(f, (data,), (perturbation(data, k, grid),))[1])
+        print(f"  {len(keys)} jvps ({time.time() - t0:.1f} s)", flush=True)
 
+    double = cpu_fp_dtype == jnp.float64
+    eps = args.eps or (1e-4 if double else 1e-3)
+    print(f"  central differences at eps = {eps:g}, FFI float{64 if double else 32}")
+    must_move = expected_nonzero(args)
     rows = []
     for k in keys:
-        dk = perturbation(data, k, rho_nodes)
-        plus = jax.tree_util.tree_map(lambda x, d: x + args.eps * d, data, dk)
-        minus = jax.tree_util.tree_map(lambda x, d: x - args.eps * d, data, dk)
-        t0 = time.time()
-        Gp, Gm = float(f(plus)), float(f(minus))
-        if 1e-10 in (Gp, Gm):
-            rows.append((k, jvps[k], float("nan"), float("nan"), "SOLVE FAILED"))
+        dk = perturbation(data, k, grid)
+        plus = jax.tree_util.tree_map(lambda x, d: x + eps * d, data, dk)
+        minus = jax.tree_util.tree_map(lambda x, d: x - eps * d, data, dk)
+        fp, fm = np.asarray(f(plus)), np.asarray(f(minus))
+        if solve_failed(fp[0]) or solve_failed(fm[0]):
+            rows += [(k, n, a, np.nan, np.nan, "SOLVE FAILED") for n, a in zip(names, ad[k])]
             continue
-        fd = (Gp - Gm) / (2 * args.eps)
-        scale = max(abs(fd), abs(jvps[k]))
-        floor = 1e-8 * abs(G0)
-        if scale < floor:
-            rel, verdict = 0.0, "ok (both ~0)"
-        else:
-            rel = abs(jvps[k] - fd) / scale
-            verdict = "ok" if rel < args.tol else "FAIL"
-        if k in EXPECTED_NONZERO and scale < floor:
-            verdict = "FAIL (expected nonzero)"
-        rows.append((k, jvps[k], fd, rel, verdict))
-        print(f"  fd   {k:10s} {fd: .6e}  ({time.time() - t0:.1f} s)")
+        for n, a, fd, base in zip(names, ad[k], (fp - fm) / (2 * eps), f0):
+            # what the difference cannot resolve: the FFI's rounding of the two
+            # values, or for a float64 one the solves' own tolerance
+            noise = abs(base) * max(1e-8, float(jnp.finfo(cpu_fp_dtype).eps) / eps)
+            scale = max(abs(fd), abs(a))
+            rel = abs(a - fd) / scale if scale else 0.0
+            if scale < noise:
+                verdict = "ok (both ~0)"
+                if k.partition("<")[0] in must_move[n]:
+                    verdict = "FAIL (expected nonzero)"
+            elif rel < args.tol:
+                verdict = "ok"
+            elif abs(a - fd) < noise:
+                verdict = "ok (to the difference's round-off)"
+            else:
+                verdict = "FAIL"
+            rows.append((k, n, a, fd, rel, verdict))
 
-    print(f"\n{'quantity':10s} {'jvp':>14s} {'central FD':>14s} {'rel err':>10s}  verdict")
-    for k, j, fd, rel, verdict in rows:
-        print(f"{k:10s} {j: 14.6e} {fd: 14.6e} {rel: 10.2e}  {verdict}")
-    failed = [r for r in rows if not r[4].startswith("ok")]
+    print(
+        f"\n{'quantity':10s} {'of':>3s} {args.mode + ' AD':>14s} "
+        f"{'central FD':>14s} {'rel err':>10s}  verdict"
+    )
+    for k, n, a, fd, rel, verdict in rows:
+        print(f"{k:10s} {n:>3s} {a: 14.6e} {fd: 14.6e} {rel: 10.2e}  {verdict}")
+    failed = [r for r in rows if not r[-1].startswith("ok")]
     print("\nFD check:", "OK" if not failed else f"{len(failed)} FAILED")
     return not failed
 
 
 def main():
-    args = parse_args()
+    args = ARGS
     config, nodes = make_config(args)
     eq = load_eq(args.eq)
 
