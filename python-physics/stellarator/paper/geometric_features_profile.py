@@ -34,6 +34,17 @@ neither holds the radial drift):
 
 Both are in GX's normalisation, 2 a B_ref / B^3 B x grad B . grad x and
 2 a B_ref / B^2 B x kappa . grad y, x and y lengths and B in B_ref.
+
+Beside the features, a panel of what they multiply: the ion temperature gradient
+a/L_T = -d ln Ti / d rho that MaNTA found, the network's own input. It needs the
+runs' MaNTA output beside their families (stellarator_opt<name>_acc.nc for a family
+<name>_all_equilibria.h5, <name> being the configuration), and is left out, with a
+message, when a run has none; --no-gradient leaves it out regardless. Each run has a
+start of its own there, dashed in its colour: they share the initial equilibrium and
+not the transport on it. That is the run's _initial.nc, or where that is missing the
+solve sources_table.py makes in its place, and is not drawn if its heating against
+the final state's is not what the run's history has (an _initial.nc overwritten by a
+later solve).
 """
 
 import argparse
@@ -56,6 +67,13 @@ SETS = {
         "bad_curvature": r"Bad curvature (mean)",
     },
 }
+
+
+GRADIENT = r"$a/L_{T_i}$"
+# relative difference between a run's initial/final heating in its MaNTA files and
+# in its history, above which the initial file is not the initial state
+# (sources_table.py's)
+MISMATCH = 0.25
 
 
 def features(T):
@@ -108,12 +126,19 @@ def main(argv=None):
     )
     p.add_argument("--initial", metavar="FILE", help="the re-solved initial equilibrium")
     p.add_argument("--config", default="eq_aux_itg_test", help="for making --initial")
+    p.add_argument("--configs", help="the configs file (default paper/configs.py)")
+    p.add_argument("--no-gradient", action="store_true", help="leave a/L_T out")
     p.add_argument("--check", type=float, metavar="RHO", help="compare with gx_geometry")
     p.add_argument("--gx-geometry", help="for --check: the directory holding gx_geometry")
     p.add_argument("--out", default="figs/geometric_features_profile.pdf")
     args = p.parse_args(argv)
     if args.model_dir is None:
         p.error("pass --model-dir, or set ITG_MODEL_DIR")
+
+    if args.configs:
+        import base_config
+
+        base_config.use_configs(args.configs)
 
     import desc.io
     from itg_wrapper import itg_field_lines
@@ -139,6 +164,8 @@ def main(argv=None):
         resolve_initial(first, args.config, args.initial)
     initial = (args.initial, None) if args.initial else (finals[0][1], 0)
     curves = [("Initial", *initial), *finals]
+    # before the features, which take minutes
+    gradients = None if args.no_gradient else run_gradients(finals, initial, args)
 
     print(f"{len(rho)} radii x {len(alpha)} field lines", flush=True)
     # a process per equilibrium: most of the time is single-threaded tracing
@@ -157,9 +184,22 @@ def main(argv=None):
                 + "".join(f"{f'{v.mean():.3f} ({v.min():.3f}..{v.max():.3f})':>28}" for v in row)
             )
 
+    if gradients:
+        print("\na/L_T, initial -> final")
+        print("  rho " + "".join(f"{label:>28}" for label in gradients))
+        for r in rho:
+            cells = []
+            for g in gradients.values():
+                a, b = (
+                    f"{np.interp(r, *g[when]):.2f}" if when in g else "--"
+                    for when in ("initial", "final")
+                )
+                cells.append(f"{a} -> {b}")
+            print(f"{r:5.2f} " + "".join(f"{c:>28}" for c in cells))
+
     if args.check is not None:
         check(curves, args)
-    plot(rho, profiles, SETS[args.set], args.out)
+    plot(rho, profiles, SETS[args.set], args.out, gradients)
 
 
 def load(path, member):
@@ -173,6 +213,102 @@ def profile(path, member, rho, alpha, args):
     """The features of one equilibrium, each (n_rho, n_alpha)."""
     eq = load(path, member)
     return features(signals(eq, rho, alpha, args.model_dir, args.nz_internal))
+
+
+def a_over_LT(nc_file, eq, density, rho_upper, rho_min, rho_max):
+    """(rho, a/L_T) of the ions at the last slice of a MaNTA output, at its own
+    points in [rho_min, rho_max]. The variables are V' n and (3/2) V' n T: with the
+    density evolving V' and n drop out of the logarithmic derivative, and with it
+    fixed (`density`, aux_setup.run_files') V''/V' is eq's and n'/n the profile's."""
+    import jax
+    from desc.grid import LinearGrid
+    from netCDF4 import Dataset
+    from stellarator_state import StellaratorState
+
+    with Dataset(nc_file) as d:
+        x = np.asarray(d["x"][:])
+        keep = (x >= rho_min) & (x <= rho_max)
+        x = x[keep]
+
+        def dln(name):
+            u, q = (np.asarray(d[f"{name}/{v}"][-1, :])[keep] for v in "uq")
+            return q / u
+
+        dlnT = dln("IonEnergy")
+        if density is None:
+            return x, dln("Density") - dlnT
+
+    def n(r):
+        return StellaratorState.initial_profile(
+            r, density["EdgeDensity"], density["n0"], rho_upper, density["alpha"]
+        )
+
+    grid = LinearGrid(rho=x, M=eq.M_grid, N=eq.N_grid, NFP=eq.NFP)
+    data = eq.compute(["V_r(r)", "V_rr(r)"], grid=grid)
+    Vp, Vpp = (np.asarray(grid.compress(data[k])) for k in ("V_r(r)", "V_rr(r)"))
+    return x, Vpp / Vp + np.asarray(jax.vmap(jax.grad(n))(x) / n(x)) - dlnT
+
+
+def initial_state(cfg, out, run_dir, label):
+    """The MaNTA output of the run's first solve, or None."""
+    from netCDF4 import Dataset
+
+    name = "NBIPower" if cfg["heating_channel"] == "Ion" else "ECHPower"
+
+    def height(path):
+        with Dataset(path) as d:
+            return float(d[name][-1]) if name in d.variables else None
+
+    final = height(os.path.join(run_dir, out["fname"] + "_acc.nc"))
+    history = os.path.join(run_dir, out["history_file"])
+    ratio = None
+    if final and cfg["objective"]["function"] == "aux_power" and os.path.exists(history):
+        h = np.atleast_1d(np.load(history))
+        ratio = h[0] / h[-1]
+    for path in (
+        os.path.join(run_dir, out["fname"] + "_initial.nc"),
+        os.path.join(run_dir, f"stellarator_optsources_{cfg['eq_name']}_initial_acc.nc"),
+    ):
+        if not os.path.exists(path):
+            continue
+        if ratio is None:
+            print(f"{label}: no heating history to check {path} against")
+            return path
+        got = height(path) / final
+        if abs(got - ratio) <= MISMATCH * abs(ratio):
+            return path
+        print(
+            f"{label}: WARNING: {path} has {got:.3g} times the final heating where the "
+            f"history has {ratio:.3g}: not the initial state (overwritten?). Not used"
+        )
+    print(f"{label}: no initial MaNTA state, so no initial a/L_T")
+    return None
+
+
+def run_gradients(finals, initial, args):
+    """{label: {"initial", "final": (rho, a/L_T)}}, or None if a run has no output."""
+    import aux_setup
+    import base_config
+
+    result = {}
+    for label, path, member in finals:
+        run_dir = os.path.dirname(path) or "."
+        name = os.path.basename(path).removesuffix("_all_equilibria.h5")
+        try:
+            cfg = base_config.get_config(*base_config.split_run(name))
+        except (KeyError, FileNotFoundError) as e:
+            print(f"no a/L_T panel: {label}: {e}")
+            return None
+        files = aux_setup.run_files(cfg, run_dir)
+        if not os.path.exists(files["manta"]):
+            print(f"no a/L_T panel: {label}: no {files['manta']}")
+            return None
+        rest = (files["density"], cfg["grid"]["rho_upper"], args.rho_min, args.rho_max)
+        result[label] = {"final": a_over_LT(files["manta"], load(path, member), *rest)}
+        start = initial_state(cfg, aux_setup.outputs(cfg), run_dir, label)
+        if start:
+            result[label]["initial"] = a_over_LT(start, load(*initial), *rest)
+    return result
 
 
 def resolve_initial(eq, config, path):
@@ -208,7 +344,7 @@ def check(curves, args):
                 print(f"  {label}: {n} {u:.4f}, gx_geometry {v:.4f} ({u / v - 1:+.2%})")
 
 
-def plot(rho, profiles, names, out):
+def plot(rho, profiles, names, out, gradients=None):
     import matplotlib
 
     matplotlib.use("Agg")
@@ -217,7 +353,8 @@ def plot(rho, profiles, names, out):
     import paper_style
 
     paper_style.use()
-    fig, axs = plt.subplots(1, len(names), figsize=(2.75 * len(names), 2.8), layout="constrained")
+    n = len(names) + bool(gradients)
+    fig, axs = plt.subplots(1, n, figsize=(2.75 * n, 2.8), layout="constrained")
     # in the order the runs are given: w/o neoclassical, with it, then others
     styles = [
         paper_style.INITIAL,
@@ -234,6 +371,26 @@ def plot(rho, profiles, names, out):
         ax.set_xlim(0, 1)
         if name not in SETS["landreman"]:
             ax.set_ylim(bottom=0)
+    if gradients:
+        ax = axs[-1]
+        for (label, g), style in zip(gradients.items(), styles[1:]):
+            if "initial" in g:
+                ax.plot(*g["initial"], **{**style, "ls": "--"})
+            ax.plot(*g["final"], **style)
+        ax.set_xlabel(r"$\rho$")
+        ax.set_ylabel(GRADIENT)
+        ax.set_xlim(0, 1)
+        # the edge's is tens of times the core's, where the runs differ too
+        if all(np.all(y > 0) for g in gradients.values() for _, y in g.values()):
+            ax.set_yscale("log")
+        if any("initial" in g for g in gradients.values()):
+            ax.legend(
+                handles=[
+                    plt.Line2D([], [], color="0.4", ls=ls, label=when)
+                    for ls, when in (("--", "Initial"), ("-", "Final"))
+                ],
+                fontsize=8,
+            )
     handles, labels = axs[0].get_legend_handles_labels()
     fig.legend(
         handles, labels, loc="outside upper center", ncol=len(labels), fontsize=8, frameon=False
