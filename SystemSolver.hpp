@@ -32,6 +32,7 @@
 #include "gridStructures.hpp"
 #include "TransportSystem.hpp"
 #include "DGSoln.hpp"
+#include "ModelOutput.hpp"
 #include "NetCDFIO.hpp"
 #include "AdjointProblem.hpp"
 #include "Postprocessing.hpp"
@@ -3612,6 +3613,50 @@ class SystemSolver
         // restart file against the time the run reached.
         void initialiseFieldOutput(NetCDFIO &file, Time tEval);
         void writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval);
+
+        // The model's *own* writes into that same group: whatever it declares
+        // and puts there through its three output hooks (GEOMETRY-IO-PLAN.md
+        // D3). Beside the three above rather than inside them, because they do
+        // not go to the same places. MaNTA's geometry group is written into
+        // both <stem>.nc and <stem>.restart.nc; a model's own output is
+        // derived, so it goes into the slice file and into neither restart
+        // file (GEOMETRY-IO-PLAN.md 10.4).
+        //
+        // Only the writer knows which file it was opened on, so only
+        // initialiseModelOutput takes one: the other two write through it.
+        // Nothing at all unless the model's spec sets writesOutput -- see
+        // modelWritesOutput.
+        //
+        // finaliseModelOutput runs where finaliseDiagnostics does, and so is
+        // absent for the same reason where that is: a run that failed writes
+        // its last state through writeBeforeFailing and closes, and a model's
+        // summary of a run that did not finish would be a summary of nothing.
+        void initialiseModelOutput(NetCDFIO &file, Time tEval);
+        void writeModelTimeslice(size_t tIndex, Time tEval);
+        void finaliseModelOutput();
+
+        // Whether the attached geometry source writes anything of its own.
+        // Asked of the spec rather than inferred from the override, as
+        // writesRestart is, and load-bearing for the same reason: the hooks are
+        // handed the equilibrium at the written state, and on a run with
+        // WriteGeometry off neither cache is at that state, so finding out
+        // would cost an equilibrium solve a model with nothing to write must
+        // not pay.
+        bool modelWritesOutput() const;
+
+        // The names the model's group already holds: every geometry slot and,
+        // where there is a field model, every field DOF -- whether or not this
+        // run writes them. Which ones it writes is configuration
+        // (GeometryOutputSlots), and a collision reported by only some runs
+        // would be worse than one reported by none.
+        std::vector<std::string> modelOutputReservedNames() const;
+
+        // Alive for the length of a run, usable only inside the three hook
+        // calls. Null until initialiseModelOutput makes one, and reset in
+        // initialize()'s unconditional part: it holds a netCDF group of the
+        // previous run's closed file, which is the RF_cellwise rule applied to
+        // a handle rather than to data.
+        std::unique_ptr<ModelOutput> modelOutputWriter;
 
         size_t S_DOF,
         U_DOF, Q_DOF, AUX_DOF, SQU_DOF;

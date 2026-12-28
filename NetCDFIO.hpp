@@ -100,6 +100,16 @@ public:
 
 	netCDF::NcGroup CreateGroup(std::string name, std::string description);
 
+	// A group that already exists, and the file's own two dimensions. For
+	// ModelOutput, which writes into one group of a file it does not own: it
+	// needs the group to write into and `t` and `x` to put variables on, and
+	// nothing else of the file. Null if there is no such group, which is the
+	// caller's to report -- NetCDFIO has nothing to say about why one was
+	// expected.
+	netCDF::NcGroup GetGroup(std::string const &name) { return data_file.getGroup(name); }
+	netCDF::NcDim TimeDimension() const { return TimeDim; }
+	netCDF::NcDim SpaceDimension() const { return SpaceDim; }
+
 	size_t AddTimeSlice(double T);
 
 	void AppendToTimeSeries(std::string const &name, double value, size_t tIndex);

@@ -38,7 +38,7 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 0 | steady-state output time; output failures masking solver failures | **built**, PR #103 |
 | 1 | the geometry plan: every point set announced to the source in advance | **built** (`GEOMETRY-OUTPUT-PLAN.md` tasks 1-3): `GeometryPlan.hpp`, `geometryPlanFor`, `prepareGeometry` on both models and the Python trampoline, and `every_geometry_call_is_announced` holding both directions. Two corrections to the design are recorded in §1.2 below |
 | 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **built**: the batched call, the separate output cache and `WriteGeometry` by `477f96d` (2026-12-03, two days after this was written and without reference to it); `OutputGeometry`, `FieldSlot::output`, the `GeometryOutputSlots` key and the fill-value guard by `GEOMETRY-OUTPUT-PLAN.md` tasks 4-6. **D2 and §1.1 below are the design, not the code**; `GEOMETRY-OUTPUT-PLAN.md` §1 and §1.2 have the accounting |
-| 3 | a geometry source's own output group | design |
+| 3 | a geometry source's own output group | **built** (P4): `ModelOutput`, the three hooks on both models, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both specs, and the four naming refusals. C++ only; `manta.OutputGroup` and the trampolines are P8's, per §10.1. `ModelOutput::addVariable` has no `timeDependent` argument -- see §10.8 |
 | 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. `Total` (`ComputeOutputTotals`) is 4b and unbuilt; the trampolines and `manta.jax`'s `output` are P8's, per §10.1. The `outputSlice()` accessor shipped in P1 |
 | 5 | initial state with geometry (two-stage) | design |
 | 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. C++ only; the trampolines and `manta.jax`'s `boundary_value` are P8's, per §10.1 |
@@ -713,8 +713,9 @@ class ModelOutput {
 public:
     void addDimension(std::string const &name, std::vector<double> const &coordinate);
     void addVariable(std::string const &name, std::vector<std::string> const &dims,
-                     std::string const &description, std::string const &units,
-                     bool timeDependent);           // "t" and "x" are the run's own
+                     std::string const &description, std::string const &units);
+                                                    // "t" and "x" are the run's own; "t" only first.
+                                                    // No timeDependent flag: see 10.8
     void put(std::string const &name, Eigen::Ref<const Matrix> values,
              std::optional<size_t> tIndex = {});    // up to two non-time dims
     void putTensor(std::string const &name, std::vector<double> const &values,
@@ -812,8 +813,9 @@ manta.GeometryPointSet      # .use: manta.GeometryUse, .cadence: manta.GeometryC
 manta.BoundarySide          # Lower, Upper  (py::native_enum, as SteadyOutcome)
 manta.Output(name, description="", units="", kind=manta.OutputKind.Profile)
 manta.OutputGroup           # add_dimension(name, coordinate), add_variable(name, dims, description,
-                            #   units, time_dependent=True), put(name, values, t_index=None),
-                            #   add_attribute(name, value)
+                            #   units), put(name, values, t_index=None),
+                            #   put_tensor(name, values, shape, t_index=None),
+                            #   add_attribute(name, value)      # no time_dependent: see 10.8
 
 class Case(manta.TransportSystem):
     initial_state_reads_geometry = True       # class attributes, read into the spec
@@ -968,14 +970,35 @@ What follows is the proposal as written.
 
 ### Step 3. A model's own output group
 
+**Built in P4** (`ModelOutput.hpp`/`.cpp`, the three hooks on `EquilibriumModel`
+and `FieldModel`, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both
+specs, and `SystemSolver::{initialiseModelOutput, writeModelTimeslice,
+finaliseModelOutput}`). `manta.OutputGroup` and the Python model's three hooks
+are P8's, per §10.1.
+
 * `ModelOutput`, `manta.OutputGroup`, the three hooks on both models, and the
   name-collision refusal.
-* Tests:
+* Tests, in `Tests/UnitTests/ModelOutputTests.cpp` (7 cases):
   * a C++ fixture writing a `(t, R, Z)` array and a time series, read back
-    against what it wrote at every slice and at the steady label;
-  * a collision with a slot name refused at setup, naming both;
+    against what it wrote at every slice and at the steady label. The array and
+    the series are written to satisfy an identity -- `psi_RZ(t, i, j) =
+    psi_axis(t) + i + 10 j` -- so the readback needs nothing from the physics,
+    and the fixture mesh is 3 x 2 rather than square so that R and Z the wrong
+    way round is a shape error rather than a silent transpose. **Worst cell miss
+    0 at every slice**, on the march, at tier 2, and through
+    `FieldModelEquilibrium`'s forwarding;
+  * a collision with a slot name refused at setup, naming both -- extended to
+    three collisions, since one refusal checked would not distinguish a general
+    rule from a special case: a variable named after a geometry slot, a
+    dimension named `x`, an attribute named `label`;
   * an `OutputGroup` held past its call raises;
-  * a Python model doing the same (`test_model_output.py`).
+  * a Python model doing the same (`test_model_output.py`) -- **P8**;
+  * added: the control, `a_model_that_declares_no_output_is_asked_for_nothing`,
+    which is `writesOutput`'s whole argument -- no hook call *and*
+    `getOutputEquilibriumSolves() == 0` on a `WriteGeometry = false` run; and
+    `the_model_s_own_output_is_not_in_the_restart_file`, which §10.4 requires
+    and which the shared `initialiseFieldOutput` would otherwise have given
+    away for free.
 * Does not cover: netCDF limits on the model's dimension sizes.
 
 ### Step 4. Declared case outputs
@@ -1757,6 +1780,31 @@ the scalar one is made. Lifting it is a real transposition -- an extended
 adjoint coupling variable with `applyCT`/`applyLT` over the appended points --
 and it would lift the scalar refusal with it, since both want the same thing.
 That is one piece of work, not two, and it belongs to neither P2 nor P7.
+
+### 10.8 `addVariable` has no `timeDependent` argument
+
+§4.1 gave it one, beside a `dims` list whose comment said "`t` and `x` are the
+run's own" and whose worked MEQ call is `add_variable("psi_RZ", ["t", "R",
+"Z"])`. Those are two spellings of one fact, and they disagree: with `t` in
+`dims` the flag carries no information, and without it the flag would have to
+be authoritative and the MEQ call is wrong.
+
+**`dims` wins and the flag is dropped.** It is the one that already has to be
+right -- the dimension list is what netCDF is given -- and a variable's time
+dependence is exactly "does it carry `t`". Two spellings of one fact is the
+shape of defect this tree keeps meeting (`getDoF()`'s three copies,
+`outputGridFor`'s three), and the usual remedy of checking one against the other
+does not apply here: a new API need not grow a redundant argument just so that
+it can be validated against itself. `put` already says which slice is being
+written, and the writer refuses a time index on a variable without `t` and
+demands one on a variable with it.
+
+One rule follows and is enforced: `t` may appear only first, because netCDF
+grows only the unlimited dimension and only in first position. Left to netCDF
+that is an `NcBadDim` at the first `put`, long after the declaration that is
+wrong.
+
+**P8 binds it without `time_dependent`.** §4.2's signature is superseded here.
 
 ### 10.6 Still open
 

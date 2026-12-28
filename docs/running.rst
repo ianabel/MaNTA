@@ -103,6 +103,14 @@ With a :doc:`field model <field_coupling>` attached, both ``<stem>.nc`` and
   geometry is expressed against. MaNTA does not interpret it; recording it is
   what lets a reader know what the run's :math:`x` meant.
 
+A model that declares ``writesOutput`` writes whatever else it wants into that
+same group — dimensions of its own, variables on them, attributes — through its
+three output hooks (:ref:`model-own-output`). Those writes go into
+``<stem>.nc`` only: a restart file carries what reconstructs MaNTA's state and
+nothing derived. A name colliding with a slot, a field unknown, the run's
+``t`` or ``x``, or the group's ``description`` or ``label`` is refused when the
+file is opened, naming both sides.
+
 The restart file additionally records ``RestartData/nField``, which is how many
 of the trailing entries of ``Y`` are :math:`\psi`. It is written on every run,
 so an uncoupled file says ``nField = 0`` rather than leaving a reader to

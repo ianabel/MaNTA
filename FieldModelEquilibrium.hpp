@@ -68,6 +68,23 @@ public:
                                 Vector const &weights, Time t,
                                 std::vector<Position> const &geometryPoints) override;
 
+    // The model's own output group, forwarded with psi in place of the
+    // equilibrium -- which is what the equilibrium holds. Forwarded for
+    // prepareGeometry's reason: the hooks are the model's and have nothing to
+    // do with the tier it is run at, and a default that silently wrote nothing
+    // would make a model's group depend on its FieldCoupling key.
+    void initialiseOutput(ModelOutput &out, Equilibrium const &e, Time t) override
+    {
+        model->initialiseOutput(out, psi(e), t);
+    }
+
+    void writeOutput(ModelOutput &out, Equilibrium const &e, Time t, size_t tIndex) override
+    {
+        model->writeOutput(out, psi(e), t, tIndex);
+    }
+
+    void finaliseOutput(ModelOutput &out) override { model->finaliseOutput(out); }
+
     void resetForRun() override { model->resetForRun(); }
 
     FieldModel const &fieldModel() const { return *model; }

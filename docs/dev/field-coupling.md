@@ -416,6 +416,43 @@ flag every tier-0 run paid an extra equilibrium solve to build a restart the
 default `WriteRestart` discarded;
 `write_geometry_off_asks_nothing_for_output` is what caught it.
 
+**`EquilibriumSpec::writesOutput` and `FieldModelSpec::writesOutput` are the
+same bargain, for the model's own output group.** `initialiseModelOutput` hands
+a tier-0 model the equilibrium at the written state, through the same
+`outputEquilibriumAt` -- so without the flag a `WriteGeometry = false` run with
+no hooks overridden would pay an equilibrium solve to find out there was
+nothing to write. `model_output_tests/a_model_that_declares_no_output_is_asked_for_nothing`
+checks both halves: no hook call, and `getOutputEquilibriumSolves() == 0`.
+
+The flag is on both specs although it buys nothing on `FieldModelSpec` -- psi is
+in the solution vector, so a field model's hooks cost nothing to call. Two specs
+read by the same authors, one of which had the rule, is a rule learnt once and
+then not applied. `FieldModelEquilibrium` carries it across from the field
+model's spec, or a model run at tier 0 would stop writing its group with
+nothing said.
+
+**`ModelOutput` is held by the solver for the run and valid only inside a
+hook.** The three hooks are bracketed by `ModelOutput::Scope`, and everything on
+the writer throws outside one. It cannot be constructed per call instead: the
+variables declared in `initialiseOutput` are what `writeOutput`'s `put` looks
+up, so the registry has to outlive the first call. That makes it run state, so
+`modelOutputWriter.reset()` goes in `initialize()`'s unconditional part -- the
+`RF_cellwise` rule applied to a handle rather than to data, since the group it
+holds belongs to the previous run's closed file.
+
+**Reserve every declared slot and DOF, not the written ones.** Which slots a run
+writes is `GeometryOutputSlots`, so reserving only those would refuse a model's
+variable name on some runs and accept it on others -- and the one that accepted
+it would then hit `NcNameInUse` from inside `ncGroup.cpp` the moment the config
+changed. `modelOutputReservedNames` asks the spec, not the file.
+
+**The model's group is in the slice file and in neither restart file.**
+`initialiseFieldOutput` is called on both files, and `initialiseModelOutput` is
+deliberately a separate call made only from `initialiseNetCDF`. A restart
+carries what reconstructs MaNTA's state and nothing derived
+(GEOMETRY-IO-PLAN.md 10.4); `the_model_s_own_output_is_not_in_the_restart_file`
+is what says so.
+
 **The output grid is announced, and `WriteOutput` is the gate, not
 `WriteGeometry`.** `GeometryPlan`'s `AtOutput` site lists the output points, and
 the condition on it is `writeOutput && nOut > 1`. Reaching for `writeGeometry`

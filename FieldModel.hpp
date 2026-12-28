@@ -11,6 +11,10 @@
 
 #include <memory>
 
+// By reference only, in the three output hooks below: a model header has no
+// business pulling netCDF into every translation unit that includes it.
+class ModelOutput;
+
 /*
     A magnetic-field model: a set of unknowns `psi` carried in the IDA vector,
     an algebraic (or differential) residual constraining them, and a geometry
@@ -123,6 +127,21 @@ public:
 
     /// The starting guess for psi. Arrives zeroed.
     virtual void InitialFieldValue(VectorRef out) = 0;
+
+    // ---- The model's own output -----------------------------------------
+
+    /// Whatever the model wants in its own netCDF group, beside the field DOFs
+    /// and geometry slots MaNTA writes there (GEOMETRY-IO-PLAN.md D3).
+    /// EquilibriumModel's three hooks exactly, with the field unknowns in place
+    /// of the equilibrium: called only when the spec sets `writesOutput`, only
+    /// on the run's output file and never on a restart file, and `out` is valid
+    /// only inside the call.
+    virtual void initialiseOutput(ModelOutput & /*out*/, Vector const & /*psi*/, Time /*t*/) {}
+    virtual void writeOutput(ModelOutput & /*out*/, Vector const & /*psi*/, Time /*t*/,
+                             size_t /*tIndex*/)
+    {
+    }
+    virtual void finaliseOutput(ModelOutput & /*out*/) {}
 
     // ---- The model's own Jacobian solve ---------------------------------
 
