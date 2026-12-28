@@ -128,6 +128,30 @@ public:
     /// The starting guess for psi. Arrives zeroed.
     virtual void InitialFieldValue(VectorRef out) = 0;
 
+    /// The same, given the case's physical profiles at the basis nodes
+    /// (GEOMETRY-IO-PLAN.md D5, stage 2). `weights` integrates a nodal function
+    /// over the domain, as FieldResidual's does.
+    ///
+    /// The default forwards to the hook above, so a model that knows nothing of
+    /// profiles is untouched. A model that implements this is how psi0 -- and
+    /// so the geometry the case's initial state is formed on -- becomes good:
+    /// section 1.3's mismatch is exactly the size of psi0's error, and it is
+    /// zero for a differential psi and IDACalcIC's correction for an algebraic
+    /// one.
+    ///
+    /// It must be a function of its arguments, for InitialEquilibrium's reason.
+    ///
+    /// **Not an overload of InitialFieldValue**, deliberately: a model that
+    /// overrode only the hook above would then hide this one, which
+    /// -Woverloaded-virtual makes a hard error in this build. A distinct name
+    /// costs a longer line and nothing else.
+    virtual void InitialFieldFromProfiles(VectorRef out, InitialProfiles const & /*profiles*/,
+                                          std::vector<Position> const & /*points*/,
+                                          Vector const & /*weights*/, Time /*t0*/)
+    {
+        InitialFieldValue(out);
+    }
+
     // ---- The model's own output -----------------------------------------
 
     /// Whatever the model wants in its own netCDF group, beside the field DOFs

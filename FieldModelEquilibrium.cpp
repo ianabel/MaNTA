@@ -72,6 +72,25 @@ FieldModelEquilibrium::FieldModelEquilibrium(std::shared_ptr<FieldModel> model_,
 
 Vector const &FieldModelEquilibrium::psi(Equilibrium const &e) { return asState(e).psi; }
 
+// See the declaration. psi0 from the field model, wrapped as an equilibrium.
+//
+// Always non-null, where the base class's default is null, and that is the
+// right difference: a field model always has an initial psi, and section 1.3
+// says so -- psi has its own initial value, so Geometry(psi0, x, t0) is known
+// before the transport state is. A model that implements the profiles overload
+// makes psi0 good; one that does not gets exactly the psi0 it would have got at
+// tier 2, so the two tiers form their initial state on the same geometry.
+std::unique_ptr<Equilibrium> FieldModelEquilibrium::InitialEquilibrium(InitialProfiles const &profiles,
+                                                                      std::vector<Position> const &points,
+                                                                      Vector const &weights, Time t0)
+{
+    auto out = std::make_unique<FieldModelState>();
+    out->t = t0;
+    out->psi = Vector::Zero(model->nFieldDOF());
+    model->InitialFieldFromProfiles(out->psi, profiles, points, weights, t0);
+    return out;
+}
+
 std::unique_ptr<Equilibrium> FieldModelEquilibrium::Solve(GlobalState const &states,
                                                           std::vector<Position> const &points,
                                                           Vector const &weights, Time t,

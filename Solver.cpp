@@ -83,6 +83,9 @@ void SystemSolver::initialize()
 	modelOutputWriter.reset();
 	// RF_cellwise: a run changes this, so a reused solver must not inherit it.
 	equilibriumAdapts = 0;
+	// Likewise: how many Picard passes the *last* run's initial state took says
+	// nothing about this one's, and a reused solver must report its own.
+	initialGeometryPasses = 0;
 	// Tier 1's blocks hold an equilibrium of the last run's; nothing may read
 	// them before this run's first Jacobian build.
 	reducedBlocks = {};

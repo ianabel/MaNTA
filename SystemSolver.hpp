@@ -1582,6 +1582,26 @@ class SystemSolver
         // state the solve itself had not reached: output, diagnostics.
         long getOutputEquilibriumSolves() const { return outputEquilibriumSolves; };
 
+        // How many Picard passes MaNTA may take at t0 to make the initial state
+        // and the geometry consistent (InitialGeometryIterations).
+        //
+        // Zero by default, and zero is not a degenerate case: the default is
+        // that a case gives u0 in the variables it evolves, with no geometry at
+        // all, and the model's geometry follows from that state. Only a case
+        // whose initial condition is naturally a physical profile -- n_i rather
+        // than V'<n_i> -- asks for passes, and it must also declare
+        // SystemSpec::initialStateReadsGeometry, which is what the passes
+        // iterate.
+        //
+        // **A steady solve takes none whatever this says.** It converges to the
+        // consistent state regardless, so starting inconsistent costs Newton
+        // steps and never correctness.
+        void setInitialGeometryIterations(Index n) { initialGeometryIterations = n; };
+        Index getInitialGeometryIterations() const { return initialGeometryIterations; };
+        // How many it actually took on the last run: 0 when the state was
+        // already consistent, or when the case asked for none.
+        Index getInitialGeometryPasses() const { return initialGeometryPasses; };
+
         // MEQ's AS-4. Whether the solver offers the equilibrium model a safe
         // point to move its own mesh at (EquilibriumModel::Adapt). Off by
         // default, and deliberately not inferred from the model: a model whose
@@ -3640,6 +3660,63 @@ class SystemSolver
         // absent for the same reason where that is: a run that failed writes
         // its last state through writeBeforeFailing and closes, and a model's
         // summary of a run that did not finish would be a summary of nothing.
+        // The basis nodes of a grid and degree, cell-major: cell i owns
+        // [i*(k+1), (i+1)*(k+1)). One authority, because three callers need the
+        // *same* points bit for bit -- the evaluation plan announces them to the
+        // case, the geometry plan announces them to the source, and
+        // setInitialStateFromGeometry asks at them. A case may tabulate on what
+        // it was announced and a model may refuse what it was not promised, so
+        // two spellings of this arithmetic is the getDoF() defect waiting to
+        // happen.
+        static std::vector<Position> basisNodesOf(Grid const &g, unsigned int kk);
+
+        // The t0 state formed from the geometry, for a case that declares
+        // SystemSpec::initialStateReadsGeometry (GEOMETRY-IO-PLAN.md D5).
+        //
+        // Three stages: the case's physical profiles at the basis nodes, the
+        // source's initial equilibrium from them, and the case's transport
+        // state from the geometry of that equilibrium. Then, if the run asks
+        // for them, Picard passes against the model's own Geometry, and in
+        // every case one info line measuring how far Solve(u0) landed from the
+        // initial equilibrium -- which is the only evidence that can say
+        // whether a pass is worth paying for.
+        //
+        // Called from setInitialConditions' cold branch only. A restart holds
+        // the state, so no profile, equilibrium or initial-state hook is
+        // called there.
+        void setInitialStateFromGeometry();
+
+        // The geometry at `points` off the initial equilibrium -- or off psi0
+        // at tier 2, where psi has its own initial value and the geometry is
+        // known before the transport state is (section 1.3).
+        //
+        // Not evaluateGeometry, which keys the solve cache on a transport state
+        // that does not exist yet. Empty (0 rows) when nothing supplies
+        // geometry, or when a tier-0 model has no initial equilibrium: the
+        // case's hook then sees no geometry, which is today's behaviour.
+        Matrix initialGeometryAt(Equilibrium const *eq0, std::vector<Position> const &points) const;
+
+        // The WRMS change in the contents between two Picard passes, in the
+        // run's own error weights -- 1/(rtol |u| + atol), getErrorWeights'
+        // scaling, so the test means the same thing at every tolerance setting.
+        //
+        // On the contents and not on the whole vector: what iterates is `u`,
+        // because V' changes under it, and sigma and the trace do not exist yet.
+        double initialStateChange(Matrix const &next, Matrix const &previous) const;
+
+        // How many Picard passes a run may take (InitialGeometryIterations,
+        // default 0) and how many it took. The second is state a run changes,
+        // so it is reset in initialize()'s unconditional part.
+        Index initialGeometryIterations = 0;
+        Index initialGeometryPasses = 0;
+
+        // Converged: a change at or below a tenth of the run's own tolerance.
+        // The state the first Newton step would have reached anyway, so another
+        // equilibrium solve buys nothing. Fixed rather than configurable: it is
+        // expressed in the run's error weights, so tightening the tolerances
+        // tightens this with them, which is the only knob that should move it.
+        static constexpr double initialGeometryTolerance = 0.1;
+
         void initialiseModelOutput(NetCDFIO &file, Time tEval);
         void writeModelTimeslice(size_t tIndex, Time tEval);
         void finaliseModelOutput();

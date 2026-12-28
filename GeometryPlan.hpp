@@ -64,6 +64,24 @@ enum class GeometryCadence
     /// model does not pay for them on every residual -- 301 extractions a Solve
     /// is what announcing them without a cadence would cost.
     AtOutput,
+
+    /// The basis nodes at t0, for a case that forms its initial state from the
+    /// geometry (SystemSpec::initialStateReadsGeometry): the initial
+    /// equilibrium, and the geometry every Picard pass reads off it.
+    ///
+    /// Its own cadence because the cost is paid once and then never again, and
+    /// a model told these were EverySolve points would set up extraction it
+    /// uses for one call. They are a subset of the EverySolve points under the
+    /// superconvergent scheme and *are* them without it, so a model that
+    /// serves EverySolve serves these; the cadence is what says it need not
+    /// keep them.
+    ///
+    /// **An upper bound, not a schedule.** How many Picard passes a run takes
+    /// is a function of the run -- it stops on convergence -- and a plan may
+    /// not be. So a run that converges in one pass announces points it asks
+    /// for once, which is the direction that is safe: the promise is that
+    /// MaNTA never asks outside the plan, not that it asks everywhere in it.
+    OncePerRun,
 };
 
 /// One point set, at one cadence, with the solver code that asks for it.
@@ -148,6 +166,7 @@ inline char const *toString(GeometryCadence cadence)
     {
     case GeometryCadence::EverySolve: return "EverySolve";
     case GeometryCadence::AtOutput: return "AtOutput";
+    case GeometryCadence::OncePerRun: return "OncePerRun";
     }
     return "?";
 }

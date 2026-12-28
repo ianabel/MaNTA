@@ -314,6 +314,7 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
     READ(WriteAdjoints, bool);
     READ(WriteOutput, bool);
     READ(WriteGeometry, bool);
+    READ(InitialGeometryIterations, unsigned int);
     READ(WriteDatFile, bool);
     READ(WriteDebugDatFiles, bool);
     READ(zeroFlux, bool);
@@ -1106,6 +1107,7 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
     system.setSuperconvergent(config.Superconvergent.value_or(false));
     system.setWriteOutput(config.WriteOutput);
     system.setWriteGeometry(config.WriteGeometry);
+    system.setInitialGeometryIterations(static_cast<Index>(config.InitialGeometryIterations));
     if (config.GeometryOutputSlots)
         system.setGeometryOutputSlots(*config.GeometryOutputSlots);
     system.setWriteDatFile(config.WriteDatFile);

@@ -69,6 +69,7 @@ struct SolverConfig
     bool                     WriteAdjoints;
     bool                     WriteOutput;
     bool                     WriteGeometry;
+    unsigned int             InitialGeometryIterations;
     // Absent is the model's own choice, so presence is the signal and an empty
     // array is a decision rather than a default. See ConfigSchema's entry.
     std::optional<std::vector<std::string>> GeometryOutputSlots;

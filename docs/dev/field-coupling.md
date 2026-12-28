@@ -453,6 +453,61 @@ carries what reconstructs MaNTA's state and nothing derived
 (GEOMETRY-IO-PLAN.md 10.4); `the_model_s_own_output_is_not_in_the_restart_file`
 is what says so.
 
+**The three initial-state hooks are not overloads, and that is deliberate.**
+`FieldModel::InitialFieldFromProfiles` sits beside `InitialFieldValue` rather
+than overloading it, and `TransportSystem::InitialScalarValueFromState` beside
+`InitialScalarValue`. Overloaded, a model or case that overrode only the old
+one would *hide* the new one, which `-Woverloaded-virtual` makes a hard error in
+this build — and for `InitialScalarValue` that is every case with a scalar. The
+first attempt did overload them and broke the build in both places, one of them
+inside pybind11's `.def`, where the symptom was `op_enable_if_hook is not a
+member of char[19]`.
+
+**The initial equilibrium is seeded into `equilibriumCache` under an empty
+key.** It is the warm start of the run's first `Solve` and must never be served
+as a cache hit: it is the equilibrium of the case's *profiles*, not of the state
+that was then formed from them. `equilibriumAt` compares the key's length first,
+so an empty key can never match. Serving it would report a wrong geometry as a
+hit, which nothing downstream could tell from a right one.
+
+**The measurement at the end of `setInitialStateFromGeometry` is free, and
+stays free only if nothing writes to the state between it and
+`assignSigmaFromFlux`.** It takes one `Solve` through `equilibriumAt`, whose key
+is the per-cell block of `y` — `[sigma | q | u | aux]`, not lambda. At that
+point sigma is still zero, and `assignSigmaFromFlux` reads the same state
+before it writes sigma, so it hits the cache. Put a write to u, q or aux between
+the two and the run pays for a second equilibrium solve at t0 with nothing to
+show for it.
+
+**It is `std::println`, not `logmsg<LOG_LEVEL::INFO>`.** INFO is compiled out of
+a Release build (`Logging.hpp` branches on `DEBUG`/`VERBOSE`), so an INFO line
+is invisible in every build a user runs. The measurement exists to be read; the
+per-pass lines print only on a run that asked for passes, so a run that did not
+reads exactly as it did before. The non-contraction warning is `WARNING`, which
+is compiled in.
+
+**The no-contraction test is `change >= 0.9 * previousChange`, and the slack is
+load bearing.** The measure is relative — `1/(rtol |u| + atol)` — so for a map
+that is diverging geometrically the *ratio* of successive increments saturates
+at a constant instead of growing, and a bare `>=` is then decided by round-off.
+A fixture with a multiplier of 1.5 ran its full budget of 12 passes under `>=`
+and stops at 5 under `0.9`. A loop contracting by less than a tenth a pass would
+in any case exhaust its budget without reaching tolerance, which is the waste
+the check exists to catch.
+
+**`basisNodesOf` is the one authority on the basis nodes.** `evaluationPlanFor`
+and `geometryPlanFor` had the same seven lines of arithmetic each, and
+`setInitialStateFromGeometry` needs the *same* points bit for bit: a case may
+tabulate on what it was announced and a model may refuse what it was not
+promised. Three spellings of one formula is `getDoF()`'s defect waiting to
+happen; it is now one static function the three call.
+
+**`InitialProjection` is dropped from the plan under
+`initialStateReadsGeometry`**, not left beside the new site. The cold path no
+longer projects, so leaving it in would announce 30 Gauss points a cell that
+nothing visits — and a case that compiles for what it is announced would compile
+for a point set it is never handed.
+
 **The output grid is announced, and `WriteOutput` is the gate, not
 `WriteGeometry`.** `GeometryPlan`'s `AtOutput` site lists the output points, and
 the condition on it is `writeOutput && nOut > 1`. Reaching for `writeGeometry`

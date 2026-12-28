@@ -751,14 +751,104 @@ public:
   }
 
   // and initial conditions for u & q
+  //
+  // **Every case must give an initial guess before it has a geometry**
+  // (GEOMETRY-IO-PLAN.md 8 Q4). These are that guess, and they stay required
+  // whatever else a case declares: a case that means to fix a physical profile
+  // computes its guess with a fallback geometry it owns -- a mirror's vacuum
+  // field -- and the three hooks below replace that fallback with the model's.
   virtual Value InitialValue(Index i, Position x) const = 0;
   virtual Value InitialDerivative(Index i, Position x) const = 0;
+
+  /*
+      The initial state formed from the geometry, in three stages (D5).
+
+      Called only when the case declares SystemSpec::initialStateReadsGeometry,
+      and then *instead* of the pointwise hooks above at the Gauss points:
+
+        1. InitialProfilesAt gives the case's physical profiles at the basis
+           nodes, by name. They do not depend on the geometry, which is what
+           breaks the chicken-and-egg at t0 (section 1.3).
+        2. The geometry source solves its initial equilibrium from them
+           (EquilibriumModel::InitialEquilibrium, or FieldModel's profiles
+           overload of InitialFieldValue).
+        3. InitialState forms the transport state from the geometry there.
+
+      `at` carries the geometry at `points` and nothing else: its Variable,
+      Derivative, Flux and Aux rows are zero, because none of them exists yet.
+      With no source attached, or a source with no initial equilibrium, the
+      geometry rows are empty -- so a case has one initial-condition path
+      whatever it is coupled to, rather than two that must agree.
+
+      `out` arrives zeroed and shaped like `at`. Fill Variable and, if the case
+      has them, Aux. Derivative is optional: left zero, MaNTA takes q0 from the
+      derivative of the interpolated u0, cell by cell. That has to be the
+      default -- manta.jax's jax.grad(InitialValue, x) cannot differentiate
+      through geometry handed in as slot data, so a content V' n would lose its
+      n dV'/dx term silently -- and a case with dV'/dx as a slot fills it
+      exactly instead.
+
+      MaNTA sets the nodal coefficients from `out`. The basis is nodal, so that
+      is interpolation at the nodes, not the L2 projection at Gauss points that
+      the pointwise path takes; it is exact at the nodes, and it is opt-in
+      precisely because it is a different answer.
+  */
+  virtual InitialProfiles InitialProfilesAt(std::vector<Position> const & /*points*/,
+                                            Time /*t0*/) const
+  {
+    return {};
+  }
+
+  virtual void InitialState(GlobalState &out, GlobalState const &at,
+                            std::vector<Position> const &points, Time t0) const
+  {
+    // The default is the pointwise guess evaluated at these points, so a case
+    // that declares the flag and overrides nothing gets its own initial
+    // condition interpolated rather than an empty state. Deliberately not a
+    // throw: the flag's other half is the Picard loop, whose pass 0 is exactly
+    // this.
+    for (Index v = 0; v < nVars; ++v)
+      for (Index j = 0; j < static_cast<Index>(points.size()); ++j)
+      {
+        out.Variable()(v, j) = InitialValue(v, points[static_cast<size_t>(j)]);
+        out.useDerivative()(v, j) = InitialDerivative(v, points[static_cast<size_t>(j)]);
+      }
+    for (Index a = 0; a < nAux; ++a)
+      for (Index j = 0; j < static_cast<Index>(points.size()); ++j)
+        out.Aux()(a, j) = InitialAuxValue(a, points[static_cast<size_t>(j)]);
+    (void)at;
+    (void)t0;
+  }
+
+  // Spec data: does the case form its initial state from the geometry? Gates
+  // the whole mechanism, so a case that does not declare it pays nothing -- no
+  // profiles asked for, no initial equilibrium, no plan site.
+  bool initialStateReadsGeometry() const { return m_spec.initialStateReadsGeometry; }
 
   virtual Value InitialScalarValue(Index s) const
   {
     if (nScalars != 0)
       throw std::logic_error("nScalars > 0 but no initial value provided");
     return 0.0;
+  }
+
+  // The overload the solver calls on the initialStateReadsGeometry path: the
+  // nodal states with the initial geometry filled, as ScalarG is handed them,
+  // with the quadrature weights that integrate a nodal function over the
+  // domain. A controller whose initial value is an integral of the state reads
+  // V' too, and without this it would form it on no geometry at all.
+  //
+  // The default forwards, so a case with a geometry-free scalar is untouched.
+  ///
+  /// **Not an overload of InitialScalarValue**, deliberately: a case that
+  /// overrode only the hook above would then hide this one, which
+  /// -Woverloaded-virtual makes a hard error in this build -- and that is
+  /// every case with a scalar.
+  virtual Value InitialScalarValueFromState(Index s, GlobalState const & /*at*/,
+                                            std::vector<Position> const & /*points*/,
+                                            Vector const & /*weights*/, Time /*t0*/) const
+  {
+    return InitialScalarValue(s);
   }
 
   // Only called if you set a scalar to be differential (rather than algebraic)

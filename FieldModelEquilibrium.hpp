@@ -42,6 +42,13 @@ public:
 
     void Geometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points) override;
 
+    // psi0 from the model's profiles overload, wrapped as an equilibrium.
+    // Forwarded for prepareGeometry's reason, and non-null always: see the
+    // definition.
+    std::unique_ptr<Equilibrium> InitialEquilibrium(InitialProfiles const &profiles,
+                                                    std::vector<Position> const &points,
+                                                    Vector const &weights, Time t0) override;
+
     // The two hooks that are the model's and not this adapter's. Neither has
     // anything to do with running a field as an equilibrium: the plan is a
     // statement about where MaNTA will ask, and OutputGeometry is the model's

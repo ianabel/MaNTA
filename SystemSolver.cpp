@@ -847,6 +847,22 @@ std::vector<Position> SystemSolver::outputGridFor(Grid const &gridPlan) const
     return points;
 }
 
+// See the declaration. The one place this arithmetic is written.
+std::vector<Position> SystemSolver::basisNodesOf(Grid const &g, unsigned int kk)
+{
+    // DGSoln::getPoints, for a level a solver's y need not be at. By value:
+    // getBasis returns a copy.
+    const NodalBasis basis = NodalBasis::getBasis(kk);
+    Vector const &nodes = basis.getNodes();
+    const Index cells = g.getNCells();
+    std::vector<Position> out;
+    out.reserve(static_cast<size_t>(cells) * (kk + 1));
+    for (Index i = 0; i < cells; ++i)
+        for (Index j = 0; j < static_cast<Index>(kk) + 1; ++j)
+            out.push_back(g[i].fromRef(nodes(j)));
+    return out;
+}
+
 EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kPlan) const
 {
     using Kind = EvaluationKind;
@@ -876,17 +892,7 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     // the adjoint and the initial condition all choose between them the same way
     // (physicsNodesAt). The scalar and field rows use the basis nodes whatever
     // the flag.
-    std::vector<Position> basisNodes;
-    {
-        // DGSoln::getPoints, for a level this solver's y need not be at. By
-        // value: getBasis returns a copy.
-        const NodalBasis basis = NodalBasis::getBasis(k);
-        Vector const &nodes = basis.getNodes();
-        basisNodes.reserve(nCells * (k + 1));
-        for (Index i = 0; i < nCells; ++i)
-            for (Index j = 0; j < k + 1; ++j)
-                basisNodes.push_back(grid[i].fromRef(nodes(j)));
-    }
+    const std::vector<Position> basisNodes = basisNodesOf(grid, kPlan);
     const std::vector<Position> physicsNodes =
         superconvergent ? Postprocessor::starPointsOn(grid, k) : basisNodes;
     const Index physicsPerCell = superconvergent ? k + 2 : k + 1;
@@ -1089,8 +1095,22 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     // InitialValue, InitialDerivative and InitialAuxValue, on a cold start; each
     // Gauss point is visited once per basis function it is tested against. A
     // restart makes none of these calls and is the same plan.
-    add(Kind::InitialProjection, Entry::Pointwise, Cadence::OncePerRun, k + 1, gaussPerCell,
-        gauss);
+    //
+    // **Dropped under initialStateReadsGeometry**, where the cold path forms
+    // the state at the basis nodes instead and never projects. Left in, the
+    // plan would announce 30 Gauss points a cell that nothing visits -- and a
+    // case that compiles for what it is announced would compile for a point set
+    // it is never handed (GEOMETRY-IO-PLAN.md 10.4).
+    if (!problem->initialStateReadsGeometry())
+        add(Kind::InitialProjection, Entry::Pointwise, Cadence::OncePerRun, k + 1, gaussPerCell,
+            gauss);
+    else
+        // InitialProfilesAt and InitialState, on the k+1 basis nodes, on a cold
+        // start. `calls` is 1 + the passes the run may take: pass 0 and then one
+        // call per Picard pass, an upper bound for the plan's reason -- a run
+        // that converges sooner makes fewer.
+        add(Kind::InitialState, Entry::InitialState, Cadence::OncePerRun,
+            1 + (solvesForSteadyState() ? 0 : initialGeometryIterations), k + 1, basisNodes);
 
     // aFn, into XMats: once per pair of basis functions, by the
     // initialiseMatrices() of a solver's first run and no other.
@@ -1135,17 +1155,10 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
     auto add = [&plan](GeometryCadence cadence, std::string use, std::vector<Position> points)
     { plan.sites.push_back({cadence, std::move(use), std::move(points)}); };
 
-    // The same construction evaluationPlanFor makes, for the same reason: a
-    // level this solver's y need not be at.
-    std::vector<Position> basisNodes;
-    {
-        const NodalBasis basis = NodalBasis::getBasis(kk);
-        Vector const &nodes = basis.getNodes();
-        basisNodes.reserve(cells * (kk + 1));
-        for (Index i = 0; i < cells; ++i)
-            for (Index j = 0; j < kk + 1; ++j)
-                basisNodes.push_back(gridPlan[i].fromRef(nodes(j)));
-    }
+    // The same points evaluationPlanFor announces to the case, from the same
+    // function: a model may refuse a point it was not promised, so the two
+    // plans have to agree bit for bit.
+    const std::vector<Position> basisNodes = basisNodesOf(gridPlan, kPlan);
     const std::vector<Position> physicsNodes =
         superconvergent ? Postprocessor::starPointsOn(gridPlan, kk) : basisNodes;
 
@@ -1208,6 +1221,23 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
         add(GeometryCadence::EverySolve, "the boundary data: the two ends of the domain",
             {gridPlan.lowerBoundary(), gridPlan.upperBoundary()});
 
+    // setInitialStateFromGeometry(): the basis nodes at t0, for a case that
+    // forms its initial state from the geometry. The initial equilibrium is
+    // asked for them once, and each Picard pass asks again.
+    //
+    // Its own cadence, and announced even under the superconvergent scheme
+    // where the basis nodes may already be an EverySolve site: the cadence is
+    // the information -- a model that keeps its EverySolve extraction need not
+    // keep this one -- and a duplicate point in a plan costs nothing while a
+    // missing one is a refusal.
+    //
+    // An upper bound: how many passes a run takes is a function of the run,
+    // which a plan may not be, so a run that converges in one pass announces
+    // points it asks for once. That direction is the safe one.
+    if (problem->initialStateReadsGeometry())
+        add(GeometryCadence::OncePerRun,
+            "setInitialStateFromGeometry(): the basis nodes at t0", basisNodes);
+
     // updateReducedBlocks(): the points a tier-1 model's response is taken at.
     // couplingPoints is the physics points, and the model's own input points as
     // well when a scalar constraint reads geometry under the superconvergent
@@ -1247,6 +1277,250 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
             outputGridFor(gridPlan));
 
     return plan;
+}
+
+// See the declaration. The geometry the initial state is formed on.
+Matrix SystemSolver::initialGeometryAt(Equilibrium const *eq0,
+                                       std::vector<Position> const &points) const
+{
+    const Index n = static_cast<Index>(points.size());
+    if (nGeom == 0)
+        return Matrix(0, n);
+
+    Matrix g = Matrix::Zero(nGeom, n);
+    if (equilibriumModel)
+    {
+        // No initial equilibrium: the case's hook sees no geometry, which is
+        // today's behaviour and what the base class's null return means.
+        if (!eq0)
+            return Matrix(0, n);
+        equilibriumModel->Geometry(g, *eq0, points);
+        return g;
+    }
+
+    // Tier 2. psi0 is already in `y` -- the caller put it there -- and the
+    // geometry follows from it without any transport state at all (section
+    // 1.3). Exact for a differential psi; for an algebraic one it is as good as
+    // psi0, since IDACalcIC re-solves psi while holding u fixed.
+    const Vector psi = y.getField();
+    Vector col(nGeom);
+    for (Index j = 0; j < n; ++j)
+    {
+        col.setZero();
+        fieldModel->Geometry(col, psi, points[static_cast<size_t>(j)], t0);
+        g.col(j) = col;
+    }
+    return g;
+}
+
+// See the declaration. getErrorWeights' scaling, on the contents alone.
+double SystemSolver::initialStateChange(Matrix const &next, Matrix const &previous) const
+{
+    const Index n = next.cols();
+    if (n == 0 || nVars == 0)
+        return 0.0;
+
+    auto atolOf = [&](Index v) { return atol.size() == static_cast<size_t>(nVars) ? atol[v] : atol[0]; };
+
+    double sum = 0.0;
+    for (Index v = 0; v < nVars; ++v)
+    {
+        const double a = atolOf(v);
+        for (Index j = 0; j < n; ++j)
+        {
+            const double w = 1.0 / (rtol * std::abs(previous(v, j)) + a);
+            const double d = (next(v, j) - previous(v, j)) * w;
+            sum += d * d;
+        }
+    }
+    return std::sqrt(sum / static_cast<double>(nVars * n));
+}
+
+// See the declaration. D5's three stages, the opt-in Picard loop on top of
+// them, and the measurement that says whether a pass was worth paying for.
+void SystemSolver::setInitialStateFromGeometry()
+{
+    const std::vector<Position> points = basisNodesOf(grid, k);
+    const Index n = static_cast<Index>(points.size());
+    const Vector weights = integrator.integrationWeights(y.getBasis(), grid);
+
+    // Stage 1. The case's physical profiles, which depend on no geometry --
+    // that is what breaks the chicken-and-egg (section 1.3).
+    InitialProfiles profiles = problem->InitialProfilesAt(points, t0);
+    profiles.validate(n);
+
+    // Stage 2. The source's initial equilibrium from them.
+    std::shared_ptr<Equilibrium const> eq0;
+    if (equilibriumModel)
+        eq0 = equilibriumModel->InitialEquilibrium(profiles, points, weights, t0);
+    else if (fieldModel)
+    {
+        // psi0 first: the geometry is a function of it, and every evaluation
+        // below reads that geometry. The caller's own InitialFieldValue call is
+        // skipped on this path -- this overload defaults to it.
+        Vector psi0 = Vector::Zero(nField);
+        fieldModel->InitialFieldFromProfiles(psi0, profiles, points, weights, t0);
+        y.getField() = psi0;
+    }
+
+    Matrix geometry = initialGeometryAt(eq0.get(), points);
+
+    // The warm start of the run's first Solve, under an **empty key**. It is
+    // not the equilibrium of the state about to be formed, so it must never
+    // satisfy a cache lookup -- equilibriumAt compares the key's size first, and
+    // an empty one can never match.
+    if (eq0)
+    {
+        equilibriumCache.input.clear();
+        equilibriumCache.t = t0;
+        equilibriumCache.eq = eq0;
+    }
+
+    // Stage 3, and then the passes.
+    auto formState = [&](Matrix const &g)
+    {
+        GlobalState at(n, 0, nVars, nScalars, nAux, static_cast<Index>(g.rows()));
+        if (g.rows() > 0)
+            at.GeometryMatrix() = g;
+
+        GlobalState out(n, 0, nVars, nScalars, nAux, static_cast<Index>(g.rows()));
+        // Empty, so that hasDerivative() says whether the case filled it. A
+        // case that can give q0 exactly calls useDerivative(); one that cannot
+        // leaves it alone and MaNTA differentiates the interpolated u0.
+        out.clearDerivative();
+        problem->InitialState(out, at, points, t0);
+        return out;
+    };
+
+    auto writeState = [&](GlobalState const &out)
+    {
+        y.AssignUFromNodes(out.Variable());
+        if (out.hasDerivative())
+            y.AssignQFromNodes(out.Derivative());
+        else
+            y.AssignQFromU();
+        if (nAux > 0)
+            y.AssignAuxFromNodes(out.Aux());
+    };
+
+    GlobalState state = formState(geometry);
+    writeState(state);
+
+    // A steady solve takes no passes whatever the key says: it converges to the
+    // consistent state regardless, so starting inconsistent costs Newton steps
+    // and never correctness.
+    const Index maxPasses = solvesForSteadyState() ? 0 : initialGeometryIterations;
+
+    double previousChange = std::numeric_limits<double>::infinity();
+    for (Index pass = 1; pass <= maxPasses && nGeom > 0 && (equilibriumModel || fieldModel); ++pass)
+    {
+        // The model's own geometry at the state just formed. Through
+        // equilibriumAt, so it is the run's first Solve and is warm-started
+        // from eq0 -- D5 iterates *from* the initial equilibrium, not from
+        // vacuum, which is the whole reason the loop is worth building.
+        Matrix next(nGeom, n);
+        if (equilibriumModel)
+        {
+            next.setZero();
+            equilibriumModel->Geometry(next, equilibriumAt(y, t0), points);
+        }
+        else
+        {
+            // Tier 2's psi is a solver unknown and nothing above moved it, so
+            // its geometry cannot change between passes: there is nothing to
+            // iterate. Recorded rather than silently looping.
+            logmsg<LOG_LEVEL::WARNING>(
+                "InitialGeometryIterations has no effect at tier 2: psi is a solver unknown with "
+                "its own initial value, so the geometry at t0 does not depend on the transport "
+                "state. No passes taken.");
+            break;
+        }
+
+        const Matrix previousVariable = state.Variable();
+        geometry = next;
+        state = formState(geometry);
+        writeState(state);
+        ++initialGeometryPasses;
+
+        const double change = initialStateChange(state.Variable(), previousVariable);
+        // std::println, not logmsg<INFO>: INFO is compiled out of a Release
+        // build (Logging.hpp), and a measurement a user cannot see is not
+        // evidence. Only a run that asked for passes prints these, so a run
+        // that did not reads exactly as it did before.
+        std::println("Initial geometry pass {}: contents moved {:.3g} in the run's error weights",
+                     pass, change);
+
+        // Converged: a change at or below a tenth of the run's own tolerance is
+        // a state the first Newton step would have reached anyway.
+        if (change <= initialGeometryTolerance)
+            break;
+
+        // Not contracting *usefully*. Each pass is a content-driven equilibrium
+        // solve -- exactly the operation MEQ's stage-3 note records stalling --
+        // so a loop whose increments are not shrinking is spending the most
+        // expensive thing in the run to no purpose. Stop and say so.
+        //
+        // The test is against 0.9 of the previous pass rather than against the
+        // previous pass itself, and the slack is load bearing. The measure is
+        // relative -- 1/(rtol |u| + atol) -- so for a map that is diverging
+        // geometrically the ratio of successive increments *saturates* at a
+        // constant rather than growing, and a bare `>=` is then decided by
+        // round-off. A loop contracting by less than a tenth a pass would in
+        // any case exhaust its budget without reaching tolerance, which is the
+        // waste this exists to catch.
+        if (change >= 0.9 * previousChange)
+        {
+            logmsg<LOG_LEVEL::WARNING>(
+                "The initial geometry iteration is not contracting: pass {} moved the contents "
+                "{:.3g} against the previous pass's {:.3g}. Stopping after {} pass(es); the "
+                "initial state is the last one formed, and the solver will reach the consistent "
+                "state from it as it would from any other guess.",
+                pass, change, previousChange, initialGeometryPasses);
+            break;
+        }
+        previousChange = change;
+    }
+
+    // The measurement (section 8 Q4). How far Solve(u0) lands from the initial
+    // equilibrium is the only evidence that can say whether a pass is worth
+    // paying for, and only a fixture has a closed form for it -- so it is
+    // logged on every run rather than asserted anywhere.
+    //
+    // The Solve this takes is the run's first, warm-started from eq0 and
+    // cached: the next physics evaluation at this state reuses it, so the line
+    // costs nothing that the run was not about to spend.
+    if (equilibriumModel && eq0 && nGeom > 0)
+    {
+        Matrix solved = Matrix::Zero(nGeom, n);
+        equilibriumModel->Geometry(solved, equilibriumAt(y, t0), points);
+
+        double sum = 0.0;
+        for (Index g = 0; g < nGeom; ++g)
+        {
+            // A geometry slot has units of its own and no atol to floor it, so
+            // the weight is relative to the slot's own size on the grid -- the
+            // scaling the coupled Jacobian's geometry rows already use.
+            const double scale = geometry.row(g).cwiseAbs().maxCoeff() +
+                                 solved.row(g).cwiseAbs().maxCoeff();
+            const double w = 1.0 / (rtol * std::max(scale, 1e-300));
+            for (Index j = 0; j < n; ++j)
+            {
+                const double d = (solved(g, j) - geometry(g, j)) * w;
+                sum += d * d;
+            }
+        }
+        const double gap = std::sqrt(sum / static_cast<double>(nGeom * n));
+        std::println(
+            "Initial geometry: Solve(u0) differs from the initial equilibrium by {:.3g} times the "
+            "run's relative tolerance at the basis nodes, after {} Picard pass(es)",
+            gap, initialGeometryPasses);
+    }
+
+    // The scalars, on the state just formed. A controller whose initial value
+    // is an integral of the state reads V' too, and the three-argument overload
+    // would form it on no geometry at all.
+    for (Index sIdx = 0; sIdx < nScalars; ++sIdx)
+        y.Scalar(sIdx) = problem->InitialScalarValueFromState(sIdx, state, points, weights, t0);
 }
 
 void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
@@ -1473,26 +1747,39 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
     }
     else
     {
-        // Lambdas rather than std::bind_front. libstdc++ gives _Bind_front two
-        // implementations of operator(), chosen by #if
-        // __cpp_explicit_this_parameter -- four cv/ref-qualified overloads, or one
-        // with an explicit object parameter. clang only defines that macro from
-        // clang 20, and in libstdc++ before 14.4 the deducing-this overload fails
-        // std::function's _Callable check when the _Bind_front is converted as an
-        // lvalue. So (clang >= 20, libstdc++ < 14.4) rejected these three calls,
-        // which is exactly what ubuntu-24.04 gives CI's clang legs. Nothing here
-        // needed bind_front, so the portable spelling is also the clearer one.
-        y.AssignU([this](Index i, Position x) { return problem->InitialValue(i, x); });
-        y.AssignQ([this](Index i, Position x) { return problem->InitialDerivative(i, x); });
-
-        for (Index s = 0; s < nScalars; ++s)
+        if (problem->initialStateReadsGeometry())
         {
-            y.Scalar(s) = problem->InitialScalarValue(s);
+            // The case forms u0, q0, the aux variables and the scalars itself,
+            // from the geometry of an initial equilibrium. Everything below
+            // this -- the Dirichlet rows, sigma from the flux, the trace -- is
+            // the same on both paths and is what makes the two one initial
+            // condition rather than two that must agree.
+            setInitialStateFromGeometry();
         }
-
-        if (nAux > 0)
+        else
         {
-            y.AssignAux([this](Index i, Position x) { return problem->InitialAuxValue(i, x); });
+            // Lambdas rather than std::bind_front. libstdc++ gives _Bind_front
+            // two implementations of operator(), chosen by #if
+            // __cpp_explicit_this_parameter -- four cv/ref-qualified overloads,
+            // or one with an explicit object parameter. clang only defines that
+            // macro from clang 20, and in libstdc++ before 14.4 the
+            // deducing-this overload fails std::function's _Callable check when
+            // the _Bind_front is converted as an lvalue. So (clang >= 20,
+            // libstdc++ < 14.4) rejected these three calls, which is exactly
+            // what ubuntu-24.04 gives CI's clang legs. Nothing here needed
+            // bind_front, so the portable spelling is also the clearer one.
+            y.AssignU([this](Index i, Position x) { return problem->InitialValue(i, x); });
+            y.AssignQ([this](Index i, Position x) { return problem->InitialDerivative(i, x); });
+
+            for (Index s = 0; s < nScalars; ++s)
+            {
+                y.Scalar(s) = problem->InitialScalarValue(s);
+            }
+
+            if (nAux > 0)
+            {
+                y.AssignAux([this](Index i, Position x) { return problem->InitialAuxValue(i, x); });
+            }
         }
 
         ApplyDirichletBCs(y, t);

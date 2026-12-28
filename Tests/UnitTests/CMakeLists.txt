@@ -63,6 +63,7 @@ set(MANTA_TEST_SOURCES
   GeometryPlanTests.cpp
   GlobalStateDerivativeTests.cpp
   GridTests.cpp
+  InitialGeometryTests.cpp
   IntegratorTest.cpp
   LocalTauTests.cpp
   MeshAdaptationTests.cpp

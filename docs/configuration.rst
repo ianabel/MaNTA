@@ -570,6 +570,20 @@ Output
        line per slot per output point pays only for the ones that are written.
        A name no slot has is refused before the first step, with the nearest
        slot suggested.
+   * - ``InitialGeometryIterations``
+     - ``0``
+     - How many Picard passes MaNTA may take at :math:`t_0` to make the initial
+       state and the model's geometry consistent
+       (see :ref:`initial-state-geometry`). Only a case that declares
+       ``SystemSpec::initialStateReadsGeometry`` takes any; zero, the default,
+       forms the state once on the initial equilibrium and lets the solver reach
+       consistency from there. **A steady solve takes none whatever this says**,
+       because it converges to the consistent state regardless, so starting
+       inconsistent costs Newton iterations and never correctness. Each pass is
+       a full equilibrium solve, and the loop stops early on convergence or when
+       it stops contracting, with a warning. Every run of such a case prints one
+       line measuring the gap the passes would be closing, which is the evidence
+       for whether to pay for any.
    * - ``WriteDatFile``
      - ``false``
      - Also write the plain-text gnuplot output ``<stem>.dat``.
