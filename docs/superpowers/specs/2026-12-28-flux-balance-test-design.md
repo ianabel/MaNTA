@@ -42,7 +42,8 @@ With the stored `sigma = -sigma_hat`, the scheme's numerical flux
 `sigma n + tau (u - lambda)` is single-valued on each face, and testing the `u` row
 with 1 makes its difference across a cell equal to the scheme's own integral of the
 source. So a converged state is in balance to round-off on any mesh: balance
-alone says nothing about the error.
+alone says nothing about the error. That is balance between faces. The flux at the
+first face is only as good as the row that end imposes, hence the anchor below.
 
 `q_h` integrates over a cell to exactly the jump in `lambda`, so it is the gradient
 of a continuous profile. The model flux at `(lambda, q_h)` is therefore the flux
@@ -77,6 +78,12 @@ the model flux against `k = 6` on 40 cells; both are the largest over the faces.
   So the imbalance cannot be used to decide that the algebra is done.
 - One solve read 1.3e-2 on its way to a converged 2.5e-2. Hence two states running.
 
+- A plain Neumann axis (`q = 0`, which is what most cases declare) does not pin the
+  scheme's numerical flux: at convergence it leaked up to 1.2% of the peak flux
+  through the axis on 5 to 10 cells. Anchoring the needed flux on that leak gave
+  estimate/true of 0.53 to 1.29, and 3.9 once. Anchoring on the model flux at the
+  datum gave 0.92 to 1.05 over 24 solves, `k` = 1 to 3, floor 0.1.
+
 **Not measured:** more than one variable, exchange between channels, auxiliary
 variables, global scalars, geometry, a Dirichlet lower end, `Superconvergent`, and
 a flux that depends on `u`.
@@ -85,7 +92,7 @@ a flux that depends on `u`.
 
 - **A. At the cell faces, with the scheme's own source integral. Chosen (Ian,
   2026-12-28).** Two flux evaluations per cell and no extra source evaluation. It
-  leaves out the axis, where the ratio is 0/0. It does not see the interior of a
+  does not see the interior of a
   cell.
 - **B. Throughout each cell.** Catches an interior error a face misses, for extra
   flux and source evaluations at new points. The worst point was usually beside the
@@ -107,11 +114,18 @@ For variable `v`, on the face at `x_j`, from the cell on side `s`:
   scheme's weights, on the source values the residual computed at the same state,
   plus the flux at the anchor. In the sign of `sigma_hat`, `N` falls by the
   integral of `S_v` as `x` rises.
-- **Anchor:** an end whose condition fixes the flux, the lower one if both do. If
-  neither does, the scheme's numerical flux at the lower face.
+- **Anchor:** an end whose condition gives the flux, the lower one if both do:
+  - a zero-flux end (`zeroFlux`, or a `Mixed` row with only `d`): the flux in the
+    datum;
+  - a Neumann end otherwise: `sigma_hat` at the trace `u` and `q` equal to the
+    datum, *not* `q_h` and not the numerical flux. At an axis this is zero.
+
+  Any other end (Dirichlet, a general `Mixed` row, `FluxRow`, a case's own rows)
+  is not an anchor. If neither end is, use the numerical flux at the lower face.
 - **Ratio:** `r = (N - F) / max(|N|, floor * peak_v)`, where `peak_v` is the
   largest `|N|` over the faces of that variable. The floor defaults to 0.1.
-- **The axis:** a boundary face whose condition fixes the flux to zero is left out.
+- **Every face counts**, the axis included: there `N` is zero and the floor is what
+  makes the ratio defined.
 - **No flux at all:** if `peak_v` is zero, the variable passes when `F` is zero to
   round-off. Otherwise it fails, and the warning names the variable.
 
@@ -128,16 +142,24 @@ holds no physics.
   each damped step, and each iterate of an undamped solve. A solve in `Newton` mode
   is one undamped solve, so testing only between steps would not be enough.
 - **Pass:** at or below target at two such states running. A rejected or undone
-  step clears the count. The solve returns the newest iterate it holds, and the
-  value reported is measured at that returned state. Outcome `Converged`.
+  step clears the count. **The solve returns the second passing state itself**, not
+  the iterate a further correction would give, so `Converged` always means the
+  reported number met the target.
+- **Auxiliary variables:** the ratio does not see the constraints `G_j = 0`
+  converge, so for a case that has them a pass also needs the last correction to
+  each, at its largest, to be at or below the smallest target times that variable's
+  largest magnitude.
 - **Mesh-limited:** the value is above target, and either
   - the `NewtonStep` test passes, or
-  - over two consecutive undamped iterates no face's `r` changed by more than 10%
-    of the largest `|r|`.
+  - over two consecutive undamped corrections, no face's `r / target` changed by
+    more than 10% of the largest `|r| / target` **among the variables still above
+    target**, and each correction was at most half the size of the one before.
 
-  Only undamped iterates count, because a small `dt` also makes the change small.
-  The solve returns, with a new outcome `MeshLimited`, a warning giving the value,
-  the worst face and variable, and the advice to refine or raise the degree.
+  Only full undamped corrections count: a small `dt`, a bound (`BoundStepFraction`)
+  or a limited correction (`maxNewtonStep`) also makes the change small. The
+  halving rules out a slowly converging solve. The solve returns, with a new outcome
+  `MeshLimited`, a warning giving the value, the worst face and variable, and the
+  advice to refine or raise the degree.
 - **A `run_ss()` that ends mesh-limited returns normally** with that warning, as
   `Stalled` does.
 
@@ -170,8 +192,10 @@ gives the value and where it is worst.
 - The new face evaluation is a new `EvaluationKind` in `evaluationPlanFor`, and its
   geometry call is announced, only when the test or the measure is on. Cases that
   serve only announced points depend on it.
-- Cost with the test on: one face evaluation per tested state and one at the
-  returned state. No added residual, source or Jacobian evaluation.
+- Cost with the test on: one batched `ComputePhysics` on the `2 nCells` faces per
+  tested state, plus one point where the anchor is a Neumann end. That entry point
+  returns sources too, and they are ignored. Nothing is added at the physics nodes
+  and no Jacobian is built.
 - Nothing a run changes may survive into the next on a reused solver.
 - A sliced solve must reach the same state as an unsliced one, so the two-state
   count and the previous ratios carry across slices.
@@ -183,16 +207,18 @@ gives the value and where it is worst.
   such as alpha heating, could make it larger.
 - A small flux error implies a small gradient error in stiff transport. Where
   transport is weak it does not.
-- With no flux condition at either end, a common offset in the numerical flux is
-  not seen until the solve converges.
+- With no anchor at either end, a common offset in the numerical flux is not seen,
+  and it need not vanish at convergence.
 
 ## Done when
 
 - C++ tests on a manufactured problem hold estimate/true to 0.9 to 1.1 at `k` = 2
-  and 3, for fixed and state-dependent sources, and fail if the sign of either flux
+  and 3, for fixed and state-dependent sources and for both a zero-flux and a plain
+  Neumann axis, and fail if the sign of either flux
   is flipped.
 - The same comparison has been run for two coupled channels, a flux depending on
-  `u`, a Dirichlet lower end and `Superconvergent`, and the docs quote the result.
+  `u`, a Dirichlet lower end, `Superconvergent`, auxiliary variables and geometry
+  from an `EquilibriumModel`, and the docs quote the result.
   **If a case falls outside 0.8 to 1.25, bring it back before shipping the test for
   that case.**
 - Each outcome, each refusal, the two-state rule and slicing have a test.
@@ -204,5 +230,5 @@ gives the value and where it is worst.
 
 Class and function names, how the residual's source values are kept for reuse, how
 the convergence callback is arranged, and the layout of the arrays in Python.
-The thresholds 10%, two states and 0.1 are proposals; change them on evidence and
+The thresholds (10%, the halving, two states, the 0.1 floor) are proposals; change them on evidence and
 record it here.
