@@ -560,6 +560,30 @@ case: the solver calls them at every point, and run eagerly a ``lax.scan`` or
 ``jit_initial_hooks = False``. ``manta.jax.enable_compilation_cache()`` keeps the
 compiled programs on disk between runs, which saves a rerun's compile.
 
+A ``VectorizedTransportSystem`` compiles each program once per run, and together:
+
+* **One batch shape.** A compiled program is good for one number of points. The
+  solver evaluates mostly at the physics nodes, and the batches of another size
+  -- the faces of ``TauKappa = "Face"``, the enriched nodes of the discretisation
+  estimate -- are evaluated in calls of the physics nodes' size, padded with
+  copies of their last point. A batch visited on *every residual* keeps its own
+  size, since the padding would cost more than the compile it saves, and so does
+  every batch of a case with spatial parameters. ``one_batch_shape = False`` on
+  the class turns it off.
+* **Compiled ahead.** At the first evaluation of a run the values, the derivatives
+  and the scalar constraints are compiled side by side, and the time is printed
+  when it passes a second. ``compile_ahead = False`` leaves each to the call that
+  first needs it. The adjoint problem's programs are not among them.
+
+Neither applies to a case that overrides ``ComputePhysics`` or
+``ComputePhysicsDerivatives``. In a time march the calls that build the initial
+condition come before there is a ``du/dt``; a case that declares
+``source_reads_time_derivatives`` reads zero there, as the pointwise state does.
+
+The programs take ``self.params`` as an argument, so a driver may replace it
+between runs. New array values reuse the compiled programs; a changed Python
+number or flag is a constant of the program and compiles it again.
+
 Global scalar constraints are the same:
 
 .. code-block:: python

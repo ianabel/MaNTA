@@ -1004,6 +1004,29 @@ double SystemSolver::steadyResidualNorm(Time t)
     return N_VWL2Norm(res, resScale);
 }
 
+// The loop accepts a step on its correction and never evaluates F at the result,
+// as IDA never evaluates its converged corrector iterate, so the last norm it
+// has is of the state the last step started from -- 1e26 on one converged run.
+// One flux sweep, or none when the objective estimate has just evaluated F here.
+// tau is whatever the solve last held; refreshing it would cost a derivative
+// sweep and move the operator the adjoint reads.
+double SystemSolver::finalResidualNorm()
+{
+    if (estimateObjectiveOnFinish && objectiveEstimate.valid)
+        return objectiveEstimate.residualNorm;
+    try
+    {
+        return steadyResidualNorm();
+    }
+    catch (std::exception const &e)
+    {
+        // Only a diagnostic, so it does not end a solve that ran out of steps on
+        // a state outside the case's domain; the next slice undoes that step.
+        logmsg<LOG_LEVEL::WARNING>("No residual at the state the steady solve ended on: {}", e.what());
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+}
+
 void SystemSolver::solveSteadyState(bool resume)
 {
     if (!initialised)
@@ -1627,11 +1650,6 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
     checkSteadyStartWithinBounds();
     const long boundRejections0 = nBoundRejections;
 
-    // The steady residual at the start of the last step, for the stats: the
-    // final state itself is never evaluated, as IDA never evaluates its
-    // converged corrector iterate.
-    double lastStartNorm = std::numeric_limits<double>::quiet_NaN();
-
     auto finish = [&](std::string_view outcome, int steps, int rejected, SteadyOutcome why)
     {
         steadyOutcome = why;
@@ -1640,7 +1658,10 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
 
         stats.steps = steps;
         stats.rejected = rejected;
-        stats.residualNorm = lastStartNorm;
+        // Before the counters are differenced, so its sweep is in the stats.
+        stats.residualNorm = why == SteadyOutcome::SolverFailed
+                                 ? std::numeric_limits<double>::quiet_NaN()
+                                 : finalResidualNorm();
         stats.residualEvals = nResidualEvals - residualEvals0;
         stats.jacBuilds = nJacBuilds - jacBuilds0;
         stats.jacSolves = nJacSolves - jacSolves0;
@@ -1752,7 +1773,6 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
             throw;
         }
         ptcStep = dampedStep;
-        lastStartNorm = rec.residualNorm;
 
         // The step's starting state has no finite residual, or a finite one and
         // no finite correction -- most often a derivative the case returned

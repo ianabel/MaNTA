@@ -565,6 +565,9 @@ class SystemSolver
             Vector value;        // G as the run actually converged it
             Vector corrected;    // G extrapolated to the fixed point
             Vector uncertainty;  // bound on |corrected - value|, and on the error left
+            // steadyResidualNorm() at the state estimated at: the estimate evaluates
+            // F there, so a steady solve that has estimated reads it from here.
+            double residualNorm = std::numeric_limits<double>::quiet_NaN();
             bool valid = false;  // false when there is no AdjointProblem to ask
 
             // With EstimateDiscretisationError on, the discretisation error of
@@ -578,7 +581,10 @@ class SystemSolver
             int  kinRetval = 0;     // what KINSol returned; see kinsol.h
             bool accepted = false;  // did the step reduce ||F||, or was it rolled back
             double dt = 0.0;        // the pseudo-time step this call was damped with
-            double residualNorm = 0.0; // steady ||F|| after the call; NaN if it failed
+            // Steady ||F||; NaN if it could not be evaluated. After the call under
+            // Residual; at the state the step *started* from under NewtonStep and
+            // Objective, whose steps are accepted without evaluating their result.
+            double residualNorm = 0.0;
             long newtonIters = 0;   // KINSOL Newton iterations, this call
             long kinFuncEvals = 0;  // residual evaluations KINSOL made, this call
             long kinJacEvals = 0;   // Jacobian setups KINSOL asked for, this call
@@ -629,8 +635,10 @@ class SystemSolver
             int  rejected = 0;      // of those, rejected and damped
             // The *steady* residual the solve ended on -- not the damped one
             // KINSol converged, which any small enough dt makes small. This is
-            // the number the tolerance is tested against, and the only measure
-            // of progress a caller driving the solve in slices can see.
+            // the number the Residual test holds to its tolerance, and the measure
+            // of progress a caller driving the solve in slices sees. It is taken at
+            // the state the solve returns under every test (finalResidualNorm for
+            // NewtonStep and Objective), and is NaN where that state has none.
             double residualNorm = std::numeric_limits<double>::quiet_NaN();
             long newtonIters = 0;   // KINSOL Newton iterations, summed
             long kinFuncEvals = 0;  // residual evaluations KINSOL made, summed
@@ -2283,6 +2291,11 @@ class SystemSolver
         // otherwise, as steadyResidualNorm.
         double steadyCorrectionNorm();
         double steadyCorrectionNorm(Time t);
+
+        // steadyResidualNorm() at the state a NewtonStep or Objective solve ended
+        // on, for SteadyStats: read off the objective estimate if one was just
+        // made there, one flux sweep otherwise. NaN where the case throws.
+        double finalResidualNorm();
 
         // SteadyStateSolver = "TimeMarch"'s stopping test, made at each output
         // time with the steady solvers' own SteadyStateTest, so a tolerance means

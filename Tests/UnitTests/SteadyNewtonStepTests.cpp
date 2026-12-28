@@ -383,10 +383,10 @@ BOOST_AUTO_TEST_CASE(a_newton_step_solve_spends_one_flux_and_one_derivative_swee
 {
     // Newton mode, full Newton (NewtonJacobianReuse = 1). One flux sweep builds
     // sigma from the initial condition; then each Newton iteration evaluates
-    // the residual at its iterate and builds the Jacobian there. The converged
-    // iterate is never evaluated, as IDA never evaluates its converged
-    // corrector -- which is what makes this 1 + n flux sweeps against the
-    // Residual path's 2 + 2n.
+    // the residual at its iterate and builds the Jacobian there. Accepting the
+    // converged iterate evaluates nothing, as IDA never evaluates its converged
+    // corrector; the last flux sweep is the residual reported for the state
+    // returned (finalResidualNorm). 2 + n against the Residual path's 2 + 2n.
     Grid grid(0.0, 1.0, nCells);
     CountingNonlinearDiffusion problem;
     SystemSolver sys(grid, k, &problem);
@@ -413,7 +413,8 @@ BOOST_AUTO_TEST_CASE(a_newton_step_solve_spends_one_flux_and_one_derivative_swee
     BOOST_TEST((sys.lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
     BOOST_TEST(stats.rejected == 0);
     BOOST_TEST(stats.steps == 1);
-    BOOST_TEST(flux == 1 + stats.newtonIters);
+    BOOST_TEST(flux == 2 + stats.newtonIters);
+    BOOST_TEST(stats.residualEvals == 1 + stats.newtonIters);
     BOOST_TEST(deriv == stats.newtonIters);
 
     {
@@ -489,6 +490,86 @@ BOOST_AUTO_TEST_CASE(a_sliced_newton_step_solve_resumes_exactly)
         BOOST_TEST(slicedU(i) == wholeU(i));
 
     removeOutput("newton_step_resume");
+}
+
+BOOST_AUTO_TEST_CASE(the_reported_residual_is_the_returned_states)
+{
+    // The loop's own last norm is of the state its last step started from. The
+    // number reported has to be F at the state the solve returns: on
+    // convergence, and at the end of a slice, where it must be what the next
+    // slice's first step then finds at the state it starts from.
+    Grid grid(0.0, 1.0, nCells);
+    TwoScaleDiffusion problem;
+    SystemSolver sys(grid, k, &problem);
+    configure(sys, "newton_step_reported_residual");
+    sys.setSteadyMode(SystemSolver::SteadyMode::PseudoTransient);
+    sys.setPseudoTransientInitialStep(1e-2);
+    sys.setSteadyStateTolerance(1e-3);
+    sys.setSteadyTest(SystemSolver::SteadyTest::NewtonStep);
+    sys.setMaxContinuationSteps(2);
+
+    int slices = 0;
+    double last = 0.0;
+    for (; slices < 200; ++slices)
+    {
+        try
+        {
+            CapturedOutput quiet;
+            if (slices == 0)
+            {
+                sys.initialize();
+                sys.solveSteadyState();
+            }
+            else
+                sys.continueSteadyState();
+        }
+        catch (std::exception const &)
+        {
+            // Out of steps for this slice.
+        }
+        const auto steps = sys.lastSteadyStepStats();
+        BOOST_REQUIRE(!steps.empty());
+        if (slices > 0)
+            BOOST_TEST(steps.front().residualNorm == last);
+        last = sys.lastSteadyStats().residualNorm;
+        BOOST_TEST(last == sys.steadyResidualNorm());
+        if (sys.lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged)
+            break;
+    }
+    BOOST_TEST(slices > 1);
+    BOOST_TEST((sys.lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    {
+        CapturedOutput quiet;
+        sys.destroySundials();
+    }
+    removeOutput("newton_step_reported_residual");
+
+    // One continuation step takes a nonlinear case from its initial condition to its
+    // answer, so the two norms are far apart there.
+    CountingNonlinearDiffusion nonlinear;
+    SystemSolver newton(grid, k, &nonlinear);
+    configure(newton, "newton_step_reported_residual");
+    newton.setSteadyMode(SystemSolver::SteadyMode::Newton);
+    newton.setSteadyStateTolerance(1e-3);
+    newton.setSteadyTest(SystemSolver::SteadyTest::NewtonStep);
+    newton.setNewtonMaxIterations(50);
+    {
+        CapturedOutput quiet;
+        newton.initialize();
+        newton.solveSteadyState();
+    }
+    const double start = newton.lastSteadyStepStats().back().residualNorm;
+    const double returned = newton.lastSteadyStats().residualNorm;
+    BOOST_TEST_MESSAGE(std::format("||F|| {:.2e} where the last step started, {:.2e} returned",
+                                   start, returned));
+    BOOST_TEST((newton.lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    BOOST_TEST(returned == newton.steadyResidualNorm());
+    BOOST_TEST(returned < 1e-3 * start);
+    {
+        CapturedOutput quiet;
+        newton.destroySundials();
+    }
+    removeOutput("newton_step_reported_residual");
 }
 
 BOOST_AUTO_TEST_CASE(a_damped_step_onto_a_state_with_no_residual_is_undone)

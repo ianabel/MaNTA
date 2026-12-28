@@ -47,20 +47,6 @@ Raised 2026-12-26, from the geometry-I/O survey (GEOMETRY-IO-PLAN.md §10.6).
   it was recorded nowhere.
 
 
-Report the residual of the accepted state under SteadyStateTest = "NewtonStep".
-Raised 2026-12-12, from the log-variable Shestakov runs (ACCUMULATION-PLAN.md §3.4).
-
-  steadyStats()["residual_norm"] (SteadyStats::residualNorm) is documented as
-  the steady residual the solve ended on. Under NewtonStep it is ||F|| at the
-  start of the last Newton solve (nlsStartNorm, set by nlsSys on its first
-  call), because the loop never evaluates F at the state it accepts. A
-  Converged run therefore reports a residual from several iterations back --
-  1.3e26 on a run whose accepted state sits at round-off -- and the number
-  reads as a false acceptance. Either evaluate F once at acceptance (a flux
-  sweep, which the box-call budget of an expensive case will notice) or
-  document the field as the start-of-solve norm under NewtonStep.
-
-
 Finish the general boundary ends: the autodiff and manta.jax layers.
 Raised 2026-12-11, when TraceRow and FluxRow were built (BOUNDARY-CONDITIONS-PLAN.md).
 Narrowed 2026-12-20: the adjoint is done and merged (PR #113).

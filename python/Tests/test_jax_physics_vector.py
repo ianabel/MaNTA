@@ -1,5 +1,5 @@
 """The whole-vector JAX interface: `physics`, `scalars`, the jitted initial
-hooks and the compilation cache.
+hooks, the single batch shape, compiling ahead and the compilation cache.
 
 A case written channel by channel (`sigma`, `source`, `aux`) and the same case
 written as one vector (`physics`) must give every hook the solver calls to
@@ -9,17 +9,21 @@ which the vector form answers from one Jacobian. The full solves and adjoint
 gradients are test_jax_scalars.py's, through the same forms.
 """
 
+import logging
+
 import numpy as np
 import pytest
 
 pytest.importorskip("equinox")
 
+import equinox as eqx  # noqa: E402
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
 
 import manta  # noqa: E402
-from manta.jax import VectorizedTransportSystem  # noqa: E402
+from manta.jax import State, VectorizedTransportSystem  # noqa: E402
 from manta.jax import enable_compilation_cache  # noqa: E402
+from manta.jax.compiling import in_one_shape  # noqa: E402
 from manta.jax.hooks import InputCache, input_key  # noqa: E402
 
 
@@ -230,3 +234,169 @@ def test_the_compilation_cache_is_switched_on_by_a_call(tmp_path):
         assert jax.config.jax_persistent_cache_min_compile_time_secs == 0.5
     finally:
         jax.config.update("jax_compilation_cache_dir", before)
+
+
+# ------------------------------------------- one shape, compiled ahead --
+
+
+class WellPosed:
+    """What a whole run needs of the physics above: an initial scalar, and a
+    du/dt coefficient that adds to the mass term instead of cancelling it. The
+    source reads du/dt without asking whether it is there, as a pointwise case
+    may."""
+
+    def __init__(self):
+        super().__init__()
+        self.params = jnp.array([0.3, -0.5])
+
+    def InitialScalarValue(self, s):
+        return 0.6
+
+
+class Runs(WellPosed, Vector):
+    pass
+
+
+class RunsByChannel(WellPosed, Channels):
+    pass
+
+
+def run_config(tmp_path, **overrides):
+    return {
+        "PolynomialDegree": 3,
+        "GridSize": 5,
+        "LowerBoundary": 0.0,
+        "UpperBoundary": 1.0,
+        "delta_t": 0.01,
+        "RelativeTolerance": 1e-6,
+        "AbsoluteTolerance": [1e-8],
+        "OutputFilename": str(tmp_path / "one_shape"),
+        "WriteOutput": False,
+    } | overrides
+
+
+FACES = {"tau": 1.0, "tauScaling": "Diffusive", "TauKappa": "Face"}
+
+
+@pytest.fixture
+def compiled():
+    """The names of the programs JAX compiles, in order."""
+    names = []
+
+    class Names(logging.Handler):
+        def emit(self, record):
+            message = record.getMessage()
+            if message.startswith("Finished XLA compilation of "):
+                names.append(message.split(" of ")[1].split(" in ")[0])
+
+    logger, handler = logging.getLogger("jax"), Names()
+    before = jax.config.jax_log_compiles, logger.propagate
+    logger.addHandler(handler)
+    logger.propagate = False
+    jax.config.update("jax_log_compiles", True)
+    try:
+        yield names
+    finally:
+        jax.config.update("jax_log_compiles", before[0])
+        logger.propagate = before[1]
+        logger.removeHandler(handler)
+
+
+@pytest.mark.parametrize("ahead", (True, False), ids=("ahead", "on-demand"))
+@pytest.mark.parametrize(
+    "case, programs",
+    (
+        (Runs, {"jit(_physics_program)": 1, "jit(_jacobian_program)": 1, "jit(_scalar_gradients)": 1}),
+        # the flux, source and aux of each kind of evaluation
+        (
+            RunsByChannel,
+            {"jit(_channel_program)": 3, "jit(_channel_gradient_program)": 3, "jit(_scalar_gradients)": 1},
+        ),
+    ),
+    ids=("vector", "channels"),
+)
+def test_a_run_compiles_each_program_once(tmp_path, compiled, case, programs, ahead):
+    """The initial condition, which has no du/dt, and every residual and
+    Jacobian after it are one shape. Compiled ahead the count is the same: what
+    is compiled ahead is what the run calls."""
+    system = case()
+    system.compile_ahead = ahead
+    runner = manta.Runner(system)
+    runner.configure(run_config(tmp_path))
+    runner.run(0.02)
+    assert {name: compiled.count(name) for name in programs} == programs
+
+
+def test_programs_compiled_ahead_come_before_the_first_evaluation(tmp_path, compiled):
+    at_first_values = []
+
+    class First(Runs):
+        def _physics_v(self, *args):
+            if not at_first_values:
+                at_first_values.extend(compiled)
+            return super()._physics_v(*args)
+
+    runner = manta.Runner(First())
+    runner.configure(run_config(tmp_path))
+    runner.run(0.01)
+    assert {"jit(_physics_program)", "jit(_jacobian_program)", "jit(_scalar_gradients)"} <= set(at_first_values)
+
+
+def test_a_face_batch_visited_every_residual_keeps_its_shape(tmp_path):
+    case = Runs()
+    runner = manta.Runner(case)
+    runner.configure(run_config(tmp_path, **FACES))
+    runner.run(0.01)
+    assert case._batch_shape(10) == 10  # two faces a cell, on every residual
+    assert case._batch_shape(20) == 20
+    assert case._batch_shape(7) == 7  # a batch the plan does not list
+
+
+def test_a_face_batch_visited_once_a_build_takes_the_nodes_shape(tmp_path, compiled):
+    """And the steady state is the one the two shapes give."""
+    answers, x = {}, np.linspace(0.05, 0.95, 7)
+    for one in (True, False):
+        compiled.clear()
+        case = Runs()
+        case.one_batch_shape = one
+        runner = manta.Runner(case)
+        runner.configure(run_config(tmp_path, **FACES, tauUpdate="JacobianBuild", SteadyStateSolver="PseudoTransient"))
+        runner.run_ss()
+        assert case._batch_shape(10) == (20 if one else 10)
+        assert compiled.count("jit(_jacobian_program)") == (1 if one else 2)
+        answers[one] = np.array([runner.getSolution(i, x) for i in range(2)])
+    np.testing.assert_allclose(answers[True], answers[False], rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("n", (1, 3, 5, 8, 10, 13))
+def test_in_one_shape_gives_the_batch_it_was_asked_for(n):
+    """Smaller than a call, a whole number of calls, and neither."""
+    case, s, x = Vector(), states(n, seed=3), np.linspace(0.1, 0.9, n)
+    y = eqx.partition(State.from_manta(s), lambda a: a.size > 0)[0]
+    sizes = []
+
+    def program(chunk, positions, t):
+        sizes.append(len(positions))
+        return case._jacobian_v(chunk, positions, t)
+
+    got = in_one_shape(program, 5, y, x, 0.2)
+    want = case._jacobian_v(y, x, 0.2)
+    assert set(sizes) == {5} and len(sizes) == -(-n // 5)
+    for g, w in zip(jax.tree_util.tree_leaves(got), jax.tree_util.tree_leaves(want), strict=True):
+        assert g.shape == w.shape
+        np.testing.assert_allclose(g, w, rtol=1e-13, atol=1e-15)
+
+
+@pytest.mark.parametrize("case", (Channels, Vector))
+def test_new_parameters_reach_the_compiled_programs(case):
+    """`self` is static in every program, so parameters read off it would be
+    those of the first trace."""
+    changed, fresh, s = case(), case(), states()
+    changed.ComputePhysics(s, X, 0.2)
+    changed.ComputePhysicsDerivatives(s, X, 0.2)
+    changed.params = fresh.params = changed.params * 2.0
+    for got, want in zip(changed.ComputePhysics(s, X, 0.2), fresh.ComputePhysics(s, X, 0.2)):
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(want))
+    for got, want in zip(changed.ComputePhysicsDerivatives(s, X, 0.2), fresh.ComputePhysicsDerivatives(s, X, 0.2)):
+        for g, w in zip(got, want):
+            np.testing.assert_array_equal(g["Variable"], w["Variable"])

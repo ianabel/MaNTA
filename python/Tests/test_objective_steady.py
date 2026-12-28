@@ -144,7 +144,8 @@ def test_the_error_in_G_is_inside_its_share(tmp_path):
 
 def test_the_adjoint_solves_ask_the_case_for_nothing(tmp_path):
     """Newton's sweeps and no others: one flux sweep for the initial sigma, then
-    one flux and one derivative sweep per iteration, and no adjoint solve. The
+    one flux and one derivative sweep per iteration, one flux sweep for the
+    residual reported at the state returned, and no adjoint solve. The
     one derivative sweep more is the end-of-run gradient's, solveAdjoint's, at
     the final state where no build was made."""
     runner, case = solve(tmp_path, SteadyStateTest="Objective", ObjectiveTolerance=1e-8)
@@ -153,7 +154,7 @@ def test_the_adjoint_solves_ask_the_case_for_nothing(tmp_path):
     n = stats["newton_iterations"]
     assert n > 2
     assert stats["adjoint_solves"] == 0
-    assert case.flux_calls == nodes * (1 + n)
+    assert case.flux_calls == nodes * (2 + n)
     assert case.derivative_calls == nodes * (n + 1)
 
 

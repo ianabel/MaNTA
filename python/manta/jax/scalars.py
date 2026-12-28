@@ -30,10 +30,15 @@ gradient per scalar. `scalar(index, ...)` is derived from it, so the adjoint's
 
 from functools import partial
 
+import equinox as eqx
 import jax
+import jax.numpy as jnp
+import manta as MaNTA
+import numpy as np
 
 from .hooks import InputCache
-from .state import ScalarG_Decorator, ScalarGPrime_Decorator
+from .integrator import scalar_integrator
+from .state import ScalarG_Decorator, ScalarGPrime_Decorator, State
 
 
 class ScalarConstraints:
@@ -112,3 +117,29 @@ class ScalarConstraints:
             dG.append(d)
             dGdot.append(ddot)
         return [dG, dGdot]
+
+    def _scalar_programs(self, states, t, plan):
+        """What ScalarG and ScalarGPrime will call, as `compile_programs` takes
+        it: on the basis nodes, with the fields `states` has there but du/dt,
+        which arrives as a state of its own and without the geometry."""
+        cls, base = type(self), ScalarConstraints
+        if self.nScalars == 0 or not callable(getattr(self, "scalar", None)):
+            return []
+        n = len(plan.points(MaNTA.EvaluationKind.ScalarJacobian))
+
+        def zeros(geometry):
+            at = lambda a: None if a is None else jnp.zeros((n,) + a.shape[1:], a.dtype)  # noqa: E731
+            y = State(
+                at(states.Variable), at(states.Derivative), at(states.Flux), at(states.Aux),
+                states.Scalars, None, at(states.Geometry) if geometry else None,
+            )  # fmt: skip
+            return eqx.partition(y, lambda a: a is not None and a.size > 0)[0]
+
+        integrator = scalar_integrator(self, np.zeros(n), np.zeros((plan.k + 1, 2)))
+        args = (zeros(True), zeros(False), integrator, t, self.params)
+        programs = []
+        if self._scalars_vector and cls.ScalarG is base.ScalarG:
+            programs.append(("scalars", cls._scalars_values, args))
+        if cls.ScalarGPrime is base.ScalarGPrime:
+            programs.append(("d scalars", cls._scalar_gradients, args))
+        return programs
