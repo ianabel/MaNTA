@@ -1428,6 +1428,70 @@ needs no API and remains the fallback — at the cost of two time axes to keep i
 step, a steady solve's label to reproduce, and a restart that knows of only one
 of the two files.
 
+.. _model-restart:
+
+A model's own restart data
+--------------------------
+
+A geometry model usually has state that is not in MaNTA's solution vector and
+not reproducible from it: a mesh it adapted, an iterate it converged, a session
+it opened. Four hooks carry it across a restart, two per tier:
+
+.. code-block:: cpp
+
+   // EquilibriumModel
+   virtual void WriteRestart(Equilibrium const &e, std::string const &path);
+   virtual std::unique_ptr<Equilibrium> ReadRestart(std::string const &path,
+                                                    GlobalState const &states,
+                                                    std::vector<Position> const &points,
+                                                    Vector const &weights, Time t0);
+
+   // FieldModel
+   virtual void WriteRestart(Vector const &psi, std::string const &path);
+   virtual void ReadRestart(Vector const &psi, std::string const &path);
+
+Both halves name the same file: the run's restart file with ``.nc`` replaced by
+``.<name>.nc``, ``<name>`` being the model's spec name lowercased. A run
+restarted from a file ``RestartFile`` names looks beside **that** file, not
+beside ``<OutputFilename>.restart.nc``.
+
+**What the equilibrium reader returns becomes the warm start of the run's first
+solve**, under a cache key that can never satisfy a lookup — the same mechanism
+the initial equilibrium uses on a cold run, and for the same reason: it came out
+of a file rather than out of a solve at this state. Null, the default, leaves
+the first solve cold and content-driven, which is what every restarted coupled
+run got before this existed. The reader is given the whole of ``Solve``'s
+arguments and not just the path, where the writer is given only the
+equilibrium: the writer is handed something that already carries everything,
+while the reader has a file and must be able to *pose* on the restored state.
+
+A field model's reader returns nothing, because at tier 2 :math:`\psi` is a
+solver unknown and travels in MaNTA's own restart file already; ``psi`` is
+passed in only so the model can check its file against the state it is resuming
+at. At tier 0, behind ``FieldModelEquilibrium``, :math:`\psi` is the model's
+alone and is the obvious thing to put in the file — and it comes back by the
+model's own ``InitialFieldValue`` returning what it restored, which is what
+``FieldModelEquilibrium::Solve`` asks for when it has no warm start.
+
+**The flag gates the cost, not the call.** ``writesRestart`` on either spec
+exists for one reason: writing an equilibrium model's restart means handing it
+the equilibrium *at the state the restart file holds*, and when neither cache is
+at that state — every run with ``WriteGeometry`` off — finding one costs an
+equilibrium solve. So the flag now gates exactly that solve. When an equilibrium
+is already in hand the call is free and is made whether or not the flag is set,
+and a field model's write is free outright. The reading half is gated by nothing
+at all beyond the file existing, because reading costs nothing: a flag in front
+of a free hook is a flag that gets forgotten.
+
+Neither half is fatal. A throw out of the writer leaves the run's own output and
+restart file intact; a throw out of the reader leaves the restored transport
+state intact and loses only the warm start. Both are reported. A model's restart
+file must never be more dangerous than no restart file at all.
+
+A model that declares ``writesRestart`` and finds no file on a restart is
+warned, because it is about to cold-start without being told; a model that never
+wrote one is not, because that is almost every model.
+
 .. _initial-state-geometry:
 
 An initial state formed from the geometry

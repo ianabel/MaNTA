@@ -358,6 +358,41 @@ public:
     /// restart would find it and read it as authoritative.
     virtual void WriteRestart(Equilibrium const & /*e*/, std::string const & /*path*/) {}
 
+    /// The other half: the model's own restart data read back, at the start of
+    /// a restarted run, from the file WriteRestart wrote.
+    ///
+    /// `path` is derived from the restart file the run was actually loaded
+    /// from -- `RestartFile` names it, and it need not be
+    /// `<OutputFilename>.restart.nc` -- with `.nc` replaced by
+    /// `.<name>.nc`, `<name>` being the spec's name lowercased. **It is called
+    /// only when that file exists**, so a model that wrote nothing is never
+    /// asked, and `writesRestart` does not gate it: reading a file costs no
+    /// equilibrium solve, and a flag between a model and a free hook is a flag
+    /// that gets forgotten (GEOMETRY-IO-PLAN.md 8 Q3).
+    ///
+    /// **What it returns becomes the warm start of the run's first `Solve`**,
+    /// under a cache key that can never satisfy a lookup -- exactly as the
+    /// initial equilibrium does on a cold run. Null, the default, means the
+    /// first `Solve` is cold and content-driven, which is what every restarted
+    /// coupled run gets today.
+    ///
+    /// It takes `Solve`'s arguments and not just the path, where WriteRestart
+    /// takes only the equilibrium, and the asymmetry is the point: the writer
+    /// is handed an equilibrium that already carries everything, while the
+    /// reader has a file and must be able to *pose* on the restored state --
+    /// read its mesh from the file, then answer at the state the run is
+    /// resuming from. `states` is the restored transport state at `points`,
+    /// which are this run's basis nodes.
+    ///
+    /// Throwing is not fatal: the run reports it and starts cold.
+    virtual std::unique_ptr<Equilibrium> ReadRestart(std::string const & /*path*/,
+                                                     GlobalState const & /*states*/,
+                                                     std::vector<Position> const & /*points*/,
+                                                     Vector const & /*weights*/, Time /*t0*/)
+    {
+        return nullptr;
+    }
+
     // ---- The model's own output -----------------------------------------
     //
     /// Whatever the model wants in its own netCDF group, beside the geometry

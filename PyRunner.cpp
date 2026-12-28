@@ -114,9 +114,8 @@ void PyRunner::configureFrom(const py::dict &config) {
 
   netCDF::NcFile restart_file;
   if (cfg.restart) {
-    std::string fileName = cfg.RestartFile.empty()
-                               ? cfg.OutputFilename + ".restart.nc"
-                               : cfg.RestartFile;
+    // restartFileFor, not a fourth copy of this rule: see MaNTA.cpp.
+    std::string fileName = restartFileFor(cfg);
     try {
       restart_file.open(fileName, netCDF::NcFile::FileMode::read);
     } catch (...) {

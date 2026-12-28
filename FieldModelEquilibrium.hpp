@@ -92,6 +92,40 @@ public:
 
     void finaliseOutput(ModelOutput &out) override { model->finaliseOutput(out); }
 
+    // ---- The model's own restart data ------------------------------------
+    //
+    // Forwarded for the output hooks' reason: a field model that carries state
+    // across a restart carries it whichever tier it is run at.
+    void WriteRestart(Equilibrium const &e, std::string const &path) override
+    {
+        model->WriteRestart(psi(e), path);
+    }
+
+    /*
+        The read forwards and then returns **null**, which is not an oversight.
+
+        At this tier psi is the wrapped model's alone -- it is not a solver
+        unknown, so MaNTA's own restart file does not carry it -- and this class
+        does not own the file the model just read, so it cannot build a
+        FieldModelState out of it. What it can do is let the model restore
+        itself, and the way that psi comes back is `Solve`'s existing cold
+        path: with no warm start it asks `InitialFieldValue`, which a model that
+        has just restored its state answers with the psi it restored.
+
+        So the warm start arrives through the model's own hook rather than
+        through this return value, and the Newton loop in `Solve` starts where
+        the previous run finished. Returning a FieldModelState here would need
+        this class to agree with the model about the file's contents, which is
+        exactly the coupling the restart hooks exist to avoid.
+    */
+    std::unique_ptr<Equilibrium> ReadRestart(std::string const &path, GlobalState const &,
+                                             std::vector<Position> const &, Vector const &,
+                                             Time) override
+    {
+        model->ReadRestart(Vector(), path);
+        return nullptr;
+    }
+
     void resetForRun() override { model->resetForRun(); }
 
     FieldModel const &fieldModel() const { return *model; }

@@ -1312,6 +1312,17 @@ class SystemSolver
 
         void setInputFile(std::string const &fn) { inputFilePath = fn; };
 
+        // The restart file this run was loaded from, exactly as the caller
+        // opened it. A geometry model's own restart data sits beside it, and
+        // this is the only way the solver can know where: `RestartFile` names
+        // the file, and it need not be `<OutputFilename>.restart.nc`.
+        //
+        // Empty -- the default, and what a caller that built its restart state
+        // by hand leaves -- means no model restart is read. The transport state
+        // is still restored; only the model's own warm start is skipped.
+        void setRestartPath(std::string const &path) { restartPath = path; };
+        std::string const &getRestartPath() const { return restartPath; };
+
         void setZeroFlux(bool in) { zeroFlux = in; };
 
         // Switch the residual and Jacobian to the superconvergent interpolatory
@@ -3627,6 +3638,26 @@ class SystemSolver
         // <base>.restart.<model name lowercased>.nc. Nothing without a model,
         // and nothing from a model that has never solved. See its definition.
         void writeModelRestart(std::string const &baseName);
+
+        // The other half (GEOMETRY-IO-PLAN.md 8 Q3): the geometry model's own
+        // restart data read back, and -- for an equilibrium model -- seeded as
+        // the warm start of the run's first Solve.
+        //
+        // Called from setInitialConditions' restart branch, once the state is
+        // in `y` and before anything evaluates physics at it, so that the first
+        // Solve is the one that gets the warm start. Does nothing when
+        // setRestartPath was not called, or when the model's file is absent.
+        void readModelRestart();
+
+        // `<restart file, minus its .nc>.<name>.nc`, the file both restart
+        // halves use. One function, because a writer and a reader that spell a
+        // filename separately are a writer and a reader that stop agreeing.
+        std::string modelRestartPath(std::string const &restartFile) const;
+
+        // Is an equilibrium already in hand at (Y, t)? outputEquilibriumAt's
+        // own test, lifted out so that writeModelRestart can ask whether
+        // writing the model's restart would *cost* a solve without taking one.
+        bool haveEquilibriumAt(DGSoln const &Y, Time t) const;
         void WriteAdjoints();
 
         // The field model's own netCDF group: one time series per FieldDOF, one
@@ -3785,6 +3816,9 @@ class SystemSolver
 #endif
 
         std::filesystem::path inputFilePath;
+
+        // See setRestartPath.
+        std::string restartPath;
         double dt0 = 0.0; // initial dt for CalcIC
         // ConfigSchema's OutputPoints default. Given one because geometryPlan()
         // is public and reads it, so a caller that asks a freshly built solver

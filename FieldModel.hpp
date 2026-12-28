@@ -128,6 +128,35 @@ public:
     /// The starting guess for psi. Arrives zeroed.
     virtual void InitialFieldValue(VectorRef out) = 0;
 
+    // ---- The model's own restart data ------------------------------------
+    //
+    /// Whatever the model needs to resume that is not in `psi`: a mesh, an
+    /// iterate, an open session (GEOMETRY-IO-PLAN.md 8 Q3).
+    ///
+    /// `psi` itself is **not** what these are for. At tier 2 it is a solver
+    /// unknown and travels in MaNTA's own restart file like any other degree
+    /// of freedom; it is handed here only as context, so a model can check the
+    /// file against the state it is being resumed at. At tier 0, behind
+    /// `FieldModelEquilibrium`, psi is the model's alone and is the obvious
+    /// thing to put in the file -- and the way it comes back is that a model
+    /// which restored it returns it from `InitialFieldValue`, which
+    /// `FieldModelEquilibrium::Solve` asks for when it has no warm start.
+    ///
+    /// `path` is `<the run's restart file, minus .nc>.<name>.nc`, `<name>`
+    /// being the spec's name lowercased -- the same file on both halves.
+    ///
+    /// The write is gated by `FieldModelSpec::writesRestart`; the read is
+    /// called whenever the file exists and is gated by nothing, because
+    /// reading costs nothing and a flag in front of a free hook is a flag that
+    /// gets forgotten. Both default to doing nothing, and a model with no
+    /// state to carry should leave them that way: an empty file is worse than
+    /// no file, because the reader would find it and read it as authoritative.
+    ///
+    /// Throwing from either is not fatal: the run reports it and carries on,
+    /// cold.
+    virtual void WriteRestart(Vector const & /*psi*/, std::string const & /*path*/) {}
+    virtual void ReadRestart(Vector const & /*psi*/, std::string const & /*path*/) {}
+
     /// The same, given the case's physical profiles at the basis nodes
     /// (GEOMETRY-IO-PLAN.md D5, stage 2). `weights` integrates a nodal function
     /// over the domain, as FieldResidual's does.

@@ -619,7 +619,9 @@ Restarting
    * - ``RestartFile``
      - ``<stem>.restart.nc``
      - Which file to resume from. Unlike the output names, a path given here is
-       used as it stands.
+       used as it stands. With a geometry model attached, its own restart data
+       is looked for beside **this** file, at the same name with ``.nc``
+       replaced by ``.<model name>.nc`` (see :ref:`model-restart`).
 
 .. note::
 

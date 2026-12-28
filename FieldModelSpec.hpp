@@ -116,6 +116,16 @@ public:
     /// be a rule learnt once and then not applied.
     bool writesOutput = false;
 
+    /// Whether the model overrides WriteRestart and has state of its own to
+    /// carry across a restart -- a mesh, an iterate, a session.
+    ///
+    /// Gates the *write* only. The read is called whenever the model's restart
+    /// file exists, because reading costs nothing and a flag in front of a
+    /// free hook is a flag that gets forgotten: `meq.manta` needing
+    /// `writes_restart = True` before its hook would fire at all is the
+    /// experience this rule comes from (GEOMETRY-IO-PLAN.md 8 Q3).
+    bool writesRestart = false;
+
     Index nFieldDOF() const { return static_cast<Index>(dofs.size()); }
     Index nGeometry() const { return static_cast<Index>(geometry.size()); }
 

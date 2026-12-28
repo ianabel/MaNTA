@@ -33,6 +33,7 @@ EquilibriumSpec equilibriumSpecOf(FieldModel const &model, bool differenced)
             // model that writes its own group writes it whichever tier it is
             // run at. Left false here, a model run as an equilibrium would
             // simply stop being asked, with nothing said.
+            .writesRestart = f.writesRestart,
             .writesOutput = f.writesOutput};
 }
 

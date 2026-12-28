@@ -77,6 +77,7 @@ set(MANTA_TEST_SOURCES
   ManufacturedFieldTests.cpp
   MixedBoundaryTests.cpp
   ModelOutputTests.cpp
+  ModelRestartTests.cpp
   NetCDFIOTests.cpp
   PhysicsRegistryTests.cpp
   PostprocessingTests.cpp

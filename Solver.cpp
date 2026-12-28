@@ -997,17 +997,44 @@ void SystemSolver::accumulateCountersForReinit()
 // that the guard can be reached from a test at all.
 void SystemSolver::writeModelRestart(std::string const &baseName)
 {
-	if (!equilibriumModel || !equilibriumModel->getSpec().writesRestart)
+	// modelRestartPath, so that the writer and the reader cannot spell the
+	// filename differently. It takes a whole restart filename and drops the
+	// `.nc`, which is what this builds.
+	const std::string path = modelRestartPath(baseName + ".restart.nc");
+
+	// Tier 2 first, and ungated by anything but the spec's own flag: psi is a
+	// solver unknown the run already holds, so handing it to the model costs
+	// nothing at all. There is no equilibrium to find and no solve to charge.
+	if (fieldModel)
+	{
+		if (fieldModel->getSpec().writesRestart)
+			fieldModel->WriteRestart(Vector(y.getField()), path);
+		return;
+	}
+
+	if (!equilibriumModel)
 		return;
 	if (!equilibriumCache.eq && !outputEquilibriumCache.eq)
 		return;
 
-	std::string name = equilibriumModel->getSpec().name;
-	std::transform(name.begin(), name.end(), name.begin(),
-	               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	// **The gate is on the cost, not on the call** (GEOMETRY-IO-PLAN.md 8 Q3).
+	//
+	// What writesRestart was introduced to prevent is the equilibrium solve
+	// that outputEquilibriumAt takes when neither cache is at (y, tret) --
+	// every run with WriteGeometry off, whose output path asked the model for
+	// nothing, and which write_geometry_off_asks_nothing_for_output pins. When
+	// a cache *is* at that state the equilibrium is already in hand and the
+	// call is free, so a model that overrode WriteRestart and forgot the flag
+	// now gets asked anyway. That forgetting is not hypothetical: meq.manta
+	// needing `writes_restart = True` before its hook would fire took three
+	// attempts to make reachable from Python, and failed silently each time.
+	//
+	// The default WriteRestart writes nothing, so a model that has neither
+	// overridden it nor declared it is unaffected either way.
+	if (!haveEquilibriumAt(y, tret) && !equilibriumModel->getSpec().writesRestart)
+		return;
 
-	equilibriumModel->WriteRestart(outputEquilibriumAt(y, tret),
-	                              baseName + ".restart." + name + ".nc");
+	equilibriumModel->WriteRestart(outputEquilibriumAt(y, tret), path);
 }
 
 

@@ -11,7 +11,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cctype>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <numeric>
 #include <ostream>
@@ -359,6 +361,21 @@ Equilibrium const &SystemSolver::equilibriumAt(DGSoln const &Y, Time t)
 }
 
 // See the declaration. Byte for byte, as equilibriumAt is.
+// See the declaration. outputEquilibriumAt's own test, asked without taking
+// the solve it would otherwise fall through to.
+bool SystemSolver::haveEquilibriumAt(DGSoln const &Y, Time t) const
+{
+    if (Y.data() == nullptr)
+        return false;
+    const size_t n = static_cast<size_t>(nCells) * static_cast<size_t>((3 * nVars + nAux) * (k + 1));
+    auto at = [&](EquilibriumCache const &c)
+    {
+        return c.eq && c.t == t && c.input.size() == n &&
+               std::memcmp(c.input.data(), Y.data(), n * sizeof(double)) == 0;
+    };
+    return at(equilibriumCache) || at(outputEquilibriumCache);
+}
+
 Equilibrium const &SystemSolver::outputEquilibriumAt(DGSoln const &Y, Time t)
 {
     if (Y.data() == nullptr)
@@ -1523,6 +1540,90 @@ void SystemSolver::setInitialStateFromGeometry()
         y.Scalar(sIdx) = problem->InitialScalarValueFromState(sIdx, state, points, weights, t0);
 }
 
+// See the declaration. The one spelling of the model's restart filename.
+std::string SystemSolver::modelRestartPath(std::string const &restartFile) const
+{
+    std::string name = equilibriumModel ? equilibriumModel->getSpec().name
+                     : fieldModel       ? fieldModel->getSpec().name
+                                        : std::string{};
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    // The writer builds `<base>.restart.<name>.nc` from a base that already
+    // ends in nothing; the reader has a whole filename, which is
+    // `<base>.restart.nc` in the ordinary case but is whatever `RestartFile`
+    // named in general. Dropping a trailing `.nc` and appending `.<name>.nc`
+    // reproduces the writer's answer for the ordinary case and gives a
+    // sensible one for every other.
+    std::string base = restartFile;
+    if (base.size() > 3 && base.compare(base.size() - 3, 3, ".nc") == 0)
+        base.resize(base.size() - 3);
+    return base + "." + name + ".nc";
+}
+
+// See the declaration. GEOMETRY-IO-PLAN.md 8 Q3's missing half.
+void SystemSolver::readModelRestart()
+{
+    if (restartPath.empty() || (!equilibriumModel && !fieldModel))
+        return;
+
+    const std::string path = modelRestartPath(restartPath);
+    const bool declared = equilibriumModel ? equilibriumModel->getSpec().writesRestart
+                                           : fieldModel->getSpec().writesRestart;
+    if (!std::filesystem::exists(path))
+    {
+        // Silent for a model that writes nothing, which is almost every one.
+        // A model that *declared* it writes a restart and finds none is a
+        // different matter: it is about to cold-start without being told.
+        if (declared)
+            logmsg<LOG_LEVEL::WARNING>(
+                "The model '{}' declares that it writes restart data, but no file was found at "
+                "'{}'. Its first solve will be cold.",
+                equilibriumModel ? equilibriumModel->getSpec().name : fieldModel->getSpec().name,
+                path);
+        return;
+    }
+
+    // Not gated on writesRestart. Reading costs no equilibrium solve, and the
+    // flag exists only to stop a model paying for one (8 Q3); a flag in front
+    // of a free hook is a flag that gets forgotten, which is the experience
+    // meq.manta's `writes_restart = True` is recorded for.
+    try
+    {
+        if (fieldModel)
+        {
+            fieldModel->ReadRestart(Vector(y.getField()), path);
+            return;
+        }
+
+        std::vector<Position> const points = basisNodesOf(grid, k);
+        std::shared_ptr<Equilibrium const> eq = equilibriumModel->ReadRestart(
+            path, geometryInputAt(y), points,
+            integrator.integrationWeights(y.getBasis(), grid), t0);
+        if (!eq)
+            return;
+
+        // The warm start of the run's first Solve, under an **empty key**, for
+        // setInitialStateFromGeometry's reason: it came out of a file and is
+        // not something this run computed from this state, so it must never
+        // satisfy a lookup. equilibriumAt compares the key's size first.
+        equilibriumCache.input.clear();
+        equilibriumCache.t = t0;
+        equilibriumCache.eq = std::move(eq);
+    }
+    catch (std::exception const &e)
+    {
+        // The transport state is restored and the run is sound; only the warm
+        // start is lost. Taking the run down for it would make a model's
+        // restart file more dangerous than no restart file at all, which is
+        // the opposite of what it is for.
+        logmsg<LOG_LEVEL::WARNING>(
+            "The model could not read its restart data from '{}': {}. The run continues from the "
+            "restored transport state, with a cold first solve.",
+            path, e.what());
+    }
+}
+
 void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
 {
     logmsg<LOG_LEVEL::INFO>("Setting initial conditions");
@@ -1630,6 +1731,12 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
             if (nField > 0)
                 y.getField() = restart.getField();
         }
+
+        // The model's own state, now that `y` holds the restored transport
+        // state and before anything evaluates physics at it: the first Solve
+        // of the run is the one that gets the warm start, and on the
+        // projection path below it is assignSigmaFromFlux that takes it.
+        readModelRestart();
 
         ApplyDirichletBCs(y, t); // If dirichlet, overwrite with those boundary conditions
 

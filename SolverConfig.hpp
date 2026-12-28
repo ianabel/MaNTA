@@ -253,6 +253,17 @@ std::unique_ptr<Grid> makeGrid(SolverConfig const &config,
 // The mesh the configuration asks for, whether or not this is a restart.
 std::unique_ptr<Grid> configuredGrid(SolverConfig const &config);
 
+// The restart file a run reads: `RestartFile` when given, otherwise
+// `<OutputFilename>.restart.nc`. Empty when the run is not restarting.
+//
+// One function because three callers need the *same* answer: the two surfaces
+// that open the file (MaNTA.cpp, PyRunner.cpp), and configureSolver, which
+// tells the solver where a geometry model's own restart data sits beside it
+// (`<this, minus .nc>.<name>.nc`). A fourth spelling of this would be a
+// restart that loads the transport state from one file and looks for the
+// model's beside another.
+std::string restartFileFor(SolverConfig const &config);
+
 // Whether the mesh this configuration runs on is a list of boundaries rather
 // than a recipe that can be asked for another cell count: GridPoints, or a
 // restart that gives no cell count and so keeps its file's mesh.

@@ -453,6 +453,39 @@ carries what reconstructs MaNTA's state and nothing derived
 (GEOMETRY-IO-PLAN.md 10.4); `the_model_s_own_output_is_not_in_the_restart_file`
 is what says so.
 
+**The model's restart file is named once, in `SystemSolver::modelRestartPath`,
+and the run's restart file is named once, in `restartFileFor`.** The writer and
+the reader are on opposite sides of a run and were written months apart; the
+`<OutputFilename>.restart.nc`-or-`RestartFile` rule had three copies (MaNTA.cpp,
+PyRunner.cpp, and nothing else knew it at all). A reader that spells the
+filename for itself is a reader that quietly stops finding what the writer
+wrote, and nothing fails — the model just cold-starts.
+
+**`readModelRestart` goes above `ApplyDirichletBCs` in the restart branch, not
+below it.** The seed has to be in `equilibriumCache` before anything evaluates
+physics at the restored state, because the first `Solve` is the one that gets
+the warm start — and on the projection path that first `Solve` is taken by
+`assignSigmaFromFlux`, a few lines down.
+
+**`writesRestart` gates the equilibrium solve, not the hook.** What the flag was
+introduced to prevent is `outputEquilibriumAt` solving when neither cache is at
+`(y, tret)` — `write_geometry_off_asks_nothing_for_output` pins that cost. When
+a cache *is* at that state, handing the equilibrium over is free, so the call is
+now made whether or not the flag is set, and the read half is gated by nothing
+beyond the file existing. The failure this fixes is not hypothetical:
+`meq.manta` needing `writes_restart = True` before its hook would fire took
+three attempts to make reachable from Python and failed silently each time
+(GEOMETRY-IO-PLAN.md §8 Q3). `haveEquilibriumAt` is `outputEquilibriumAt`'s own
+test lifted out, so the gate asks the same question the solve would.
+
+**`FieldModelEquilibrium::ReadRestart` returns null on purpose.** At tier 0 psi
+is the wrapped model's alone and this class does not own the file the model just
+read, so it cannot build a `FieldModelState` out of it. The warm start comes
+back through the model's own `InitialFieldValue`, which `Solve` asks for when it
+has no warm start. Returning a state here would need this class to agree with
+the model about the file's contents, which is exactly the coupling the restart
+hooks exist to avoid.
+
 **The three initial-state hooks are not overloads, and that is deliberate.**
 `FieldModel::InitialFieldFromProfiles` sits beside `InitialFieldValue` rather
 than overloading it, and `TransportSystem::InitialScalarValueFromState` beside

@@ -42,7 +42,7 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **built**: the batched call, the separate output cache and `WriteGeometry` by `477f96d` (2026-12-03, two days after this was written and without reference to it); `OutputGeometry`, `FieldSlot::output`, the `GeometryOutputSlots` key and the fill-value guard by `GEOMETRY-OUTPUT-PLAN.md` tasks 4-6. **D2 and §1.1 below are the design, not the code**; `GEOMETRY-OUTPUT-PLAN.md` §1 and §1.2 have the accounting |
 | 3 | a geometry source's own output group | **built** (P4): `ModelOutput`, the three hooks on both models, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both specs, and the four naming refusals. C++ only; `manta.OutputGroup` and the trampolines are P8's, per §10.1. `ModelOutput::addVariable` has no `timeDependent` argument -- see §10.8 |
 | 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. `Total` (`ComputeOutputTotals`) is 4b and unbuilt; the trampolines and `manta.jax`'s `output` are P8's, per §10.1. The `outputSlice()` accessor shipped in P1 |
-| 5 | initial state with geometry (two-stage) | **5a built** (P5): `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`, `InitialState`, `InitialScalarValueFromState`, the warm-start seed, the derived `q0`, `GeometryCadence::OncePerRun`, the `InitialState` plan site, the measurement line, and the opt-in Picard loop with `InitialGeometryIterations`. **The restart warm start (§8 Q3) is 5b and unbuilt**; the trampolines and `manta.jax` are P8's, per §10.1. The three new hooks are *not* overloads -- see §10.9 |
+| 5 | initial state with geometry (two-stage) | **5a built** (P5): `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`, `InitialState`, `InitialScalarValueFromState`, the warm-start seed, the derived `q0`, `GeometryCadence::OncePerRun`, the `InitialState` plan site, the measurement line, and the opt-in Picard loop with `InitialGeometryIterations`. **5b built** (P5b): `EquilibriumModel::ReadRestart`, `FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`, `FieldModelEquilibrium`'s forwarding, `SystemSolver::{setRestartPath, readModelRestart, modelRestartPath, haveEquilibriumAt}`, `restartFileFor`, and the gate split. The trampolines and `manta.jax` are P8's, per §10.1. The three new hooks are *not* overloads -- see §10.9 |
 | 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. C++ only; the trampolines and `manta.jax`'s `boundary_value` are P8's, per §10.1 |
 | 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | design (superseded by `BOUNDARY-CONDITIONS-PLAN.md` D7) |
 | 8 | the transposed boundary coupling, for adjoints | **built at tier 2** (P2), and it arrived free exactly as predicted: nothing was written for it, because `assembleAdjointOperator` rebuilds `A1` from the forward blocks and transposes wholesale. **Tier 1 is the case the fallback was kept for** and is refused; see §10.7 |
@@ -1037,8 +1037,21 @@ InitialScalarValueFromState}`, `SystemSpec::initialStateReadsGeometry`,
 AssignAuxFromNodes, AssignQFromU}`, `SystemSolver::{basisNodesOf,
 setInitialStateFromGeometry, initialGeometryAt, initialStateChange}`,
 `GeometryCadence::OncePerRun`, `EvaluationKind::InitialState`, and the
-`InitialGeometryIterations` key. **5b, the restart warm start (§8 Q3), is
-unbuilt.** The trampolines and `manta.jax` are P8's, per §10.1.
+`InitialGeometryIterations` key.
+
+**5b built in P5b**: `EquilibriumModel::ReadRestart`,
+`FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`,
+`FieldModelEquilibrium`'s forwarding of both halves,
+`SystemSolver::{setRestartPath, readModelRestart, modelRestartPath,
+haveEquilibriumAt}`, `SolverConfig`'s `restartFileFor`, and the gate split.
+`Tests/UnitTests/ModelRestartTests.cpp`, 10 cases.
+
+The trampolines, the bindings, the `.pyi` and the `__init__.py` re-export --
+for all four restart hooks and for 5a's three initial-state hooks -- are P8's,
+per §10.1. **That chain is named here because its failure is silent**: a Python
+model whose hook is never reached looks exactly like one with nothing to save,
+which is how `meq.manta`'s `writes_restart` took three attempts. P8's checklist
+must assert the hook *fires*, not merely that the name binds.
 
 * `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`,
   `InitialState`, and `InitialScalarValueFromState`. **None of the last three is
@@ -1063,6 +1076,20 @@ unbuilt.** The trampolines and `manta.jax` are P8's, per §10.1.
   that the save is unconditional while the equilibrium-at-the-restart-state cost
   stays gated. The Python chain -- trampoline, binding, `.pyi`,
   `__init__.py` -- is named here because its failure is silent.
+  * **Built as written, with one refinement the ruling implies but does not
+    spell out.** "The save may be unconditional" is true only where the save is
+    free, which is a field model always and an equilibrium model whenever a
+    cache is already at `(y, tret)`. Where it is not free the gate is exactly
+    where it was. So the flag now gates `outputEquilibriumAt`'s *solve* and
+    nothing else, and `haveEquilibriumAt` -- `outputEquilibriumAt`'s own cache
+    test, lifted out -- is how the writer asks whether it would take one.
+  * The **read is gated by nothing** beyond the file existing, on the same
+    reasoning taken one step further: reading costs no solve at all, so there
+    is nothing for a flag to protect, and a flag in front of a free hook is a
+    flag that gets forgotten.
+  * `FieldModelEquilibrium::ReadRestart` returns null, and that is not a gap:
+    psi is the wrapped model's at tier 0 and comes back through the model's own
+    `InitialFieldValue`. See §10.10.
 * Tests:
   * `the_initial_state_is_formed_on_the_initial_equilibrium`. A fixture model
     whose `InitialEquilibrium` from a profile `p(x)` gives `V'(x)` in closed
@@ -1869,6 +1896,37 @@ budget of 12 passes under a bare `>=`. The test is `change >= 0.9 *
 previousChange`, which stops it at 5; a loop contracting by less than a tenth a
 pass would in any case exhaust its budget without reaching tolerance, which is
 the waste the check exists to catch.
+
+### 10.10 Naming the restart file, and where the reader goes
+
+Two things from building 5b, neither of which the design records.
+
+**The run's restart filename had three spellings and the model's had one.**
+`<OutputFilename>.restart.nc`-or-`RestartFile` was open-coded in `MaNTA.cpp` and
+`PyRunner.cpp`, and `writeModelRestart` built `<baseName>.restart.<name>.nc`
+from a base that is `inputFilePath.filename()` -- which is `OutputFilename`, so
+the two agreed only by coincidence and only when `RestartFile` was unset. A
+reader that spelled it for itself would have found nothing whenever a run was
+restarted from a named file, and nothing would have failed: the model would
+simply cold-start, which is what it did before the reader existed. So
+`restartFileFor` names the run's restart file once and `modelRestartPath` names
+the model's once, from whichever file the run was actually loaded from.
+
+**The reader goes above `ApplyDirichletBCs` in the restart branch.** The seed
+must be in `equilibriumCache` before anything evaluates physics at the restored
+state, because the first `Solve` is the one that gets the warm start -- and on
+the projection path that first `Solve` is taken by `assignSigmaFromFlux` a few
+lines below. This is the same ordering constraint 5a's measurement has, from
+the other end.
+
+**`FieldModelEquilibrium::ReadRestart` returns null.** At tier 0 psi is the
+wrapped model's alone -- MaNTA's own restart file does not carry it, since it is
+not a solver unknown -- and `FieldModelEquilibrium` does not own the file the
+model just read, so it cannot build a `FieldModelState` from it. What it can do
+is let the model restore itself; the psi then comes back through the model's own
+`InitialFieldValue`, which `Solve` asks for when it has no warm start. A return
+value here would require this class to agree with the model about the file's
+contents, which is the coupling these hooks exist to avoid.
 
 ### 10.6 Still open
 
