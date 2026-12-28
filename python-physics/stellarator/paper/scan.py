@@ -1,437 +1,219 @@
+#!/usr/bin/env python
+"""Scan boundary coefficients: the auxiliary heating that holds the target plasma,
+and its gradient by adjoint and by finite difference, with and without the ITG
+flux and with and without density evolution.
+
+    python scan.py eq_aux_itg --mode R:1:1 --mode Z:0:1
+    python scan.py eq_aux_itg:2 --itg on --density fixed --npts 8
+    python scan.py eq_aux_itg --mode R:1:1 --plot-only
+
+NAME is a desc-optimize.py configuration (configs.py, or --configs), and every case
+is that configuration -- equilibrium, targets, grid, solver, yancc's resolution --
+with only these two changed:
+
+    --itg      on, off or both (the default): use_itg
+    --density  evolving, fixed or both (the default): evolve_density. The plasma
+               held is the same either way, going by the initial profile: a fixed
+               density's axis and edge values become the evolving one's target and
+               edge, and the other way round.
+
+All cases start from one equilibrium. The sweeps are ../sweep_boundary_mode.py's,
+which says how each point is solved and what --frac, --npts, --fd-step, --step-tol
+and --eq do; the objective is always aux_power, whatever the configuration's.
+
+G is the volume-averaged heating in MW m^-3, over the volume inside MaNTA's last
+node: the residual the optimiser minimises, before its weight. With the density
+fixed only the ion energy is transported and held, so its G is not comparable with
+the evolving density's, which heats the electrons through the ions.
+
+Written to the working directory, a case at a time, so that a failure or a job
+limit keeps the cases already done:
+
+    scan_<name>_<eq>_<case>_<R|Z><M>_<N>.npz   the numbers
+    figs/scan_<name>_<eq>_<R|Z><M>_<N>.pdf     a column per case: G above its gradient
+
+<case> being itg or noitg, then evolving or fixed. --plot-only draws the figure
+from the .npz files there are, so the cases can be separate jobs. A case that does
+not converge, or that the configuration does not allow (useMDKE has no evolving
+density), is reported and left out. Four cases are four optimiser starts and,
+per point and mode, an equilibrium solve and two MaNTA solves each: run it where
+the optimisation runs.
+"""
+
+import argparse
+import copy
+import os
 import sys
 
-sys.path.append("..")
-from stellarator_multichannel import StellaratorTransport
-from objective import make_objective, ObjectiveFromUserWithParams
-from itg_wrapper import make_itg_builder, with_itg, itg_rho_at_nodes
-from yancc_wrapper import yancc_data
-import yancc
-import jax.numpy as jnp
 import numpy as np
-import jax
-import manta as MaNTA
-import desc
-from desc.plotting import plot_comparison
-import matplotlib.pyplot as plt
-from desc.profiles import SplineProfile
-from desc.optimize._constraint_wrappers import ProximalProjection
-from desc.objectives import (
-    AspectRatio,
-    FixBoundaryR,
-    FixBoundaryZ,
-    FixCurrent,
-    FixPsi,
-    ForceBalance,
-    LinearObjectiveFromUser,
-    ObjectiveFunction,
-    ObjectiveFromUser,
-    RotationalTransform,
-    Volume,
-)
-from desc.grid import Grid, LinearGrid
-from desc.geometry import FourierRZToroidalSurface
-from desc.equilibrium import Equilibrium, EquilibriaFamily
-import desc.io
-from scipy.constants import mu_0
-import os
 
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.dirname(HERE))  # the stellarator modules
+
+import base_config  # noqa: E402
+import sweep_boundary_mode as sbm  # noqa: E402
 
 
-def make_config(fac):
-    return {
-        "ParticleSourceCenter": 0.0,
-        "ParticleSourceHeight": 0.02,
-        "ParticleSourceWidth": 0.6,
-        "NBICenter": 0.0,
-        "NBIPower": fac * 1.0,
-        "NBIWidth": 0.15,
-        "ECHCenter": 0.0,
-        "ECHPower": 8.76e-2,
-        "ECHWidth": 0.15,
-        "EdgeTemperature": 0.4,
-        "EdgeDensity": 0.3,
-        "ADCoefficient": 0.0,
-        "n0": 0.5,
-        "T0": 1.0,
-        "FusionFactor": 0.01,
-        "evolveDensity": True,
-        "useITGProxy": False,  # NN ITG heat flux (itg_wrapper.py); needs torch + ITG_MODEL_DIR
-        "ITGScale": 1.0,  # 1 is the network's prediction, as transported
-        "useBatching": True,
-        "nchunks": 3,
-    }
+def case_name(itg, evolving):
+    return ("itg" if itg else "noitg") + "-" + ("evolving" if evolving else "fixed")
 
 
-eq_name = "W7-X"
-
-rho_upper = 1.0
-rtol = 1e-2
-atol = 1e-10
-# nodes = [0.0, 0.4, 0.6, 0.75, 0.95, 1.0]
-npoints = 9
-degree = 4
-# base = 1.5
-# tau = 0.5
-#
-base = 1.8
-tau = 0.5
-#
-# nodes = rho_upper - 1.0 / np.logspace(1, npoints - 1, base=base, num=npoints - 2)
-
-# nodes = np.concatenate(
-#     ([0, 0.1], nodes, [rho_upper])
-# )  # nodes = np.concatenate(([0, 0.1], nodes, [0.98,1]))
-nodes = rho_upper - 1.0 / np.logspace(1, npoints - 1, base=base, num=npoints - 3)
-
-nodes = np.concatenate(([0, 0.1, 0.2], nodes, [rho_upper]))
-
-# nodes = np
-print(nodes)
-# # %%c
-solver_config = {
-    "OutputFilename": "stellarator_" + eq_name,
-    "PolynomialDegree": degree,
-    "GridPoints": nodes,
-    "GridSize": len(nodes) - 1,
-    "tau": tau,
-    "LowerBoundary": 0.0,
-    "UpperBoundary": rho_upper,
-    "Relative_tolerance": rtol,
-    "Absolute_tolerance": [atol],
-    "delta_t": 10.0,
-    "initialTimestep": 1e-2,
-    "MinStepSize": 1e-9,
-    "SteadyStateTolerance": 1e-4,
-    "AggressiveTimesteps": False,
-    "WriteDatFile": True,
-    "restart": False,
-    "zeroFlux": True,
-    "solveAdjoint": False,
-    "tauScaling": "Diffusive",
-    "tauUpdate": "ContinuationStep",
-    "SteadyStateSolver": "PseudoTransient",
-    "NewtonJacobianReuse": 4,
-    "SteadyStateDiagnostics": True,
-    "SteadyStateStepDiagnostics": True,
-    "PseudoTransientSERRate": 1.0,
-    "PseudoTransientSERFloor": 2.0,
-}
-
-st_config = make_config(1.0)
-
-config = {
-    "Stellarator": st_config,
-    "Solver": solver_config,
-}
-
-
-points = MaNTA.getNodes(
-    nodes,
-    solver_config["PolynomialDegree"],
-)
-
-yancc_rho = jnp.array(points)
-yancc_ntheta = 17
-yancc_nzeta = 25
-
-yancc_res = {"na": 45, "nx": 7}
-
-## to allow maximum flexibility to match manta, we use a spline with the same control points as manta \
-# + axis and lcfs
-# initial pressure is all zeros, can change this if desired
-pressure_rho = jnp.concatenate([jnp.zeros(1), yancc_rho, jnp.ones(1)])
-desc_pressure = SplineProfile(jnp.zeros_like(pressure_rho), pressure_rho)
-eq = desc.examples.get(eq_name)
-# eq = desc.compat.rescale(eq, L=("a", 1.7), B=("<B>", 5.86), copy=True, verbose=1)
-# # eq = desc.examples.get("W7-X")
-# # # # Reduce the number of modes (not sure if this is a good thing to do)
-# # #
-eq = desc.compat.rescale(eq, L=("R0", 10), B=("B0", 5.0))
-# # #
-# #
-# # eq = desc.examples.get("reactor_QA")
-eq.pressure = desc_pressure
-eq.change_resolution(M=4, N=4, L_grid=len(points), M_grid=8, N_grid=8)
-eq.solve(x_scale="ess")[0]
-# eq = Equilibrium(M=4, N=4, Psi=0.1, surface=surf, pressure=desc_pressure)
-# eq = desc.io.load("eq_qa.h5")
-
-# eq = desc.io.load("eq_omnigenity.h5")
-
-eq_init = eq.copy()
-itg_builder = make_itg_builder(st_config, eq_init, rho_upper, rho=itg_rho_at_nodes(points))
-
-
-yancc_wrapper = yancc_data.from_eq(
-    yancc_rho, eq=eq_init, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
-)
-## %%
-
-
-# with jax.log_compiles(True):
-
-# st = StellaratorTransport(config, yancc_wrapper=yancc_wrapper)
-# st.run()
-
-
-def make_tangent(params, idx, key="Rb_lmn"):
-    def map_fn(path, val):
-        keystr = (
-            jax.tree_util.keystr((path[0],))
-            .lstrip(".")
-            .strip("[")
-            .strip("]")
-            .strip("'")
-        )
-        if keystr == key:
-            print(keystr)
-            z = jnp.zeros_like(val)
-            return z.at[idx].set(1.0)
-        else:
-            return jnp.zeros_like(val)
-
-    tangent_field = jax.tree.map_with_path(
-        map_fn,
-        params,
+def case_title(itg, evolving):
+    return (
+        ("With ITG" if itg else "Without ITG")
+        + ",\n"
+        + ("density evolving" if evolving else "density fixed")
     )
-    return tangent_field
 
 
-N = 1
-M = 2
-# Get the index of a mode
-idx = eq.surface.R_basis.get_idx(L=0, N=N, M=M)
-v0 = eq.Rb_lmn[idx]
-print(v0)
-eqs = EquilibriaFamily(eq.copy())
-grads = []
-G = []
+def case_config(cfg, itg, evolving):
+    """cfg with the ITG flux on or off and the density evolving or fixed, for the
+    aux_power objective."""
+    cfg = copy.deepcopy(cfg)
+    cfg["objective"]["function"] = "aux_power"
+    cfg["source_scalars"] = None  # the objective's own: the heights are unknowns
+    cfg["use_itg"] = itg
+    st, ip = cfg["stellarator"], cfg["initial_profile"]
+    if evolving and not cfg["evolve_density"]:
+        axis, edge = st.pop("n0"), st.pop("EdgeDensity")
+        cfg["target_density"] = axis
+        ip["density"], ip["edge_density"] = 1.0, edge / axis
+    elif not evolving and cfg["evolve_density"]:
+        st["n0"] = cfg["target_density"]
+        st["EdgeDensity"] = ip["edge_density"] * cfg["target_density"]
+        cfg["target_density"] = None
+        # the objective is run without either
+        cfg["bootstrap_consistency"]["enabled"] = False
+        cfg["fixed_point"]["bootstrap"] = None
+    cfg["evolve_density"] = evolving
+    base_config._check(cfg)
+    return cfg
 
-# Sweep in the proximity of initial value
-f = 0.1
-delta = f * jnp.abs(v0)
-start = v0 - delta
-end = v0 + delta
-# start = -0.04
-# end = 0.02
-sweep = jnp.linspace(start, end, 8)
-df = sweep[1] - sweep[0]
 
-# sweep the source term
-S0s = jnp.linspace(1.0, 10.0, 8)
+def plot(results, which, M, N, path):
+    """results: [(title, sweep_mode's dict)], a column each."""
+    import matplotlib
 
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
 
-solver_config = {
-    "OutputFilename": "stellarator_" + eq_name,
-    "PolynomialDegree": degree,
-    "GridPoints": nodes,
-    "GridSize": len(nodes) - 1,
-    "tau": tau,
-    "LowerBoundary": 0.0,
-    "UpperBoundary": rho_upper,
-    "Relative_tolerance": rtol,
-    "Absolute_tolerance": [atol],
-    "delta_t": 1.0,
-    "initialTimestep": 1e-2,
-    "MinStepSize": 1e-9,
-    "SteadyStateTolerance": 5e-5,
-    "AggressiveTimesteps": False,
-    "solveAdjoint": False,
-    "WriteDatFile": True,
-    "restart": True,
-    "zeroFlux": True,
-    "SteadyStateSolver": "Newton",
-    "NewtonJacobianReuse": 4,
-    "SteadyStateDiagnostics": True,
-    "SteadyStateStepDiagnostics": True,
-    "MaxRejectedSteps": 4,
-    "PseudoTransientSERRate": 2.0,
-}
-Gs = []
+    import paper_style
 
-j = 0
-for S0 in S0s:
-    config = {
-        "Stellarator": make_config(S0),
-        "Solver": solver_config,
-    }
-
-    manta_objective = make_objective(config, yancc_res=yancc_res)
-
-    def objective_from_user_fun(grid, data, params=None):
-        # keep (grid, data) first: ObjectiveFromUser calls fun(grid, data);
-        # ObjectiveFromUserWithParams also passes params, which the ITG term
-        # needs. The data keys must stay written out here: DESC reads them
-        # from this function's source
-        yancc_dat = {
-            "B_sup_t": data["B^theta"],
-            "B_sup_z": data["B^zeta"],
-            "B_sub_t": data["B_theta"],
-            "B_sub_z": data["B_zeta"],
-            "Bmag": data["|B|"],
-            "dBdt": data["|B|_t"],
-            "dBdz": data["|B|_z"],
-            "sqrtg": data["sqrt(g)"],
-        }
-
-        yancc_dat = {
-            key: grid.meshgrid_reshape(val, "rtz") for key, val in yancc_dat.items()
-        }
-
-        yancc_dat["Psi"] = grid.compress(
-            data["Psi"] / grid.nodes[:, 0] ** 2, surface_label="rho"
-        )
-        yancc_dat["a_minor"] = jnp.full(grid.num_rho, data["a"])
-        yancc_dat["R_major"] = jnp.full(grid.num_rho, data["R0"])
-        yancc_dat["iota"] = grid.compress(data["iota"], surface_label="rho")
-        yancc_dat["rho"] = grid.compress(grid.nodes[:, 0], surface_label="rho")
-
-        V = grid.compress(data["V(r)"])
-        V_r = grid.compress(data["V_r(r)"])
-        V_rr = grid.compress(data["V_rr(r)"])
-        Vp = V_r / V[-1]
-        Vpp = V_rr / V[-1]
-
-        fields = jax.vmap(lambda d: yancc.field.Field(**d, NFP=grid.NFP))(yancc_dat)
-
-        desc_pressure = grid.compress(data["p"], surface_label="rho")
-
-        stored_energy, manta_pressure = manta_objective(with_itg((fields, Vp, Vpp), itg_builder, params), grid)
-        print("------------ STORED ENERGY ----------------")
-        print(stored_energy)
-        print("-------------------------------------------")
-
-        # not sure if the sign makes the difference here
-        pressure_error = manta_pressure - desc_pressure
-
-        print("------------TOTAL PRESSURE ERROR-----------")
-        print(pressure_error)
-        print("-------------------------------------------")
-
-        # optimization is easiest for least squares objectives, so instead of maximizing
-        # stored energy we minimize 1/stored_energy^2 (the squaring happens later)
-        return 1 / stored_energy
-
-    yancc_desc_grid = desc.grid.LinearGrid(
-        rho=yancc_rho, theta=yancc_ntheta, zeta=yancc_nzeta, NFP=eq.NFP
+    paper_style.use()
+    n = len(results)
+    fig, axes = plt.subplots(
+        2, n, figsize=(2.4 * n + 0.4, 4.6), sharex=True, squeeze=False, layout="constrained"
     )
-    # domain_boundary_rho = rho_from_normalized_volume(0.9)
-    domain_boundary_rho = 1.0
+    lab = rf"{which}^b_{{{M},{N}}}"
+    for (title, r), (top, bottom) in zip(results, axes.T):
+        top.plot(r["sweep"], r["value"], "o-", ms=4, color=paper_style.RED)
+        top.set_title(title, fontsize=9)
+        sbm.gradients(bottom, r)
+        for ax in (top, bottom):
+            sbm.sweep_axis(ax, r, lab)
+        top.set_xlabel("")
+    axes[0, 0].set_ylabel(r"$G$ (MW m$^{-3}$)")
+    axes[1, 0].set_ylabel(rf"$\partial G/\partial {lab}$ (MW m$^{{-4}}$)")
+    axes[1, 0].legend(fontsize=7)
+    fig.savefig(path)
+    plt.close(fig)
 
-    def pressure_constraint_fun(params):
-        # function to fix dp/dr=0 at axis and p=0 at edge
-        # can modify this for other BC (eg fix p at rho=0.8)
-        p_l = params["p_l"]
-        dp0 = desc_pressure(Grid(jnp.zeros((1, 3)), jitable=True), p_l, dr=1)
-        p1 = desc_pressure(
-            Grid(jnp.zeros((1, 3)).at[0, 0].set(domain_boundary_rho), jitable=True), p_l
-        )
-        return jnp.array([dp0, p1]).squeeze()
 
-    pressure_constraint_target = jnp.array([0.0, 0.0])
-    # pressure_constraint_target = jnp.array([0.0, st.getPressure([0.9])[0]])
-    # other objectives are non-dimensionalized, so weights should account for that
-    # and handle relative weighting, this will likely need trial and error
-    # pressure_error_weight = jnp.full(yancc_desc_grid.num_rho, 1e-5)
-    stored_energy_weight = 1.0
-    # jnp.append(stored_energy_weight)
-    objective_from_user_weight = stored_energy_weight
+def main():
+    p = argparse.ArgumentParser(
+        description=__doc__.split("\n\n")[0],
+        epilog=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sbm.add_sweep_arguments(p)
+    p.add_argument("--itg", choices=["on", "off", "both"], default="both")
+    p.add_argument("--density", choices=["evolving", "fixed", "both"], default="both")
+    p.add_argument(
+        "--test-flux",
+        action="store_true",
+        help="the analytic test flux in place of yancc, whatever the configuration says",
+    )
+    p.add_argument(
+        "--plot-only", action="store_true", help="draw the .npz files already here"
+    )
+    args = p.parse_args()
 
-    objectives = [
-        (ObjectiveFromUserWithParams if itg_builder is not None else ObjectiveFromUser)(
-            objective_from_user_fun,
-            eq,
-            target=0,
-            weight=objective_from_user_weight,
-            grid=yancc_desc_grid,
-            deriv_mode="rev",  # make_objective's mode, "rev" by default
-        ),
+    cfg = sbm.configuration(args)
+    cfg["test_flux"] = cfg["test_flux"] or args.test_flux
+    modes = [sbm.parse_mode(m) for m in args.mode or ["R:1:1"]]
+    cases = [
+        (itg, evolving)
+        for evolving in (False, True)
+        for itg in (False, True)
+        if args.itg in ("both", "on" if itg else "off")
+        and args.density in ("both", "evolving" if evolving else "fixed")
     ]
-    constraints = [
-        ForceBalance(eq=eq),  # J x B - grad(p) = 0
-    ]
+    configs = {}
+    for case in cases:
+        try:
+            configs[case] = case_config(cfg, *case)
+            sbm.set_step_tolerance(configs[case], args.step_tol)
+        except ValueError as e:  # useMDKE with the density evolving, say
+            print(f"{case_name(*case)}: {e}; left out")
+    cases = list(configs)
+    if not cases:
+        sys.exit("no case to run")
 
-    # Set up ProximalProjection object
-    o1 = ObjectiveFunction(objectives)
-    o1.build(use_jit=False)
-    obj = ProximalProjection(o1, ObjectiveFunction(constraints), eq)
-    obj.build()
-    eq_init = eq.copy()
-    x_init = obj.x(eq_init)
-    # ProximalProjection's state is params[arg] for arg in obj._args,
-    # concatenated, and that order includes c_l: the old len(p_l) + len(i_l)
-    # + 1 offset was right only for an iota-profile equilibrium
-    i_rb = sum(eq.dimensions[arg] for arg in obj._args[: obj._args.index("Rb_lmn")]) + idx
-    assert jnp.isclose(x_init[i_rb], eq.Rb_lmn[idx]), (i_rb, x_init[i_rb], eq.Rb_lmn[idx])
+    name = cfg["eq_name"]
+    if args.plot_only:
+        path = (args.eq or "").partition(":")
+        tag = "start"
+        if args.eq is not None:
+            tag = os.path.splitext(os.path.basename(path[0]))[0] + path[2]
+    else:
+        base_config.apply_test_flux(cfg)
+        os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
+        os.environ["HDF5_USE_FILE_LOCKING"] = "FALSE"
+        eq, tag = sbm.load_equilibrium(cfg, args.eq)
 
-    s_it = range(0, len(sweep)) if j % 2 == 0 else reversed(range(0, len(sweep)))
-    G = []
+    def file(case, mode):
+        which, M, N = mode
+        return f"scan_{name}_{tag}_{case_name(*case)}_{which}{M}_{N}.npz"
 
-    for i in s_it:
-        print(
-            f"--------------------------\n Iteration {i} \n--------------------------\n"
-        )
-        # t = jax.flatten_util.ravel_pytree(make_tangent(eq.params_dict, idx))[0]
-        eq_ = eq.copy()
-        eqs.append(eq_)
-        x_in = x_init.at[i_rb].set(sweep[i])
-        # Set the tangent to 1 at the same index
-        t = jnp.zeros(obj.dim_x)
-        t1 = t.at[i_rb].set(1.0)
+    if not args.plot_only:
+        for case, c in configs.items():
+            print(f"\n=== {case_name(*case)} ===", flush=True)
+            # names of its own, so neither the run's files nor another case's
+            # are touched
+            c["eq_name"] = f"scan_{name}_{case_name(*case)}"
+            try:
+                problem = sbm.build(c, eq.copy())
+            except RuntimeError as e:
+                print(f"{case_name(*case)}: {e}; left out", flush=True)
+                continue
+            for mode in modes:
+                r = sbm.sweep_mode(problem, *mode, args.frac, args.npts, args.fd_step)
+                if r is not None:
+                    np.savez(file(case, mode), **r)
 
-        # Compute value of objective
-        # Compute gradient
-        G.append(obj.compute_scaled(x_in)[0])
-
-        # grads.append(obj.jvp_scaled(t1, x_in)[0])
-
-    if j % 2 != 0:
-        G.reverse()
-    j += 1
-    Gs.append(G)
-
-S, R = np.meshgrid(S0s, sweep)
-GG = np.array(Gs)
-
-
-plt.rcParams.update({"font.family": "serif", "font.size": 12})
-fig, ax = plt.subplots()
-c = ax.contourf(S, R, GG, cmap="turbo")
-fig.colorbar(c)
-ax.set_box_aspect(1)
-
-ax.set_xlabel(rf"$R_{{0, {M}, {N}}}$")
-ax.set_ylabel(r"$S_0$")
-ax.set_title(r"$\left[\int u_i + u_e dV \right]^{-2}$")
-fig.savefig(f"{eq_name}_scan.pdf", dpi=500)
+    os.makedirs("figs", exist_ok=True)
+    print()
+    for mode in modes:
+        which, M, N = mode
+        results = []
+        for case in cases:
+            if not os.path.exists(file(case, mode)):
+                print(f"{which}({M},{N}) {case_name(*case)}: no {file(case, mode)}")
+                continue
+            with np.load(file(case, mode)) as d:
+                r = dict(d)
+            results.append((case_title(*case), r))
+            median, worst = sbm.agreement(r)
+            print(
+                f"{which}({M},{N}) {case_name(*case)}: G = {float(r['G0']):.4e}, adjoint "
+                f"vs FD median {median:.1e}, max {worst:.1e}"
+            )
+        if results:
+            out = f"figs/scan_{name}_{tag}_{which}{M}_{N}.pdf"
+            plot(results, which, M, N, out)
+            print(f"wrote {out}")
 
 
-#
-# fig, ax = plt.subplots(1, 2)
-#
-#
-# ax[1].plot(sweep, fd_grad, "ro", label="FD")
-# ax[1].plot(sweep, grads, "bx", label="Adjoints")
-# ax[1].set_xlabel(rf"$R_{{0, {M}, {N}}}$")
-# ax[1].set_ylabel(rf"$dG/dR_{{0, {M}, {N}}}$")
-# ax[1].axvline(v0, color="k", linestyle="--")
-# ax[1].legend()
-# ax[0].plot(sweep, G, marker="o", color="red")
-# ax[0].set_xlabel(rf"$R_{{0, {M}, {N}}}$")
-# ax[0].set_ylabel("G")
-# ax[0].axvline(v0, color="k", linestyle="--")
-#
-# for a in ax:
-#     a.set_box_aspect(1)
-# fig.tight_layout()
-# fig.set_figwidth(5.0)
-# fig.set_figheight(3.0)
-# fig.savefig(f"figs/sweep_G_{eq_name}_{M}_{N}.pdf", dpi=500)
-# eqs.save("sweep.h5")
-# plt.figure()
-# fig, ax = plot_comparison(eqs=eqs[0:-1:4])
-# fig.savefig(f"figs/eqs_{eq_name}_{M}_{N}.pdf")
-print("done")
-plt.show()
+if __name__ == "__main__":
+    main()

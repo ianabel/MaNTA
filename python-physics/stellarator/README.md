@@ -42,6 +42,8 @@ Three specific things to expect:
 | `desc_optimize_bfgs.py` | Optimise with BFGS rather than DESC's default |
 | `scan_eq.py` | Scan an equilibrium parameter, solving transport at each point |
 | `scan_eq_ambipolar.py` | The same scan for the multi-channel ambipolar case |
+| `sweep_boundary_mode.py` | Sweep a boundary coefficient of a `desc-optimize.py` configuration: the objective, its adjoint gradient and finite differences |
+| `paper/scan.py` | Those sweeps for the auxiliary-heating objective, with and without the ITG flux and density evolution, in one figure |
 | `stellarator_example.py` | One multi-channel solve, no scan — the smallest example of that case |
 | `diagnostics/yancc_gpu_test.py` | A `yancc` GPU sharding benchmark; touches no transport case |
 | `diagnostics/` | Checks and measurements run by hand, not by any test suite: the finite-difference checks, `itg_check.py`, the GPU benchmark, and `measure_jvp_memory.py` / `measure_rev_jacobian.py` (peak memory of the objective's derivative, forward against reverse mode). Each puts this directory's parent on `sys.path`, so they run from anywhere |
