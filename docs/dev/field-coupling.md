@@ -556,6 +556,22 @@ the announced points therefore has to be told about the output grid even on a
 `every_geometry_call_is_announced` plus `test_write_geometry_off_does_not_stop_the_case_asking_at_the_output_points`
 are what hold that.
 
+**A declared total widens the basis nodes to `AtOutput`.** The second
+`AtOutput` site, listing the basis nodes rather than the output grid, under
+`numOutputTotals() > 0 && writeOutput`. The basis nodes are an `EverySolve`
+site already in most configurations -- without `Superconvergent` they *are* the
+physics nodes, and with it a scalar constraint announces them (below) -- but a
+case may declare a total with neither, and then this is the only site that
+carries them. Announced duplicate or not: a duplicate point in a plan costs
+nothing and a missing one is a refusal, and the cadence is the other half of
+what the site says. The two are also asked at different states: the output
+geometry comes off the *output* equilibrium, which is what `geometryForOutput`
+exists for. The cost is one extra `OutputGeometry` call a written slice,
+because that cache holds one state and the grid and the nodes displace each
+other; both writers take the totals last so it is one per slice rather than one
+per writer. `every_total_call_is_announced_to_the_case_and_to_the_model` holds
+the positive half and `a_case_with_no_totals_has_no_totals_site` the tight one.
+
 **`scalarStatesAt`'s basis nodes need `nScalars > 0` as well as
 `Superconvergent`.** The other half of the same plan, and the one the tight
 direction caught: the site that evaluates geometry at the basis nodes is reached

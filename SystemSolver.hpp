@@ -3357,16 +3357,36 @@ class SystemSolver
         // outputs.
         GlobalState outputStatesAt(DGSoln const &Y, std::vector<Position> const &points, Time tEval);
 
-        // The declared outputs' values at the output points: (numOutputs(),
-        // points.size()), one ComputeOutputs call. Empty when the case declares
-        // none, which is what the two writers below check.
+        // The declared profiles' values at the output points:
+        // (numOutputProfiles(), points.size()), one ComputeOutputs call. Empty
+        // when the case declares none, which is what the two writers below
+        // check.
         Matrix computeDeclaredOutputs(DGSoln const &Y, std::vector<Position> const &points, Time tEval);
 
+        // The solution on the k+1 basis nodes as a declared total is handed it:
+        // ScalarG's state, with the geometry of a write.
+        //
+        // Not outputStatesAt's state, and the difference is deliberate. A total
+        // is an integral taken with the run's own quadrature weights, and those
+        // weights are paired with the run's own nodal values: u, not u*, and
+        // unclamped, exactly as ScalarG is handed them. A case that writes its
+        // mass as a scalar constraint and as a total gets one number, not two.
+        // The geometry is a write's geometry -- geometryForOutput, off the
+        // output equilibrium -- because that is the state being written, and it
+        // is what the plan's AtOutput site announces.
+        GlobalState totalStatesAt(DGSoln const &Y, Time tEval, std::vector<Position> const &points);
+
+        // The declared totals for one slice: numOutputTotals() long, one
+        // ComputeOutputTotals call. Empty when the case declares none.
+        Vector computeDeclaredOutputTotals(DGSoln const &Y, Time tEval);
+
         // The outputs' group and its t0 slice; and a later slice of the same.
-        // Both no-ops for a case that declares no outputs. Not written into the
-        // restart file: the outputs are functions of the state, which the
-        // restart file carries, so a restarted run computes its first slice
-        // from the file's state (GEOMETRY-IO-PLAN.md D4).
+        // Both no-ops for a case that declares no outputs, and the group is not
+        // created when there is nothing to put in it -- profiles need an output
+        // grid to be written on, and a run with none still writes its totals.
+        // Not written into the restart file: the outputs are functions of the
+        // state, which the restart file carries, so a restarted run computes
+        // its first slice from the file's state (GEOMETRY-IO-PLAN.md D4).
         void initialiseDeclaredOutputs(NetCDFIO &file, Time tEval);
         void writeDeclaredOutputs(NetCDFIO &file, size_t tIndex, Time tEval);
 

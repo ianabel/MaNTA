@@ -1099,8 +1099,10 @@ public:
 
   /// The declared outputs, at the output points, for one written slice.
   ///
-  /// `out` is (numOutputs(), points.size()) and arrives zeroed; row o is the
-  /// o'th entry of SystemSpec::outputs, column j the value at points[j].
+  /// `out` is (numOutputProfiles(), points.size()) and arrives zeroed; row o
+  /// is the o'th `Profile` entry of SystemSpec::outputs -- in declaration
+  /// order, counting the profiles alone -- and column j the value at
+  /// points[j]. A `Total` entry has no row here; it is ComputeOutputTotals's.
   /// `states` is the solution there with its geometry rows filled -- the state
   /// the physics would see at that point: u* under Superconvergent, since that
   /// is what the flux reads, and the NonNegative clamp applied, as at the
@@ -1118,8 +1120,42 @@ public:
     return;
   }
 
+  /// The declared totals, one number a written slice.
+  ///
+  /// `out` is numOutputTotals() long and arrives zeroed; entry o is the o'th
+  /// `Total` entry of SystemSpec::outputs, in declaration order, counting the
+  /// totals alone.
+  ///
+  /// `states` is the solution on the k+1 basis nodes with its geometry rows
+  /// filled, `points` their positions, and `weights` one quadrature weight per
+  /// node -- so an integral over the domain is
+  /// `weights.dot(states.Variable().row(i))`. This is ScalarG's shape, and for
+  /// ScalarG's reason: an integral taken with the framework's own weights is a
+  /// smooth function of the coefficients, and one taken with a private rule is
+  /// not. `phiBoundary` is (k+1) x 2, the first and last cells' basis
+  /// functions at the two ends, which is what makes a total that reads a
+  /// boundary value expressible at all (State::boundaryValue).
+  ///
+  /// Batched like ComputeOutputs, once per written slice, and announced in the
+  /// evaluation plan as EvaluationKind::OutputTotals.
+  ///
+  /// Not pure virtual: a case declaring no totals is never called, and the
+  /// default is what says so.
+  virtual void ComputeOutputTotals(VectorRef, GlobalState const &, std::vector<Position> const &,
+                                   Values const &, Matrix const &, Time) const
+  {
+    return;
+  }
+
   std::vector<OutputSpec> const &outputs() const { return m_spec.outputs; }
   Index numOutputs() const { return static_cast<Index>(m_spec.outputs.size()); }
+
+  /// The two kinds, counted apart: each hook's `out` is sized by its own kind
+  /// and indexed in declaration order within it, so a case that interleaves
+  /// them in the spec still reads row 0 as its first profile and entry 0 as
+  /// its first total.
+  Index numOutputProfiles() const { return countOutputs(OutputKind::Profile); }
+  Index numOutputTotals() const { return countOutputs(OutputKind::Total); }
   std::string const &outputGroupName() const { return m_spec.outputGroup; }
 
   std::map<int, std::string> subVars = {{0, "u"}, {1, "q"}, {2, "sigma"}, {3, "S"}};
@@ -1282,6 +1318,12 @@ protected:
 
 private:
   InitialDiagnosticState m_initialDiagnosticState;
+
+  Index countOutputs(OutputKind kind) const
+  {
+    return static_cast<Index>(std::count_if(m_spec.outputs.begin(), m_spec.outputs.end(),
+                                            [kind](OutputSpec const &o) { return o.kind == kind; }));
+  }
 
 protected:
 

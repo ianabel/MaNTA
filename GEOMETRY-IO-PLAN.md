@@ -41,7 +41,7 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 1 | the geometry plan: every point set announced to the source in advance | **built** (`GEOMETRY-OUTPUT-PLAN.md` tasks 1-3): `GeometryPlan.hpp`, `geometryPlanFor`, `prepareGeometry` on both models and the Python trampoline, and `every_geometry_call_is_announced` holding both directions. Two corrections to the design are recorded in §1.2 below |
 | 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **built**: the batched call, the separate output cache and `WriteGeometry` by `477f96d` (2026-12-03, two days after this was written and without reference to it); `OutputGeometry`, `FieldSlot::output`, the `GeometryOutputSlots` key and the fill-value guard by `GEOMETRY-OUTPUT-PLAN.md` tasks 4-6. **D2 and §1.1 below are the design, not the code**; `GEOMETRY-OUTPUT-PLAN.md` §1 and §1.2 have the accounting |
 | 3 | a geometry source's own output group | **built** (P4): `ModelOutput`, the three hooks on both models, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both specs, and the four naming refusals. C++ only; `manta.OutputGroup` and the trampolines are P8's, per §10.1. `ModelOutput::addVariable` has no `timeDependent` argument -- see §10.8 |
-| 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. `Total` (`ComputeOutputTotals`) is 4b and unbuilt; the trampolines and `manta.jax`'s `output` are P8's, per §10.1. The `outputSlice()` accessor shipped in P1 |
+| 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. **4b' built** (P6): `OutputKind`, `OutputSpec::kind`, `ComputeOutputTotals`, `numOutputProfiles`/`numOutputTotals`, the `OutputTotals` plan site, the `AtOutput` basis-node geometry site (the widening), and `totalStatesAt`/`computeDeclaredOutputTotals`. The trampolines and `manta.jax`'s `output` / `output_total` are P8's, per §10.1. The `outputSlice()` accessor shipped in P1. Two rulings in §10.11 |
 | 5 | initial state with geometry (two-stage) | **5a built** (P5): `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`, `InitialState`, `InitialScalarValueFromState`, the warm-start seed, the derived `q0`, `GeometryCadence::OncePerRun`, the `InitialState` plan site, the measurement line, and the opt-in Picard loop with `InitialGeometryIterations`. **5b built** (P5b): `EquilibriumModel::ReadRestart`, `FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`, `FieldModelEquilibrium`'s forwarding, `SystemSolver::{setRestartPath, readModelRestart, modelRestartPath, haveEquilibriumAt}`, `restartFileFor`, and the gate split. The trampolines and `manta.jax` are P8's, per §10.1. The three new hooks are *not* overloads -- see §10.9 |
 | 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. C++ only; the trampolines and `manta.jax`'s `boundary_value` are P8's, per §10.1 |
 | 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | design (superseded by `BOUNDARY-CONDITIONS-PLAN.md` D7) |
@@ -1005,6 +1005,10 @@ are P8's, per §10.1.
 
 ### Step 4. Declared case outputs
 
+**4a built in P3** (profiles) and **4b' built in P6** (totals, and the
+basis-node widening). What each hook is handed, and how the two kinds are
+gated, is §10.11; the Python halves are P8's.
+
 * `SystemSpec::outputs`, `ComputeOutputs`, `ComputeOutputTotals`, the
   `Output` / `OutputTotals` plan sites, `outputSlice()` and the batched
   provider, the trampolines, and `manta.jax`'s `output` / `output_total`.
@@ -1927,6 +1931,74 @@ is let the model restore itself; the psi then comes back through the model's own
 `InitialFieldValue`, which `Solve` asks for when it has no warm start. A return
 value here would require this class to agree with the model about the file's
 contents, which is the coupling these hooks exist to avoid.
+
+### 10.11 What a total is handed, and what gates it
+
+Two things D4 leaves open, settled in P6 and written down because neither is
+recoverable from the code without the argument.
+
+* **A total is handed `ScalarG`'s state, not the output state.** D4 spells out
+  the profile's state -- `u*` under the superconvergent scheme, the
+  `NonNegative` clamp applied -- and says of a total only that the signature is
+  `ScalarG`'s, "so an integral uses the run's own quadrature weights". That
+  settles the weights and not the state, and the two cannot be chosen
+  independently: the weights belong to the degree-*k* basis, so
+  `weights.dot(u)` is the exact integral of the discrete solution, while `u*`
+  is degree *k+1* and the same rule integrates its degree-*k* interpolant --
+  a quadrature of nothing in particular. The clamp goes the same way: `ScalarG`
+  is handed unclamped values and a case that writes one quantity as a scalar
+  constraint and as a total should get one number, not two.
+
+  So `totalStatesAt` is `Y.evalOnNodes()` with geometry, and the geometry *is*
+  a write's: `geometryForOutput`, off the output equilibrium, because that is
+  the state being written and it is what the `AtOutput` site announces.
+  `a_total_is_handed_the_nodal_state_not_the_output_state` pins it directly --
+  the handed `u` equals `yJac.u(0)(x)` at every basis node under the
+  superconvergent scheme, with the gap between `u` and `u*` asserted first so
+  the check cannot pass vacuously.
+
+* **A total is gated on `WriteOutput` and not on `OutputPoints`.** A profile
+  needs a grid to be written on and a total does not: it is a time series on
+  `(t)` alone, read off the basis nodes. So the two kinds are gated differently
+  in both plans and in both writers, and a run with `OutputPoints = 1` -- which
+  makes no grid at all, the pre-existing edge the output path carries -- writes
+  its totals and no profiles. The group is not created when there is nothing to
+  put in it, so a case with profiles only and no grid still writes no group.
+
+One cost is worth recording. `geometryForOutput` caches one state, keyed on the
+points as well, so asking for the basis nodes after the output grid displaces
+it: **one extra `OutputGeometry` call per written slice**. Both writers take
+the totals last, after everything that reads the grid, which makes it one per
+slice rather than one per writer. Asking for the union of the two sets in one
+call would remove it and is not open to us: the two plans announce two sets,
+and a model that refuses what it was not promised would refuse the union.
+
+**Two defects found while building this, both fixed here and neither caused by
+it.**
+
+* **`WriteRestartFile` kept a second copy of the output-grid arithmetic**, and
+  the two copies agreed for every `nOut` but one. At `nOut == 1` the formula
+  `i * (b - a) / (nOut - 1)` is `0 / 0`, so every point came out NaN and the
+  first profile write threw `Evaluation outside of grid`, while `outputGridFor`
+  returns an empty grid for the same input. **A run configured with a single
+  output point died at its restart write**, with a message about the solution
+  rather than about the grid. This is exactly the trap the geometry plan's own
+  `AtOutput` comment says is already avoided -- "the slice file and the restart
+  file build from `nOut` with the same formula, so one set, not two" -- and it
+  was true only away from the edge. Both callers take the points from
+  `outputGridFor` now, and `WriteRestartFile` checks its `nOut` argument against
+  the member as `initialiseNetCDF` does. For every `nOut > 1` the arithmetic is
+  unchanged character for character, so no written byte moves; `cmp` holds that.
+
+  It surfaced because a total needs no output grid, which made `OutputPoints =
+  1` a configuration worth a test for the first time
+  (`a_total_is_written_for_a_run_with_no_output_grid`).
+
+* **`docs/dev/configuration.md` had the flux sign backwards**, saying the state
+  a declared output is handed carries `State::sigma` as "the *physical* flux
+  rather than the stored negated one". That contradicts `outputStatesAt`'s own
+  comment and `an_output_reads_the_flux_with_the_sign_every_hook_does`, which
+  asserts `stored == -flux`. The code is right and the sentence was wrong.
 
 ### 10.6 Still open
 

@@ -1141,9 +1141,27 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     // `perCell` is 0: the output grid is not a per-cell set -- it is a uniform
     // grid of nOut points over the whole domain, which no cell count divides.
     // batchSize() reads the whole point set, which is what a case compiles for.
-    if (problem->numOutputs() > 0 && writeOutput && nOut > 1)
+    if (problem->numOutputProfiles() > 0 && writeOutput && nOut > 1)
         add(Kind::Output, Entry::ComputeOutputs, Cadence::PerOutput, 1, 0,
             outputGridFor(grid));
+
+    // The case's declared totals, on the k+1 basis nodes, once per written
+    // slice. A separate site from the profiles above and not a second use of
+    // one: the two hooks are handed different point sets, and a case that
+    // compiles per batch shape compiles for both.
+    //
+    // Gated on writeOutput but *not* on nOut, which the profile site needs and
+    // this one does not: a total is a time series on (t) alone, read off the
+    // basis nodes, so a run whose output grid is empty still writes its totals.
+    //
+    // The basis nodes are already announced by other sites in most
+    // configurations -- they are the physics nodes without the superconvergent
+    // scheme, and a scalar constraint announces them with it -- but not in all,
+    // and a site is a cadence as well as a point set: this one says the case is
+    // asked at a write, which no other site says.
+    if (problem->numOutputTotals() > 0 && writeOutput)
+        add(Kind::OutputTotals, Entry::ComputeOutputTotals, Cadence::PerOutput, 1, k + 1,
+            basisNodes);
 
     return plan;
 }
@@ -1292,6 +1310,24 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
     if (writeOutput && nOut > 1)
         add(GeometryCadence::AtOutput, "the output grid: every slice, and the restart file",
             outputGridFor(gridPlan));
+
+    // ComputeOutputTotals(): the basis nodes, asked for at every write.
+    //
+    // The widening a total needs. The basis nodes are an EverySolve site
+    // already in most configurations -- without the superconvergent scheme
+    // they *are* the physics nodes, and with it a scalar constraint announces
+    // them -- but a case may declare a total with neither, and then this is the
+    // only site that carries them. Announced whenever a total is declared and
+    // the run writes, duplicate or not: a duplicate point in a plan costs
+    // nothing, and a missing one is a refusal.
+    //
+    // The cadence is the other half of what this says. A model that keeps its
+    // EverySolve extraction of the basis nodes need not keep an AtOutput one,
+    // and the two are asked at different states -- the output geometry comes
+    // off the output equilibrium, which is why geometryForOutput exists.
+    if (problem->numOutputTotals() > 0 && writeOutput)
+        add(GeometryCadence::AtOutput,
+            "ComputeOutputTotals(): the basis nodes, every written slice", basisNodes);
 
     return plan;
 }
