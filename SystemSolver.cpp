@@ -987,6 +987,28 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
         }
     }
 
+    // fluxBalanceAt(): the case's flux on the same faces, and at the datum of an
+    // end that anchors the balance by its gradient. At every residual of a
+    // steady solve under the test, at the end of each one otherwise.
+    if (fluxBalanceWanted())
+    {
+        const Cadence cadence = steadyTest == SteadyTest::FluxBalance ? Cadence::PerResidual
+                                                                      : Cadence::PerSteadySolve;
+        std::vector<Position> faces;
+        faces.reserve(2 * nCells);
+        for (Index i = 0; i < nCells; ++i)
+        {
+            faces.push_back(grid[i].x_l);
+            faces.push_back(grid[i].x_u);
+        }
+        add(Kind::FluxBalance, Entry::ComputePhysics, cadence, 1, 2, faces);
+        std::vector<Position> ends;
+        for (BoundarySide side : gradientAnchorSides())
+            ends.push_back(side == BoundarySide::Lower ? grid.lowerBoundary() : grid.upperBoundary());
+        if (!ends.empty())
+            add(Kind::FluxBalance, Entry::ComputePhysics, cadence, 1, 0, ends);
+    }
+
     // nodalKappaOverH(): on the physics nodes, so a nodal tau adds sites but no
     // point set. Wherever a Jacobian build has just evaluated the derivatives
     // there, kappa is read off them and costs nothing.
@@ -1180,8 +1202,9 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
 
     // faceStates(): both faces of every cell, one-sided, so each interior face
     // is asked for twice -- once from the cell below and once from the cell
-    // above. Only a tau scaling that evaluates faces reaches it.
-    if (tauEvaluatesFaces())
+    // above. Only a tau scaling that evaluates faces and the flux balance reach
+    // it.
+    if (tauEvaluatesFaces() || fluxBalanceWanted())
     {
         std::vector<Position> faces;
         faces.reserve(2 * cells);
@@ -4983,6 +5006,8 @@ int SystemSolver::residual(sunrealtype tres, N_Vector Y, N_Vector dYdt, N_Vector
     states.setVariableDot(variableTimeDerivatives(dYdt_h));
 
     auto values = problem->ComputePhysics(states, points, tres);
+    if (fluxBalanceWanted())
+        keepFluxSources(Y, dYdt, values[1]);
 
     assembleTransportResidual(Y_h, dYdt_h, values, res);
     addBoundaryRows(Y_h, tres, res);
@@ -5019,6 +5044,9 @@ int SystemSolver::residual(sunrealtype tres, N_Vector Y, N_Vector dYdt, N_Vector
                                   fieldStates, Y_h.getPoints(), weights, tres);
         res.getField() = fieldRes;
     }
+
+    if (resScale != nullptr && fluxSourcesAt(Y))
+        fluxSourceNorm = N_VWL2Norm(resval, resScale);
 
     return 0;
 }

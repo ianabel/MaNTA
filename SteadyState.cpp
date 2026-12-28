@@ -125,6 +125,11 @@ namespace
     // is its cap, and only a non-finite correction fails it at once.
     constexpr double NLS_PASS_OUTRIGHT = 1.0e-8; // 0.0001 * toldel, toldel = 0.0001 * epsNewt
 
+    // Returned by nlsSys to end SUNNonlinSolSolve at the state it has just
+    // evaluated. Negative, so SUNNonlinSol returns it at once rather than
+    // retrying, and none of SUNDIALS' own codes.
+    constexpr int NLS_FLUX_STOP = -98765;
+
     // An undamped solve is attempted from a damped step only once that step's
     // first correction is within one tolerance unit -- the state has stopped
     // moving at this dt -- and, after an attempt fails, only once dt has grown
@@ -200,6 +205,14 @@ int SystemSolver::nlsSys(N_Vector ycor, N_Vector F)
         const int retval = steadyResidual(nlsU, F);
         if (atStart && retval == 0)
             nlsStartNorm = N_VWL2Norm(F, resScale);
+        if (retval == 0 && steadyTest == SteadyTest::FluxBalance)
+        {
+            // The iterate Sys has just evaluated is the state judged, and the
+            // one returned: the solve ends here, before correcting it again.
+            nlsFluxVerdict = judgeFluxBalance(atStart);
+            if (nlsFluxVerdict != FluxVerdict::Continue)
+                return NLS_FLUX_STOP;
+        }
         return retval;
     }
     catch (...)
@@ -650,6 +663,7 @@ int SystemSolver::steadyNewtonSolve(SteadyStepStats &rec)
     nlsRateBase = 0;
     nlsRateValid = false;
     nlsStepModified = false;
+    nlsFluxVerdict = FluxVerdict::Continue;
 
     SUNNonlinSolSetMaxIters(steadyNLS, static_cast<int>(newtonMaxIters));
     SUNNonlinSolSetup(steadyNLS, nlsYcor, this);
@@ -671,6 +685,14 @@ int SystemSolver::steadyNewtonSolve(SteadyStepStats &rec)
         std::exception_ptr e = nlsException;
         nlsException = nullptr;
         std::rethrow_exception(e);
+    }
+
+    if (steadyTest == SteadyTest::FluxBalance && fbNow.valid)
+        rec.fluxBalanceTest = fbNow.test;
+    if (nlsFluxVerdict != FluxVerdict::Continue)
+    {
+        N_VScale(1.0, nlsU, Y);
+        return SUN_SUCCESS;
     }
 
     if (retval != SUN_SUCCESS)
@@ -1014,6 +1036,9 @@ double SystemSolver::finalResidualNorm()
 {
     if (estimateObjectiveOnFinish && objectiveEstimate.valid)
         return objectiveEstimate.residualNorm;
+    // The flux balance test returns a state whose residual it has evaluated.
+    if (fluxSourcesAt(Y) && std::isfinite(fluxSourceNorm))
+        return fluxSourceNorm;
     try
     {
         return steadyResidualNorm();
@@ -1052,9 +1077,16 @@ void SystemSolver::solveSteadyState(bool resume)
     // than quietly serving the old generation's Jacobian.
     if (resume)
         adaptEquilibrium(y, t0);
+    // Which may have moved the geometry under a balance measured at this state.
+    if (equilibriumModel)
+    {
+        fbState.clear();
+        fluxSourceState.clear();
+    }
 
-    // Objective is NewtonStep's loop with another test in its undamped solve.
-    if (steadyTest == SteadyTest::NewtonStep || steadyTest == SteadyTest::Objective)
+    // Objective is NewtonStep's loop with another test in its undamped solve, and
+    // FluxBalance with another on every state it evaluates.
+    if (steadyTest != SteadyTest::Residual)
     {
         solveSteadyStateNewtonStep(resume);
         return;
@@ -1228,6 +1260,8 @@ void SystemSolver::solveSteadyState(bool resume)
         stats.steps = steps;
         stats.rejected = rejected;
         stats.residualNorm = Fnorm;
+        if (why != SteadyOutcome::SolverFailed)
+            finishFluxBalance(stats);
         stats.residualEvals = nResidualEvals - residualEvals0;
         stats.jacBuilds = nJacBuilds - jacBuilds0;
         stats.jacSolves = nJacSolves - jacSolves0;
@@ -1602,8 +1636,13 @@ void SystemSolver::solveSteadyState(bool resume)
 void SystemSolver::solveSteadyStateNewtonStep(bool resume)
 {
     const bool objectiveTest = steadyTest == SteadyTest::Objective;
+    const bool fluxTest = steadyTest == SteadyTest::FluxBalance;
     if (objectiveTest)
         checkObjectiveTest();
+    if (fluxTest)
+        checkFluxBalanceTest();
+    if (!resume)
+        resetFluxBalance();
 
     allocateSteadyScratch();
     allocateNewtonStepScratch();
@@ -1662,6 +1701,8 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
         stats.residualNorm = why == SteadyOutcome::SolverFailed
                                  ? std::numeric_limits<double>::quiet_NaN()
                                  : finalResidualNorm();
+        if (why != SteadyOutcome::SolverFailed)
+            finishFluxBalance(stats);
         stats.residualEvals = nResidualEvals - residualEvals0;
         stats.jacBuilds = nJacBuilds - jacBuilds0;
         stats.jacSolves = nJacSolves - jacSolves0;
@@ -1677,6 +1718,10 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
                      "algebraic share {:g} of ObjectiveTolerance",
                      steadyMode == SteadyMode::Newton ? "Newton" : "PseudoTransient", nCells, k,
                      adjointProblem->getNg(), objectiveBudgetAlgebraic);
+    else if (fluxTest)
+        std::println("Steady solve: {} on {} cells at k = {}, FluxBalance test at {:g}",
+                     steadyMode == SteadyMode::Newton ? "Newton" : "PseudoTransient", nCells, k,
+                     *std::min_element(fluxBalanceTol.begin(), fluxBalanceTol.end()));
     else
         std::println("Steady solve: {} on {} cells at k = {}, NewtonStep test at {:g}",
                      steadyMode == SteadyMode::Newton ? "Newton" : "PseudoTransient",
@@ -1687,11 +1732,16 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
     // ||F|| is the steady residual at the start of the step; |d1| and |d| the
     // step's first and last corrections, and ss|d| the tested quantity, all
     // WRMS in the error weights. Under the objective test the tested quantity
-    // is "obj", max |z^T F| / tolerance, after them.
+    // is "obj", max |z^T F| / tolerance, after them; under the flux balance test
+    // "balance", max |r| / target at the last state judged.
     if (steadyStepDiagnostics)
         std::println("  {:>4}  {:>10}  {:>10}  {:>5}  {:>5}  {:>5}  {:>6}  {:>10}  {:>10}  {}{}",
                      "step", "dt", "||F||", "iters", "res", "jac", "solves", "|d1|",
-                     "ss|d|", objectiveTest ? std::format("{:>10}  ", "obj") : "", "outcome");
+                     "ss|d|",
+                     objectiveTest ? std::format("{:>10}  ", "obj")
+                     : fluxTest    ? std::format("{:>10}  ", "balance")
+                                   : "",
+                     "outcome");
 
     int step = 0;
     unsigned int rejected = 0;
@@ -1718,12 +1768,17 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
             rec.smallestStepFactor = nlsMinStepFactor;
             stats.add(rec);
             steadyStepStats.push_back(rec);
+            // The states it was judged on are not on the solve's path any more.
+            if (fluxTest && !accepted)
+                clearFluxHistory();
             if (steadyStepDiagnostics)
                 std::println("  {:>4}  {:>10.3e}  {:>10.3e}  {:>5}  {:>5}  {:>5}  {:>6}  {:>10.3e}  {:>10.3e}  {}{}{}{}",
                              rec.step, rec.dt, rec.residualNorm, rec.newtonIters,
                              rec.residualEvals, rec.jacBuilds, rec.jacSolves,
                              rec.firstCorrection, rec.correctionTest,
-                             objectiveTest ? std::format("{:>10.3e}  ", rec.objectiveTest) : "",
+                             objectiveTest ? std::format("{:>10.3e}  ", rec.objectiveTest)
+                             : fluxTest    ? std::format("{:>10.3e}  ", rec.fluxBalanceTest)
+                                           : "",
                              outcome,
                              rec.limitedCorrections > 0
                                  ? std::format(" ({} limited)", rec.limitedCorrections)
@@ -1826,6 +1881,33 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
         }
 
         const bool converged = (retval == SUN_SUCCESS);
+
+        // Balanced at two states running, levelled off above the target, or
+        // converged by NewtonStep's test, whose result is judged once here.
+        if (fluxTest && converged && (rec.undamped || nlsFluxVerdict != FluxVerdict::Continue))
+        {
+            if (nlsFluxVerdict == FluxVerdict::Continue)
+                rec.fluxBalanceTest = fluxBalanceHere(Y).test;
+            const bool met = nlsFluxVerdict == FluxVerdict::Pass ||
+                             (nlsFluxVerdict == FluxVerdict::Continue && rec.fluxBalanceTest <= 1.0);
+            stats.correctionNorm = rec.correctionNorm;
+            stats.correctionTest = rec.correctionTest;
+            closeRecord(true, met ? "converged" : "mesh-limited");
+            N_VConst(0.0, ptcDYdt);
+            setJacEvalY(Y, ptcDYdt);
+            N_VConst(0.0, dYdt);
+            std::println("  {} after {} steps.", met ? "converged" : "stopped: limited by the mesh",
+                         step + 1);
+            finish(met ? "converged" : "stopped: the mesh does not meet the flux balance asked for",
+                   step + 1, rejected, met ? SteadyOutcome::Converged : SteadyOutcome::MeshLimited);
+            if (!met)
+                logmsg<LOG_LEVEL::WARNING>(
+                    "The steady solve is converged and its flux balance is {:g} times "
+                    "FluxBalanceTolerance: {}. The rest is the mesh's error: refine it there, or "
+                    "raise the degree.",
+                    rec.fluxBalanceTest, describe(fluxBalanceHere(Y)));
+            return;
+        }
 
         // The objective test's verdict at the last undamped iteration, kept
         // whether or not it passed: a solve that ends short of its tolerance
@@ -1962,6 +2044,13 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
             "max |z^T F| / tolerance {:g}), with dt = {:g}. SteadyStateSolver = \"TimeMarch\" "
             "is the fallback.{}",
             maxContinuationSteps, stats.objectiveTest, ptcStep, boundRejectionNote(boundRejections0)));
+    if (fluxTest)
+        throw std::runtime_error(std::format(
+            "Steady solve did not converge in {} continuation steps (FluxBalance test; last "
+            "max |r| / target {:g}), with dt = {:g}. SteadyStateSolver = \"TimeMarch\" is the "
+            "fallback.{}",
+            maxContinuationSteps, stats.fluxBalance.test, ptcStep,
+            boundRejectionNote(boundRejections0)));
     throw std::runtime_error(std::format(
         "Steady solve did not converge in {} continuation steps (NewtonStep test at {:g}), "
         "with dt = {:g}. SteadyStateSolver = \"TimeMarch\" is the fallback.{}",

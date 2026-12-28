@@ -406,7 +406,14 @@ class SystemSolver
         //    product, and asks the case for nothing. It controls only the named
         //    objectives: anything else the run reports may be less converged
         //    than NewtonStep would leave it.
-        enum class SteadyTest { Residual, NewtonStep, Objective };
+        //
+        //  * FluxBalance continues as NewtonStep does and stops when, at every
+        //    cell face, the flux that balances the source and the flux the case
+        //    gives for the profile agree to FluxBalanceTolerance, at two states
+        //    running (FluxBalance.cpp). That difference carries the mesh's error
+        //    as well as the solve's, so a target the mesh cannot meet ends the
+        //    solve MeshLimited.
+        enum class SteadyTest { Residual, NewtonStep, Objective, FluxBalance };
         void setSteadyTest(SteadyTest test) { steadyTest = test; };
         SteadyTest getSteadyTest() const { return steadyTest; };
 
@@ -446,6 +453,18 @@ class SystemSolver
         // residual, one Jacobian build and one solve per solve; a NewtonStep
         // solve reports it for nothing, since the test is made of it.
         void setMeasureSteadyCorrection(bool on) { measureSteadyCorrection = on; };
+
+        // SteadyTest::FluxBalance's target, relative: one value, or one per
+        // variable, whose number is checked when a solve starts. The floor under
+        // the needed flux in the ratio, as a fraction of its largest value over
+        // the faces. And whether a steady solve under any test ends by measuring
+        // its balance: one face sweep.
+        void setFluxBalanceTolerance(std::vector<double> tol);
+        std::vector<double> const &getFluxBalanceTolerance() const { return fluxBalanceTol; };
+        void setFluxBalanceFloor(double floor);
+        double getFluxBalanceFloor() const { return fluxBalanceFloor; };
+        void setMeasureFluxBalance(bool on) { measureFluxBalance = on; };
+        bool getMeasureFluxBalance() const { return measureFluxBalance; };
 
         // Report the work a steady solve did: continuation steps, KINSOL Newton
         // iterations, residual evaluations, Jacobian builds and Jacobian solves.
@@ -522,8 +541,13 @@ class SystemSolver
             // Returned only by a driver that changes the level between slices:
             // PyRunner's sliced solve under DegreeAdaptation, when a level has
             // converged and the next degree is built and ready to continue.
-            // Last, so the values above keep the numbers the FFI ops return.
+            // After the values above, so that they keep the numbers the FFI ops
+            // return, as the next does.
             Refined,
+            // SteadyTest::FluxBalance only, and returns: the solve has converged,
+            // or its flux balance has stopped changing, with the balance still
+            // above its target. What is left is the mesh's error.
+            MeshLimited,
         };
 
         // The discretisation error of each objective at a state: an estimate of
@@ -614,6 +638,29 @@ class SystemSolver
             // none under every test; see SteadyStats::adjointSolves.
             double objectiveTest = std::numeric_limits<double>::quiet_NaN();
             long adjointSolves = 0;
+
+            // FluxBalance only: max |r| / target at the last state the step
+            // judged, which is the one it started from for a damped step.
+            double fluxBalanceTest = std::numeric_limits<double>::quiet_NaN();
+        };
+
+        // The flux balance of a steady state, per variable (rows) and per face
+        // as each cell sees it (columns: cell i's lower face, then its upper).
+        // Fluxes are sigma_hat, not the stored sigma. See FluxBalance.cpp.
+        struct FluxBalance
+        {
+            bool valid = false;
+            std::vector<Position> points; // 2 nCells
+            Matrix needed; // from the source and the flux where an end gives it
+            Matrix model;  // the case's flux at the face's trace and the cell's q
+            // (needed - model) / max(|needed|, floor * its largest over the
+            // faces). For a variable no flux is needed of anywhere: 0 where the
+            // model's is within its absolute tolerance, infinite elsewhere.
+            Matrix ratio;
+            double value = std::numeric_limits<double>::quiet_NaN(); // max |ratio|
+            // max |ratio| / target, NaN with no target set, and where it is.
+            double test = std::numeric_limits<double>::quiet_NaN();
+            Index variable = 0, point = 0;
         };
 
         // What one steady solve cost. The two halves are gathered differently
@@ -671,6 +718,10 @@ class SystemSolver
             Vector objectiveError;
             Vector objectiveTolerance;
             double objectiveTest = std::numeric_limits<double>::quiet_NaN();
+
+            // At the state the solve ended on, under SteadyTest::FluxBalance or
+            // MeasureFluxBalance; not valid otherwise.
+            FluxBalance fluxBalance;
 
             // Fold one finished continuation step into the totals. The KINSOL
             // fields are the only ones that must come through here: the three
@@ -2230,6 +2281,61 @@ class SystemSolver
         double steadyStepTol = 0.33;
         bool measureSteadyCorrection = false;
         void solveSteadyStateNewtonStep(bool resume);
+
+        // The flux balance: FluxBalance.cpp.
+        std::vector<double> fluxBalanceTol; // empty: no target
+        double fluxBalanceFloor = 0.1;
+        bool measureFluxBalance = false;
+        bool fluxBalanceWanted() const
+        {
+            return measureFluxBalance || steadyTest == SteadyTest::FluxBalance;
+        }
+        double fluxBalanceTarget(Index var) const;
+        void checkFluxBalanceTest() const;
+
+        // What an end's condition says of a variable's flux: its value (a zero
+        // flux, or a Mixed row in d alone), the gradient it is evaluated at (a
+        // Neumann end, or a Mixed row in b alone), or nothing.
+        enum class FluxAnchor { None, Flux, Gradient };
+        FluxAnchor fluxAnchor(Index var, BoundarySide side) const;
+        // The end the needed flux is integrated from: the lower one if both give
+        // the flux, and none if neither does.
+        std::optional<BoundarySide> fluxAnchorSide(Index var) const;
+        // The ends some variable is anchored at by its gradient, each of which
+        // costs a one-point flux evaluation; the evaluation plan lists them.
+        std::vector<BoundarySide> gradientAnchorSides() const;
+
+        // Each cell's source integral, (nVars x nCells), kept by the last steady
+        // residual() with the state it was at, so the balance there evaluates no
+        // source of its own.
+        Matrix fluxSources;
+        std::vector<double> fluxSourceState;
+        double fluxSourceNorm = std::numeric_limits<double>::quiet_NaN(); // ||F|| there
+        bool fluxSourcesAt(N_Vector Y) const;
+        void keepFluxSources(N_Vector Y, N_Vector dYdt, std::vector<Values> const &sources);
+
+        // One batched ComputePhysics on the faces and one on the gradient
+        // anchors, and a residual if the last was not at Y.
+        FluxBalance fluxBalanceAt(N_Vector Y, Time t);
+        // The same at t0, remembered for the state it was last made at.
+        FluxBalance const &fluxBalanceHere(N_Vector Y);
+        void finishFluxBalance(SteadyStats &stats);
+        std::string describe(FluxBalance const &b) const;
+
+        enum class FluxVerdict { Continue, Pass, MeshLimited };
+        FluxVerdict judgeFluxBalance(bool atStart);
+        FluxVerdict nlsFluxVerdict = FluxVerdict::Continue;
+        // What the verdict compares with, carried across slices: passes and
+        // level states running, and the last judged state's ratios over their
+        // targets, auxiliary variables and whole correction.
+        FluxBalance fbNow;
+        std::vector<double> fbState;
+        bool fbJudged = false; // the state in fbState is the last one judged
+        int fbPasses = 0, fbLevel = 0;
+        Matrix fbPrevScaled, fbPrevAux;
+        double fbPrevCorrection = std::numeric_limits<double>::quiet_NaN();
+        void clearFluxHistory(); // the state judged last was undone
+        void resetFluxBalance(); // a new solve
 
         // SteadyTest::Objective. The tolerances and the budget as configured;
         // see setObjectiveTolerance and setObjectiveBudget.

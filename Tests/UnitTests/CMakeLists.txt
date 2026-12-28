@@ -67,6 +67,7 @@ set(MANTA_TEST_SOURCES
   LocalTauTests.cpp
   MeshAdaptationTests.cpp
   ObjectiveAdaptationTests.cpp
+  FluxBalanceTests.cpp
   ObjectiveSteadyTests.cpp
   ParallelFillTests.cpp
   MMSAuxScalarTests.cpp

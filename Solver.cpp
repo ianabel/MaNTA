@@ -73,6 +73,7 @@ void SystemSolver::initialize()
 	// The same for a tier-0 equilibrium, and for the solver's own cache of it,
 	// which is also the next Solve's warm start: a reused solver starts from the
 	// cold equilibrium a fresh one would.
+	resetFluxBalance();
 	equilibriumCache = {};
 	equilibriumSolves = 0;
 	outputEquilibriumCache = {};

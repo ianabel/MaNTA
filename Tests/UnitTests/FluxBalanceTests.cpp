@@ -1,0 +1,556 @@
+// The flux balance: the flux the source needs at each face against the flux the
+// case gives there (FluxBalance.cpp), as a measure of a steady solve's error and
+// as SteadyStateTest = "FluxBalance".
+//
+// The case is a stiff one-dimensional transport model in the shape of a
+// tokamak's: sigma_hat = x (0.2 + C f(q)) q, with f a smooth critical gradient,
+// heated near the axis. Its fluxes come from the source alone when the source is
+// fixed, so the true flux is known without a reference; with a source that
+// depends on u it is taken from a finer solve.
+
+#include <boost/test/unit_test.hpp>
+
+#include "CapturedOutput.hpp"
+#include "EquilibriumModel.hpp"
+#include "SystemSolver.hpp"
+#include "TransportSystem.hpp"
+#include "Types.hpp"
+
+#include <cmath>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace
+{
+
+struct CaseOptions
+{
+    double stiffness = 20.0;
+    double feedback = 0.0;    // the source is S(x) (1 + feedback u^2)
+    bool zeroFluxAxis = true; // Mixed in d alone; otherwise plain Neumann
+    bool dirichletAxis = false;
+    double uDependence = 0.0; // the flux is multiplied by 1 + this * u
+    bool deadChannel = false; // a second variable with no source and a flat profile
+    bool aux = false;         // the source's u^2 carried by an auxiliary variable
+    bool geometry = false;    // the flux and the source carry a metric factor
+    double exchange = 0.0;    // a second channel heated only by exchange with the first
+};
+
+SystemSpec specFor(CaseOptions const &o)
+{
+    SystemSpec s;
+    const BoundaryCondition axis = o.dirichletAxis  ? BoundaryCondition(BoundaryKind::Dirichlet)
+                                   : o.zeroFluxAxis ? BoundaryCondition::mixed(0.0, 0.0, 1.0)
+                                                    : BoundaryCondition(BoundaryKind::Neumann);
+    s.variables = {{"T", "", "", axis, BoundaryKind::Dirichlet}};
+    if (o.deadChannel || o.exchange > 0.0)
+        s.variables.push_back({"n", "", "", axis, BoundaryKind::Dirichlet});
+    if (o.aux)
+        s.aux = {{"w", "", ""}};
+    if (o.geometry)
+        s.readsGeometry = true;
+    return s;
+}
+
+class StiffCase : public TransportSystem
+{
+public:
+    explicit StiffCase(CaseOptions const &opt) : TransportSystem(specFor(opt)), o(opt) {}
+
+    Value LowerBoundary(Index, Time) const override { return o.dirichletAxis ? 1.5 : 0.0; }
+    Value UpperBoundary(Index, Time) const override { return 0.2; }
+
+    // A Dirichlet lower end is not an axis: a slab, whose flux does not vanish.
+    double metric(const State &s) const { return o.geometry ? s.geom()(0) : 1.0; }
+    double area(double x) const { return o.dirichletAxis ? 1.0 : x; }
+    static double softplus(double q, double *d = nullptr)
+    {
+        const double z = (-q - 1.0) / 0.1;
+        if (d)
+            *d = 1.0 / (1.0 + std::exp(-z));
+        return 0.1 * (z > 0 ? z + std::log1p(std::exp(-z)) : std::log1p(std::exp(z)));
+    }
+    double heat(double x) const { return 4.0 * x * std::exp(-(x / 0.35) * (x / 0.35)); }
+
+    Value SigmaFn(Index i, const State &s, Position x, Time) override
+    {
+        ++fluxCalls;
+        const double q = s.q(i);
+        const double c = (i == 1 && o.deadChannel) ? 0.0 : o.stiffness;
+        return metric(s) * area(x) * (0.2 + c * softplus(q)) * q * (1.0 + o.uDependence * s.u(i));
+    }
+    Value Sources(Index i, const State &s, Position x, Time) override
+    {
+        ++sourceCalls;
+        const double ex = o.exchange > 0.0 ? o.exchange * area(x) * (s.u(0) - s.u(1)) : 0.0;
+        if (i == 1)
+            return ex;
+        const double u2 = o.aux ? s.phi(0) : s.u(0) * s.u(0);
+        return metric(s) * heat(x) * (1.0 + o.feedback * u2) - ex;
+    }
+    void dSigmaFn_dq(Index i, VectorRef v, const State &s, Position x, Time) override
+    {
+        double d;
+        const double q = s.q(i), f = softplus(q, &d);
+        const double c = (i == 1 && o.deadChannel) ? 0.0 : o.stiffness;
+        v.setZero();
+        v[i] = metric(s) * area(x) * (0.2 + c * f - c * d * q) * (1.0 + o.uDependence * s.u(i));
+    }
+    void dSigmaFn_du(Index i, VectorRef v, const State &s, Position x, Time) override
+    {
+        const double q = s.q(i);
+        v.setZero();
+        v[i] = area(x) * (0.2 + o.stiffness * softplus(q)) * q * o.uDependence;
+    }
+    void dSources_du(Index i, VectorRef v, const State &s, Position x, Time) override
+    {
+        v.setZero();
+        if (i == 0 && !o.aux)
+            v[0] = heat(x) * o.feedback * 2.0 * s.u(0);
+        if (o.exchange > 0.0)
+        {
+            v[0] += (i == 1 ? 1.0 : -1.0) * o.exchange * area(x);
+            v[1] += (i == 1 ? -1.0 : 1.0) * o.exchange * area(x);
+        }
+    }
+    void dSources_dq(Index, VectorRef v, const State &, Position, Time) override { v.setZero(); }
+    void dSources_dsigma(Index, VectorRef v, const State &, Position, Time) override { v.setZero(); }
+    void dSigma_dPhi(Index, VectorRef v, const State &, Position, Time) override { v.setZero(); }
+    void dSources_dPhi(Index i, VectorRef v, const State &, Position x, Time) override
+    {
+        v.setZero();
+        if (i == 0)
+            v[0] = heat(x) * o.feedback;
+    }
+    Value InitialAuxValue(Index, Position) const override { return auxStart; }
+    Value AuxG(Index, const State &s, Position, Time) override
+    {
+        return s.phi(0) - s.u(0) * s.u(0);
+    }
+    void AuxGPrime(Index, State &out, const State &s, Position, Time) override
+    {
+        out.zero();
+        out.phi(0) = 1.0;
+        out.u(0) = -2.0 * s.u(0);
+    }
+
+    Value InitialValue(Index i, Position x) const override
+    {
+        if (i == 1 && o.deadChannel)
+            return 0.2;
+        if (o.dirichletAxis)
+            return 1.5 - 1.3 * x;
+        return 0.2 + 1.2 * (1.0 - x * x);
+    }
+    Value InitialDerivative(Index i, Position x) const override
+    {
+        if (i == 1 && o.deadChannel)
+            return 0.0;
+        return o.dirichletAxis ? -1.3 : -2.4 * x;
+    }
+
+    CaseOptions o;
+    double auxStart = 1.0;
+    long fluxCalls = 0, sourceCalls = 0;
+};
+
+// g = 1 + x^2 int u: a metric that moves with the solution, served only at the
+// points the run announced.
+struct MetricEquilibrium : public Equilibrium
+{
+    double mean = 0.0;
+};
+class MetricModel : public EquilibriumModel
+{
+public:
+    MetricModel() : EquilibriumModel(buildSpec()) {}
+    static EquilibriumSpec buildSpec()
+    {
+        EquilibriumSpec s;
+        s.geometry = {{"g", "a metric factor", "1"}};
+        s.label = "x";
+        s.name = "Metric";
+        return s;
+    }
+    std::unique_ptr<Equilibrium> Solve(GlobalState const &states, std::vector<Position> const &,
+                                       Vector const &weights, Time, Equilibrium const *) override
+    {
+        auto e = std::make_unique<MetricEquilibrium>();
+        e->mean = states.Variable().row(0).dot(weights);
+        return e;
+    }
+    void Geometry(MatrixRef out, Equilibrium const &e, std::vector<Position> const &points) override
+    {
+        const double mean = static_cast<MetricEquilibrium const &>(e).mean;
+        for (size_t j = 0; j < points.size(); ++j)
+        {
+            asked.insert(points[j]);
+            out(0, static_cast<Eigen::Index>(j)) = 1.0 + points[j] * points[j] * mean;
+        }
+    }
+    std::set<double> asked;
+};
+
+struct Options
+{
+    CaseOptions problem;
+    Index k = 3, nCells = 10;
+    SystemSolver::SteadyTest test = SystemSolver::SteadyTest::NewtonStep;
+    SystemSolver::SteadyMode mode = SystemSolver::SteadyMode::PseudoTransient;
+    std::vector<double> target;
+    bool measure = true;
+    bool superconvergent = false;
+    unsigned maxSteps = 200;
+    double tau = 1.0;
+};
+
+struct Run
+{
+    Grid grid;
+    StiffCase problem;
+    std::shared_ptr<MetricModel> model;
+    std::unique_ptr<SystemSolver> sys;
+
+    explicit Run(Options const &o) : grid(0.0, 1.0, o.nCells), problem(o.problem)
+    {
+        sys = std::make_unique<SystemSolver>(grid, o.k, &problem);
+        sys->setTau(o.tau);
+        sys->resetCoeffs();
+        sys->setInputFile("flux_balance");
+        sys->setOutputCadence(1.0);
+        sys->setNOutput(11);
+        sys->setInitialTime(0.0);
+        sys->setMinStepSize(1e-12);
+        sys->setTolerances({1e-6}, 1e-6);
+        sys->setWriteOutput(false);
+        sys->setSteadyMode(o.mode);
+        sys->setPseudoTransientInitialStep(1.0);
+        sys->setSteadyStateTolerance(1e-10);
+        sys->setSteadyTest(o.test);
+        sys->setSuperconvergent(o.superconvergent);
+        sys->setMeasureFluxBalance(o.measure);
+        if (!o.target.empty())
+            sys->setFluxBalanceTolerance(o.target);
+        sys->setMaxContinuationSteps(o.maxSteps);
+        if (o.problem.geometry)
+        {
+            model = std::make_shared<MetricModel>();
+            sys->setEquilibriumModel(model, SystemSolver::EquilibriumCoupling::Consistent);
+        }
+    }
+    ~Run()
+    {
+        CapturedOutput quiet;
+        sys->destroySundials();
+        for (const char *ext : {".nc", ".restart.nc", ".dat"})
+            std::filesystem::remove(std::string("flux_balance") + ext);
+    }
+    void solve()
+    {
+        CapturedOutput quiet;
+        sys->initialize();
+        sys->solveSteadyState();
+        sys->captureState();
+    }
+    SystemSolver::FluxBalance balance() const { return sys->lastSteadyStats().fluxBalance; }
+    std::vector<double> state() const
+    {
+        const double *p = N_VGetArrayPointer(sys->Y);
+        return {p, p + N_VGetLength(sys->Y)};
+    }
+};
+
+// The model flux of a finer solve, which is exact to well below any error here.
+struct Reference
+{
+    Run run;
+    static Options finer(Options o)
+    {
+        o.k = 6;
+        o.nCells = 40;
+        o.superconvergent = false;
+        o.test = SystemSolver::SteadyTest::NewtonStep;
+        return o;
+    }
+    explicit Reference(Options const &o) : run(finer(o)) { run.solve(); }
+    double flux(Index v, double x)
+    {
+        // At a face of both meshes, so the finer balance has it.
+        const auto b = run.balance();
+        for (size_t p = 0; p < b.points.size(); ++p)
+            if (std::abs(b.points[p] - x) < 1e-12)
+                return b.needed(v, p);
+        BOOST_FAIL("no reference face");
+        return 0.0;
+    }
+};
+
+// Largest estimated and true relative error, over the faces, on one floor.
+std::pair<double, double> estimateAndTruth(Options const &o)
+{
+    Reference ref(o);
+    Run run(o);
+    run.solve();
+    BOOST_REQUIRE((run.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    const auto b = run.balance();
+    BOOST_REQUIRE(b.valid);
+    double truth = 0.0;
+    for (Index v = 0; v < b.model.rows(); ++v)
+    {
+        const double peak = b.needed.row(v).cwiseAbs().maxCoeff();
+        for (Index p = 0; p < b.model.cols(); ++p)
+        {
+            const double exact = ref.flux(v, b.points[p]);
+            truth = std::max(truth, std::abs(exact - b.model(v, p)) /
+                                        std::max(std::abs(exact), 0.1 * peak));
+        }
+    }
+    return {b.value, truth};
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(flux_balance_tests)
+
+BOOST_AUTO_TEST_CASE(the_estimate_is_the_error_in_the_flux)
+{
+    for (bool zeroFluxAxis : {true, false})
+        for (double feedback : {0.0, 0.5})
+            for (Index k : {2, 3})
+                for (Index nCells : {10, 20})
+                {
+                    const auto [est, truth] = estimateAndTruth(
+                        {.problem = {.feedback = feedback, .zeroFluxAxis = zeroFluxAxis},
+                         .k = k,
+                         .nCells = nCells});
+                    BOOST_TEST_CONTEXT("zero-flux axis " << zeroFluxAxis << ", feedback " << feedback
+                                                         << ", k " << k << ", cells " << nCells
+                                                         << ": estimate " << est << ", true " << truth)
+                    {
+                        BOOST_TEST(truth > 1e-5); // not vacuous
+                        BOOST_TEST(est > 0.9 * truth);
+                        BOOST_TEST(est < 1.1 * truth);
+                    }
+                }
+}
+
+// The cases the design asks to be measured before the test may stop them.
+BOOST_AUTO_TEST_CASE(the_estimate_holds_beyond_the_simplest_case)
+{
+    struct Case
+    {
+        const char *name;
+        CaseOptions problem;
+        bool superconvergent = false;
+    };
+    for (Case const &c : {Case{"two coupled channels", {.exchange = 1.0}},
+                          Case{"a flux depending on u", {.uDependence = 0.5}},
+                          Case{"a Dirichlet lower end", {.dirichletAxis = true}},
+                          Case{"superconvergent", {}, true},
+                          Case{"an auxiliary variable", {.feedback = 0.5, .aux = true}},
+                          Case{"geometry from an equilibrium", {.feedback = 0.5, .geometry = true}}})
+        for (Index k : {2, 3})
+            for (Index nCells : {10, 20})
+            {
+                const auto [est, truth] = estimateAndTruth(
+                    {.problem = c.problem, .k = k, .nCells = nCells, .superconvergent = c.superconvergent});
+                BOOST_TEST_MESSAGE("RATIO " << c.name << " k " << k << " cells " << nCells << ": estimate "
+                                            << est << " true " << truth << " ratio " << est / truth);
+                BOOST_TEST_CONTEXT(c.name << ", k " << k << ", cells " << nCells)
+                {
+                    BOOST_TEST(est > 0.8 * truth);
+                    BOOST_TEST(est < 1.25 * truth);
+                }
+            }
+}
+
+BOOST_AUTO_TEST_CASE(an_unsourced_channel_passes)
+{
+    Run run({.problem = {.deadChannel = true}});
+    run.solve();
+    const auto b = run.balance();
+    BOOST_REQUIRE(b.valid);
+    BOOST_TEST(b.ratio.row(1).cwiseAbs().maxCoeff() == 0.0);
+    BOOST_TEST(b.variable == 0);
+    BOOST_TEST(std::isfinite(b.value));
+}
+
+BOOST_AUTO_TEST_CASE(the_measure_costs_one_face_sweep)
+{
+    for (bool zeroFluxAxis : {true, false})
+    {
+        Options o{.problem = {.zeroFluxAxis = zeroFluxAxis}};
+        Run with(o);
+        with.solve();
+        o.measure = false;
+        Run without(o);
+        without.solve();
+        BOOST_TEST(!without.balance().valid);
+        const long faces = 2 * o.nCells + (zeroFluxAxis ? 0 : 1);
+        BOOST_TEST(with.problem.fluxCalls - without.problem.fluxCalls == faces);
+        BOOST_TEST(with.problem.sourceCalls - without.problem.sourceCalls == faces);
+        BOOST_TEST(with.sys->lastSteadyStats().residualEvals == without.sys->lastSteadyStats().residualEvals);
+        BOOST_TEST(with.state() == without.state());
+
+        const EvaluationPlan plan = with.sys->evaluationPlan();
+        const auto sites = plan.sitesOf(EvaluationKind::FluxBalance);
+        BOOST_REQUIRE(sites.size() == (zeroFluxAxis ? 1u : 2u));
+        BOOST_TEST(sites[0].points.size() == size_t(2 * o.nCells));
+        BOOST_TEST((sites[0].cadence == EvaluationCadence::PerSteadySolve));
+        BOOST_TEST(!without.sys->evaluationPlan().has(EvaluationKind::FluxBalance));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(the_face_geometry_is_announced)
+{
+    Run run({.problem = {.zeroFluxAxis = false, .geometry = true},
+             .test = SystemSolver::SteadyTest::FluxBalance,
+             .target = {0.1}});
+    run.solve();
+    BOOST_TEST((run.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    std::set<double> announced;
+    for (auto const &site : run.sys->geometryPlanFor(run.grid, 3).sites)
+        announced.insert(site.points.begin(), site.points.end());
+    for (double x : run.model->asked)
+        BOOST_TEST(announced.count(x) == 1u, "x = " << x << " was not announced");
+    BOOST_TEST(run.model->asked.count(run.grid[3].x_l) == 1u); // the faces were asked for
+}
+
+BOOST_AUTO_TEST_CASE(the_solve_stops_at_the_second_passing_state)
+{
+    Options o{.measure = false};
+    Run full(o);
+    full.solve();
+
+    o.test = SystemSolver::SteadyTest::FluxBalance;
+    o.target = {0.05};
+    Run run(o);
+    run.solve();
+    BOOST_TEST((run.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    const auto stats = run.sys->lastSteadyStats();
+    BOOST_TEST(stats.fluxBalance.valid);
+    BOOST_TEST(stats.fluxBalance.test <= 1.0);
+    BOOST_TEST(stats.fluxBalance.value <= 0.05);
+    // Cheaper than converging, and no residual spent on the way out: the state
+    // returned is one the solve had evaluated.
+    BOOST_TEST(stats.jacBuilds < full.sys->lastSteadyStats().jacBuilds);
+    BOOST_TEST(stats.residualEvals == stats.jacBuilds + 1);
+    // The number reported is the returned state's.
+    BOOST_TEST(run.sys->fluxBalanceAt(run.sys->Y, 0.0).value == stats.fluxBalance.value);
+
+    // One state earlier did not pass twice: the solve one step shorter runs out.
+    o.maxSteps = stats.steps - 1;
+    Run shorter(o);
+    CapturedOutput quiet;
+    shorter.sys->initialize();
+    BOOST_CHECK_THROW(shorter.sys->solveSteadyState(), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(a_target_below_the_mesh_ends_mesh_limited)
+{
+    for (auto mode : {SystemSolver::SteadyMode::PseudoTransient, SystemSolver::SteadyMode::Newton})
+    {
+        Options o{.problem = {.stiffness = 1.0},
+                  .test = SystemSolver::SteadyTest::FluxBalance,
+                  .mode = mode,
+                  .target = {1e-4}};
+        Run run(o);
+        run.solve();
+        BOOST_TEST((run.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::MeshLimited));
+
+        o.test = SystemSolver::SteadyTest::NewtonStep;
+        Run full(o);
+        full.solve();
+        // What it stopped on is the converged balance, not one on its way there.
+        BOOST_TEST(run.balance().test > 1.0);
+        BOOST_TEST(std::abs(run.balance().value - full.balance().value) < 0.1 * full.balance().value);
+        BOOST_TEST(run.sys->lastSteadyStats().jacBuilds <= full.sys->lastSteadyStats().jacBuilds);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(a_sliced_solve_matches_an_unsliced_one)
+{
+    Options o{.test = SystemSolver::SteadyTest::FluxBalance, .target = {0.05}};
+    Run whole(o);
+    whole.solve();
+    o.maxSteps = 1;
+    Run sliced(o);
+    {
+        CapturedOutput quiet;
+        sliced.sys->initialize();
+        bool resume = false;
+        for (int i = 0; i < 100; ++i)
+        {
+            try
+            {
+                sliced.sys->solveSteadyState(resume);
+            }
+            catch (std::runtime_error const &)
+            {
+            }
+            resume = true;
+            if (sliced.sys->lastSteadyOutcome() != SystemSolver::SteadyOutcome::OutOfSteps)
+                break;
+        }
+    }
+    BOOST_TEST((sliced.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    BOOST_TEST(sliced.state() == whole.state());
+}
+
+BOOST_AUTO_TEST_CASE(a_second_solve_on_one_solver_matches_the_first)
+{
+    Run run({.test = SystemSolver::SteadyTest::FluxBalance, .target = {0.05}});
+    run.solve();
+    const auto first = run.state();
+    const int steps = run.sys->lastSteadyStats().steps;
+    {
+        CapturedOutput quiet;
+        run.sys->destroySundials();
+    }
+    run.solve();
+    BOOST_TEST(run.state() == first);
+    BOOST_TEST(run.sys->lastSteadyStats().steps == steps);
+}
+
+BOOST_AUTO_TEST_CASE(auxiliary_variables_must_settle)
+{
+    // The balance is judged on whatever phi the state holds. Start phi far from
+    // u^2 with the target wide open: the balance passes at once, and only the
+    // auxiliary condition holds the solve back.
+    Run run({.problem = {.stiffness = 1.0, .feedback = 0.0, .aux = true},
+             .test = SystemSolver::SteadyTest::FluxBalance,
+             .target = {0.05}});
+    run.problem.auxStart = 1e3;
+    run.solve();
+    BOOST_TEST((run.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    double off = 0.0, largest = 0.0;
+    for (double x : {0.1, 0.35, 0.62, 0.9})
+    {
+        const double u = run.sys->yJac.u(0)(x), w = run.sys->yJac.Aux(0)(x);
+        off = std::max(off, std::abs(w - u * u));
+        largest = std::max(largest, u * u);
+    }
+    BOOST_TEST(off < 0.05 * largest);
+}
+
+BOOST_AUTO_TEST_CASE(the_refusals)
+{
+    auto refused = [](Options const &o)
+    {
+        Run run(o);
+        CapturedOutput quiet;
+        run.sys->initialize();
+        BOOST_CHECK_THROW(run.sys->solveSteadyState(), std::invalid_argument);
+    };
+    refused({.test = SystemSolver::SteadyTest::FluxBalance});
+    refused({.test = SystemSolver::SteadyTest::FluxBalance, .target = {0.1, 0.1}});
+    Run run({});
+    BOOST_CHECK_THROW(run.sys->setFluxBalanceTolerance({0.0}), std::logic_error);
+    BOOST_CHECK_THROW(run.sys->setFluxBalanceFloor(0.0), std::logic_error);
+}
+
+BOOST_AUTO_TEST_SUITE_END()

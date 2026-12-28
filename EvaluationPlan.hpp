@@ -72,6 +72,8 @@ enum class EvaluationKind
     BoundaryRows,      // addBoundaryRows() and applyBoundaryRowJacobian(): the rows of a
                        // general end that the case supplies, and their derivatives, at
                        // that end's face
+    FluxBalance,       // fluxBalanceAt(): the case's flux on both faces of every cell, and at
+                       // an end whose condition fixes the gradient
     Output,            // ComputeOutputs(): the case's declared outputs, at the output
                        // grid's points with their geometry, once per written slice
 };
@@ -106,6 +108,7 @@ enum class EvaluationCadence
     OncePerSolver,       // the first initialize() of a SystemSolver, at most
     PerObjectiveEstimate, // every objective estimate: the end of each steady solve, or
                           // of each slice of one
+    PerSteadySolve,       // the end of each steady solve, or of each slice of one
     PerOutput,            // every written slice: t0, each output time, a steady solve's
                           // slice, and a failure path that writes before it gives up.
                           // Not a recurring cadence -- it is not bounded by
@@ -295,6 +298,7 @@ inline char const *toString(EvaluationKind kind)
     case EvaluationKind::MassMatrix: return "MassMatrix";
     case EvaluationKind::DiscretisationEstimate: return "DiscretisationEstimate";
     case EvaluationKind::BoundaryRows: return "BoundaryRows";
+    case EvaluationKind::FluxBalance: return "FluxBalance";
     case EvaluationKind::Output: return "Output";
     }
     return "?";
