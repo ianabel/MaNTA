@@ -164,7 +164,20 @@ const std::vector<Entry> &table()
          "SteadyStateTolerance and keeps a continuation step only if that norm fell; Objective "
          "continues as NewtonStep and stops when the adjoint estimate |z^T F| of every objective's "
          "remaining error is within the algebraic share of ObjectiveTolerance. Objective needs "
-         "solveAdjoint, and controls only the objectives: see docs/running.rst."},
+         "solveAdjoint, and controls only the objectives; FluxBalance continues as NewtonStep and "
+         "stops when, at every cell face, the flux the source needs and the flux the case gives "
+         "agree to FluxBalanceTolerance: see docs/running.rst."},
+        {"FluxBalanceTolerance", {}, Type::DoubleList, Category::Solver, false, false,
+         std::vector<double>{},
+         "Under SteadyStateTest = FluxBalance, which needs it: the largest relative difference "
+         "allowed, at any cell face, between the flux that balances the source and the flux the "
+         "case gives. One value for every variable, or an array with one each."},
+        {"FluxBalanceFloor", {}, Type::Double, Category::Solver, false, false, 0.1,
+         "The least flux that difference is taken relative to, as a fraction of the variable's "
+         "largest needed flux over the faces, for faces where little or none is needed. In (0, 1]."},
+        {"MeasureFluxBalance", {}, Type::Bool, Category::Solver, false, false, false,
+         "Measure the flux balance at the end of each steady solve, whichever test ended it, and "
+         "report it: one flux evaluation on both faces of every cell."},
         {"ObjectiveTolerance", {}, Type::DoubleList, Category::Solver, false, false,
          std::vector<double>{1e-3},
          "Under SteadyStateTest or AdaptationTarget = Objective, the accuracy asked of each "

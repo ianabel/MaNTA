@@ -290,6 +290,8 @@ class EvaluationCadence:
       OncePerSolver
     
       PerObjectiveEstimate
+    
+      PerSteadySolve
     """
     OncePerRun: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.OncePerRun: 4>
     OncePerSolver: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.OncePerSolver: 5>
@@ -298,7 +300,8 @@ class EvaluationCadence:
     PerJacobianBuild: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerJacobianBuild: 1>
     PerObjectiveEstimate: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerObjectiveEstimate: 6>
     PerResidual: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerResidual: 0>
-    __members__: typing.ClassVar[dict[str, EvaluationCadence]]  # value = {'PerResidual': <EvaluationCadence.PerResidual: 0>, 'PerJacobianBuild': <EvaluationCadence.PerJacobianBuild: 1>, 'PerContinuationStep': <EvaluationCadence.PerContinuationStep: 2>, 'PerAdjointSolve': <EvaluationCadence.PerAdjointSolve: 3>, 'OncePerRun': <EvaluationCadence.OncePerRun: 4>, 'OncePerSolver': <EvaluationCadence.OncePerSolver: 5>, 'PerObjectiveEstimate': <EvaluationCadence.PerObjectiveEstimate: 6>}
+    PerSteadySolve: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerSteadySolve: 7>
+    __members__: typing.ClassVar[dict[str, EvaluationCadence]]  # value = {'PerResidual': <EvaluationCadence.PerResidual: 0>, 'PerJacobianBuild': <EvaluationCadence.PerJacobianBuild: 1>, 'PerContinuationStep': <EvaluationCadence.PerContinuationStep: 2>, 'PerAdjointSolve': <EvaluationCadence.PerAdjointSolve: 3>, 'OncePerRun': <EvaluationCadence.OncePerRun: 4>, 'OncePerSolver': <EvaluationCadence.OncePerSolver: 5>, 'PerObjectiveEstimate': <EvaluationCadence.PerObjectiveEstimate: 6>, 'PerSteadySolve': <EvaluationCadence.PerSteadySolve: 7>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -411,11 +414,14 @@ class EvaluationKind:
       DiscretisationEstimate
     
       BoundaryRows
+    
+      FluxBalance
     """
     Adjoint: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Adjoint: 9>
     BoundaryRows: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.BoundaryRows: 13>
     DiscretisationEstimate: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.DiscretisationEstimate: 12>
     FieldCoupling: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.FieldCoupling: 8>
+    FluxBalance: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.FluxBalance: 14>
     InitialCondition: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.InitialCondition: 2>
     InitialProjection: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.InitialProjection: 10>
     Jacobian: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Jacobian: 1>
@@ -426,7 +432,7 @@ class EvaluationKind:
     ScalarJacobian: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.ScalarJacobian: 6>
     TauFaces: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.TauFaces: 3>
     TauNodes: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.TauNodes: 4>
-    __members__: typing.ClassVar[dict[str, EvaluationKind]]  # value = {'Residual': <EvaluationKind.Residual: 0>, 'Jacobian': <EvaluationKind.Jacobian: 1>, 'InitialCondition': <EvaluationKind.InitialCondition: 2>, 'TauFaces': <EvaluationKind.TauFaces: 3>, 'TauNodes': <EvaluationKind.TauNodes: 4>, 'ScalarConstraint': <EvaluationKind.ScalarConstraint: 5>, 'ScalarJacobian': <EvaluationKind.ScalarJacobian: 6>, 'ScalarCoupling': <EvaluationKind.ScalarCoupling: 7>, 'FieldCoupling': <EvaluationKind.FieldCoupling: 8>, 'Adjoint': <EvaluationKind.Adjoint: 9>, 'InitialProjection': <EvaluationKind.InitialProjection: 10>, 'MassMatrix': <EvaluationKind.MassMatrix: 11>, 'DiscretisationEstimate': <EvaluationKind.DiscretisationEstimate: 12>, 'BoundaryRows': <EvaluationKind.BoundaryRows: 13>}
+    __members__: typing.ClassVar[dict[str, EvaluationKind]]  # value = {'Residual': <EvaluationKind.Residual: 0>, 'Jacobian': <EvaluationKind.Jacobian: 1>, 'InitialCondition': <EvaluationKind.InitialCondition: 2>, 'TauFaces': <EvaluationKind.TauFaces: 3>, 'TauNodes': <EvaluationKind.TauNodes: 4>, 'ScalarConstraint': <EvaluationKind.ScalarConstraint: 5>, 'ScalarJacobian': <EvaluationKind.ScalarJacobian: 6>, 'ScalarCoupling': <EvaluationKind.ScalarCoupling: 7>, 'FieldCoupling': <EvaluationKind.FieldCoupling: 8>, 'Adjoint': <EvaluationKind.Adjoint: 9>, 'InitialProjection': <EvaluationKind.InitialProjection: 10>, 'MassMatrix': <EvaluationKind.MassMatrix: 11>, 'DiscretisationEstimate': <EvaluationKind.DiscretisationEstimate: 12>, 'BoundaryRows': <EvaluationKind.BoundaryRows: 13>, 'FluxBalance': <EvaluationKind.FluxBalance: 14>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -893,10 +899,12 @@ class SteadyOutcome(enum.IntEnum):
     SolverFailed: the solve failed in a way pseudo-transient damping cannot answer.
     Stalled: SteadyStateTest = Objective only. The Newton correction reached round-off with an objective's estimated error still above its tolerance; the state is as converged as the solve can make it.
     Refined: a sliced solve under DegreeAdaptation converged a level and raised the degree. Not a failure, and not the end: continue_steady() solves the next level, starting from this one's answer.
+    MeshLimited: SteadyStateTest = FluxBalance only. The solve is done and the flux balance is still above its target, which this mesh and degree cannot meet.
     
     An IntEnum, so a traced outcome compares with the members under jit: jnp.equal(outcome, SteadyOutcome.Converged).
     """
     Converged: typing.ClassVar[SteadyOutcome]  # value = <SteadyOutcome.Converged: 1>
+    MeshLimited: typing.ClassVar[SteadyOutcome]  # value = <SteadyOutcome.MeshLimited: 6>
     NotRun: typing.ClassVar[SteadyOutcome]  # value = <SteadyOutcome.NotRun: 0>
     OutOfSteps: typing.ClassVar[SteadyOutcome]  # value = <SteadyOutcome.OutOfSteps: 2>
     Refined: typing.ClassVar[SteadyOutcome]  # value = <SteadyOutcome.Refined: 5>

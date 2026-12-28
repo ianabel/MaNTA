@@ -603,6 +603,11 @@ py::dict PyRunner::steadyStats(void) const {
       "adjoint_solves"_a = s.adjointSolves, "objective_test"_a = s.objectiveTest,
       "objective_error"_a = s.objectiveError,
       "objective_tolerance"_a = s.objectiveTolerance,
+      "flux_balance"_a = s.fluxBalance.value,
+      "flux_balance_ratio"_a = s.fluxBalance.ratio,
+      "flux_needed"_a = s.fluxBalance.needed, "flux_model"_a = s.fluxBalance.model,
+      "flux_faces"_a =
+          Vector(Eigen::Map<const Vector>(s.fluxBalance.points.data(), s.fluxBalance.points.size())),
       "pseudo_transient_step"_a = step);
 }
 

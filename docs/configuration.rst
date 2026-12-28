@@ -445,9 +445,11 @@ describes the methods, and :ref:`steady-state-test` the test that ends them.
        step).
    * - ``SteadyStateTest``
      - ``"NewtonStep"``
-     - What ends the solve: ``"NewtonStep"``, ``"Residual"`` or ``"Objective"``.
-       The last needs ``solveAdjoint`` and is refused under ``"TimeMarch"``; it
-       is the default under ``AdaptationTarget = "Objective"``.
+     - What ends the solve: ``"NewtonStep"``, ``"Residual"``, ``"Objective"`` or
+       ``"FluxBalance"``. The last two are refused under ``"TimeMarch"``.
+       ``"Objective"`` needs ``solveAdjoint``, and is the default under
+       ``AdaptationTarget = "Objective"``. ``"FluxBalance"`` needs
+       ``FluxBalanceTolerance``: see :ref:`flux-balance`.
    * - ``SteadyStateStepTolerance``
      - ``0.33``
      - The ``"NewtonStep"`` test's threshold, in units of the run's error
@@ -751,6 +753,35 @@ Adjoints and superconvergence
        controllers never choose or fill a level past it, and a configured level
        past it is refused before its first evaluation. 0 sets no cap. See
        :ref:`adaptivity-batch-cap`.
+
+.. _flux-balance-config:
+
+The flux balance
+----------------
+
+See :ref:`flux-balance` for what it measures and how far to trust it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 12 62
+
+   * - Key
+     - Default
+     - Meaning
+   * - ``FluxBalanceTolerance``
+     - none
+     - Read by ``SteadyStateTest = "FluxBalance"``, which needs it, and refused
+       under any other test. The largest relative difference allowed, at any cell
+       face, between the flux that balances the source and the flux the case
+       gives: a number for every variable, or an array with one each.
+   * - ``FluxBalanceFloor``
+     - ``0.1``
+     - The least flux the difference is taken relative to, as a fraction of the
+       variable's largest needed flux over the faces. In :math:`(0, 1]`.
+   * - ``MeasureFluxBalance``
+     - ``false``
+     - Measure the balance at the end of each steady solve, whichever test ended
+       it, and report it. One flux evaluation on both faces of every cell.
 
 .. _objective-tolerance-config:
 

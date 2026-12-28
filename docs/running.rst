@@ -998,6 +998,115 @@ tolerance, when the solve starts. With global scalars the
 estimate includes their share of the correction, through
 :math:`\partial G/\partial\mu`.
 
+.. _flux-balance:
+
+Stopping on the flux balance: ``SteadyStateTest = "FluxBalance"``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In steady state the flux through a surface is fixed by the source inside it: in a
+tokamak, the heat flux through a flux surface is the power deposited between it and
+the axis. So at every cell face there are two values for the flux of a variable:
+:math:`N`, the one the source needs, and :math:`F`, the one the case's flux function
+gives for the profile the solve has. Their relative difference
+
+.. math::
+
+   r = \frac{N - F}{\max\left(|N|,\ f \max_\mathrm{faces} |N|\right)}
+
+estimates the relative error in the flux, with no unknown constant in it. It
+includes **both** errors, the solve's and the mesh's. The scheme conserves exactly
+on any mesh, so the balance of its own numerical flux would say nothing; :math:`F`
+is the case's flux at the trace and the cell's gradient, and does not conserve until
+the profile is right.
+
+``SteadyStateTest = "FluxBalance"`` continues as ``NewtonStep`` does and stops when
+the largest :math:`|r|` over the faces is within ``FluxBalanceTolerance``, one value
+or one per variable, at two states running. The state returned is the second of them,
+so the number reported is the number that passed. With auxiliary variables, a pass
+also needs their last change to be within the smallest tolerance.
+
+.. code-block:: toml
+
+   SteadyStateSolve     = true
+   SteadyStateTest      = "FluxBalance"
+   FluxBalanceTolerance = 0.02
+
+**A target the mesh cannot meet ends** ``MeshLimited``: ``NewtonStep``'s test passes
+with the balance still above it, or the balance stops changing while the Newton
+corrections go on contracting. The run returns normally, with a warning that names
+the variable and the face. Refine the mesh there or raise the degree; more
+iterations will not help.
+
+``MeasureFluxBalance = true`` reports the balance at the end of a steady solve under
+any test, for one flux evaluation on both faces of every cell. The test costs that
+at each state it judges, and no extra Jacobian. ``steadyStats()`` returns
+
+* ``flux_balance``, the largest :math:`|r|`;
+* ``flux_needed``, ``flux_model`` and ``flux_balance_ratio``, one row per variable
+  and one column per face as each cell sees it (a cell's lower face, then its
+  upper), in the sign of the physical flux; and ``flux_faces``, where they are.
+
+What was measured, against a solve at :math:`k = 6` on 40 cells, for one stiff
+critical-gradient model on 10 and 20 cells:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 64 36
+
+   * - Case
+     - Estimate / true error
+   * - :math:`k` = 2 and 3: heating fixed or growing with :math:`u^2`, zero-flux or
+       Neumann axis; two coupled channels; a flux depending on :math:`u`; a Dirichlet
+       lower end; ``Superconvergent``; an auxiliary variable; geometry from an
+       ``EquilibriumModel``
+     - 0.97 to 1.03
+   * - :math:`k = 1`, heating multiplied by :math:`1 + a u^2`, :math:`a` from 2 to 20
+     - 0.88 to 1.09
+
+On the examples in the tree, at :math:`k = 3` on 10 cells, in Jacobian builds:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 22 22 22
+
+   * - Example
+     - ``NewtonStep``
+     - target 0.1
+     - target 0.02
+   * - ``jardin-critical-gradient``
+     - 18
+     - 14
+     - 16
+   * - ``park-convergence``
+     - 7
+     - 4
+     - 5
+   * - ``shestakov-nonlinear``
+     - 17
+     - 14
+     - 17, ``MeshLimited`` at 0.037
+
+What it does not tell you:
+
+* **It is the error in the flux, not in the profile.** Where transport is stiff a
+  small flux error means a smaller one in the gradient. Where it is weak, it does
+  not.
+* **With a source that depends on the solution**, :math:`N` carries the error of the
+  profile it was computed from. That was below 0.1% on the model above at
+  :math:`k` = 2 and 3, with feedback that raised the heating twentyfold, and up to
+  11% at :math:`k = 1`.
+* **The flux has to be known at one end.** A zero-flux end gives it, and a Neumann
+  end gives it through the case's flux at that gradient. With neither, the scheme's
+  numerical flux at the lower end is used, and an error common to every face is not
+  seen.
+* **It is measured at the faces only.** ``FluxBalanceFloor`` (:math:`f`, default 0.1)
+  sets what the difference is relative to where little flux is needed, the axis
+  above all.
+
+Refused: under ``SteadyStateSolver = "TimeMarch"``; and, for the test but not the
+measure, with a ``FieldModel`` or global scalars, whose own equations the balance
+does not see converge, and with degree or mesh adaptation or a ladder.
+
 Output from a steady solve
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 

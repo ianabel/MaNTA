@@ -1887,7 +1887,23 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
         if (fluxTest && converged && (rec.undamped || nlsFluxVerdict != FluxVerdict::Continue))
         {
             if (nlsFluxVerdict == FluxVerdict::Continue)
-                rec.fluxBalanceTest = fluxBalanceHere(Y).test;
+            {
+                // The one state judged outside nlsSys, whose guard turns a throw
+                // from the case into a failed step. Here there is no step left.
+                try
+                {
+                    rec.fluxBalanceTest = fluxBalanceHere(Y).test;
+                }
+                catch (std::exception const &e)
+                {
+                    closeRecord(false, "failed");
+                    finish("failed: no flux balance at the converged state", step + 1, rejected,
+                           SteadyOutcome::SolverFailed);
+                    throw std::runtime_error(std::format(
+                        "The steady solve converged, but the case could not be evaluated at the "
+                        "cell faces to judge its flux balance: {}", e.what()));
+                }
+            }
             const bool met = nlsFluxVerdict == FluxVerdict::Pass ||
                              (nlsFluxVerdict == FluxVerdict::Continue && rec.fluxBalanceTest <= 1.0);
             stats.correctionNorm = rec.correctionNorm;
@@ -1902,7 +1918,7 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
                    step + 1, rejected, met ? SteadyOutcome::Converged : SteadyOutcome::MeshLimited);
             if (!met)
                 logmsg<LOG_LEVEL::WARNING>(
-                    "The steady solve is converged and its flux balance is {:g} times "
+                    "The steady solve has gone as far as it can and its flux balance is {:g} times "
                     "FluxBalanceTolerance: {}. The rest is the mesh's error: refine it there, or "
                     "raise the degree.",
                     rec.fluxBalanceTest, describe(fluxBalanceHere(Y)));

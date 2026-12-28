@@ -1049,6 +1049,12 @@ The kinds, for :math:`N` cells at degree :math:`k`:
        two degrees beyond the physics interpolation
      - only with ``EstimateDiscretisationError``: once per objective estimate,
        at the end of each steady solve or slice
+   * - ``FluxBalance``
+     - ``ComputePhysics``
+     - :math:`2N`, both faces of each cell, one-sided; and, in a second call, an
+       end whose condition fixes the gradient
+     - only with ``SteadyStateTest = "FluxBalance"``, per residual, or
+       ``MeasureFluxBalance``, once per steady solve or slice
    * - ``InitialProjection``
      - pointwise ``InitialValue``, ``InitialDerivative``, ``InitialAuxValue``
      - :math:`30N` Gauss points

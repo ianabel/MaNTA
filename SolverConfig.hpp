@@ -98,6 +98,10 @@ struct SolverConfig
     std::vector<double>      ObjectiveTolerance;
     std::vector<double>      ObjectiveAbsoluteTolerance;
     std::vector<double>      ObjectiveBudget;
+    // The flux balance; the tolerance is empty when not given.
+    std::vector<double>      FluxBalanceTolerance;
+    double                   FluxBalanceFloor;
+    bool                     MeasureFluxBalance;
     double                   SteadyStateStepTolerance;
     bool                     SteadyStateMeasureCorrection;
     bool                     SteadyStateDiagnostics;

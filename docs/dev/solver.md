@@ -233,6 +233,27 @@ are read by this test and by `AdaptationTarget = "Objective"`, and refused under
 neither rather than ignored. `ObjectiveSteadyTests.cpp`
 pins its threshold, its sweep budget and exact resumption of a sliced solve.
 
+**`SteadyStateTest = "FluxBalance"` is the same loop again, judged on states and
+not on corrections** (`FluxBalance.cpp`; use and measured range in
+`docs/running.rst`). `nlsSys` judges each state whose residual it has just
+evaluated, and ends `SUNNonlinSolSolve` there with a private negative code
+(`NLS_FLUX_STOP`), so the state returned is the one that passed and no correction is
+applied to it. What to keep:
+
+* **The needed flux is anchored on the datum, not on the numerical flux**, at a
+  Neumann end: that flux leaks through the axis at convergence, and anchoring on it
+  read the error up to 3.9 times too large.
+* **The source integrals come from the residual** (`keepFluxSources`), with the
+  scheme's own weights, so a judged state costs one face sweep. They are kept with
+  the state they were made at, and a residual with a nonzero `dydt` drops them.
+* **The levelled-off rule counts whole undamped corrections only.** A small `dt`,
+  a shortened step and a slowly contracting iteration each leave the balance where it
+  was with the solve not done.
+* **A step that is undone or rejected clears the history** (`clearFluxHistory`);
+  slices carry it; `initialize()` and a solve that is not a resumption reset it.
+* **An equilibrium adapt between slices moves the geometry under the same state**,
+  so the cached balance and source integrals are dropped when a model is attached.
+
 **The residual at the initial state is not one of the removable ones**, despite
 duplicating KINSOL's first evaluation: it is also the already-converged test,
 the early return that makes a warm start cost one sweep rather than a Newton

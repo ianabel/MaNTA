@@ -465,6 +465,10 @@ class SystemSolver
         double getFluxBalanceFloor() const { return fluxBalanceFloor; };
         void setMeasureFluxBalance(bool on) { measureFluxBalance = on; };
         bool getMeasureFluxBalance() const { return measureFluxBalance; };
+        // Refuses what the test cannot stop: no tolerance or the wrong number of
+        // them, global scalars, a field model. Made when the configuration is
+        // applied, and again when a solve starts.
+        void checkFluxBalanceTest() const;
 
         // Report the work a steady solve did: continuation steps, KINSOL Newton
         // iterations, residual evaluations, Jacobian builds and Jacobian solves.
@@ -2291,7 +2295,6 @@ class SystemSolver
             return measureFluxBalance || steadyTest == SteadyTest::FluxBalance;
         }
         double fluxBalanceTarget(Index var) const;
-        void checkFluxBalanceTest() const;
 
         // What an end's condition says of a variable's flux: its value (a zero
         // flux, or a Mixed row in d alone), the gradient it is evaluated at (a

@@ -184,9 +184,10 @@ autodiff layer hands `Source` and `GFunc` the physical flux and negates
 `SystemSolver::initialize`, `integrate(tFinal)` and `destroySundials`.
 `docs/dev/solver.md` has all of it; what matters on almost every change:
 
-* **Steady solves have three tests** — `SteadyStateTest = "NewtonStep"` (the
-  default, MaNTA's own loop on IDA's corrector test), `"Residual"` (KINSOL) and
-  `"Objective"` (the named objectives' algebraic error). A steady solve can be
+* **Steady solves have four tests** — `SteadyStateTest = "NewtonStep"` (the
+  default, MaNTA's own loop on IDA's corrector test), `"Residual"` (KINSOL),
+  `"Objective"` (the named objectives' algebraic error) and `"FluxBalance"` (the
+  flux the source needs against the flux the case gives, at every face). A steady solve can be
   taken in slices, and a sliced solve resumes bit for bit.
 * **The Jacobian is never assembled.** IDA gets a custom `SUNLinearSolver` and a
   deliberately empty `SUNMatrix`. `residual` does not write the Dirichlet

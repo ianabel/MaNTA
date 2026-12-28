@@ -95,23 +95,17 @@ Raised 2026-09-30, when the build stopped writing into the source tree.
   or goes, and docs/_build/ leaves .gitignore.
 
 
-Revisit a better error measure for the discretisation.
-Raised 2026-11-06; the last attempt stalled on a choice rather than a defect.
+Use the flux balance as the discretisation's error measure.
+Raised 2026-11-06 as "a better error measure"; the quantity was settled as the
+flux on 2026-12-28, and measured (docs/running.rst, "Stopping on the flux
+balance").
 
-  The run has no calibrated measure of its own discretisation error. The
-  modal-decay sensor ranks cells and degrees but is not an error;
-  ||u* - u_h|| under-predicts the true error by up to 250x on Shestakov, worse
-  with resolution, and a ladder's two-level difference over-predicts by up to
-  12x (PERFORMANCE.md, "Why the tolerance is not chosen automatically"; commit
-  9be3e48). The dual-weighted estimate is calibrated, but only for a named
-  objective.
-
-  What blocked the last attempt was a choice of error, not an implementation:
-  for steady-state diffusion the error in q drives the error in u, so which
-  quantity the measure is taken on -- u, q, the flux, or a norm coupling them --
-  had to be settled first and was not. Settle that before writing code; the
-  answer serves whatever the measure then drives (a tolerance, mesh grading,
-  the degree).
+  SteadyStateTest = "FluxBalance" stops a solve on it and MeasureFluxBalance
+  reports it. Nothing else reads it yet. It could drive mesh grading or the
+  degree, which use the modal-decay sensor -- a ranking, not an error -- and
+  the test is refused under the adaptation drivers and the ladders because
+  they have no meaning for MeshLimited. It is measured at the faces and says
+  nothing of u where transport is weak.
 
 
 g++-14.2.0 miscompiled this tree at -O3 -flto -march=native. Root cause not found.
