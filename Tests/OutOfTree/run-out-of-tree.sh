@@ -41,6 +41,16 @@ ${CXX:-c++} -shared -fPIC $(pkg-config --cflags manta) MyCase.cpp -o libmycase.s
 grep -q "^Done" run.log || { cat run.log; echo "the plugin run did not finish" >&2; exit 1; }
 test -s plugin.nc
 
+# MyCase.cpp reaches only some of the headers, and a header left out of the
+# install shows up only in whatever includes it.
+echo "== every installed header compiles on its own"
+for header in "$prefix"/include/manta/*.hpp; do
+  printf '#include <Eigen/Core>\n#include <Eigen/Dense>\n#include <manta/%s>\n' "$(basename "$header")" > header.cpp
+  # shellcheck disable=SC2046
+  ${CXX:-c++} -fsyntax-only $(pkg-config --cflags manta) header.cpp ||
+    { echo "$(basename "$header") does not compile from the install" >&2; exit 1; }
+done
+
 echo "== a Python case, through pip install . and the manta command"
 rm -rf "$work/venv" "$work/python"
 "${PYTHON:-python3}" -m venv "$work/venv"
