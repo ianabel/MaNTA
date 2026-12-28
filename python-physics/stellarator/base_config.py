@@ -461,6 +461,14 @@ def stage_count(entry):
     return len(entry) if isinstance(entry, list) else None
 
 
+def split_run(spec):
+    """split_name for a finished run: (name, k), k the last stage where spec
+    gives none, and None for an entry without stages."""
+    name, index = split_name(spec)
+    n_stages = stage_count(all_configs().get(name))
+    return name, n_stages - 1 if index is None and n_stages else index
+
+
 # the study's runs: a file of their own, found by path (see the docstring)
 DEFAULT_CONFIGS = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "paper", "configs.py"

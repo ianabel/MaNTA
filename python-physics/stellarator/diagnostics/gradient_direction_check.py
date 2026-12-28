@@ -36,7 +36,10 @@ for the ramp twice. The low run's restart file
 Results go to <out>_<na>_<nx>_<nt>_<nz>.npz (one per resolution, reused if
 present unless --recompute), the MaNTA output beside them, and <out>.json.
 --tex writes the comparison as a LaTeX table as well, in the style of
-paper/sources_table.py; with both .npz files present that takes seconds:
+paper/sources_table.py, with the starting objective as the energy confinement
+time tau_E = W / P_aux (the gradients are still those of G, the aux power the
+optimiser sees). With both .npz files present that takes seconds, plus
+rebuilding the starting equilibrium if they predate the W0 it needs:
 
     python diagnostics/gradient_direction_check.py --tex tables/graddir.tex
 """
@@ -63,6 +66,58 @@ INITIAL_TRUST_RATIO = 0.1
 def parse_res(text):
     na, nx, nt, nz = (int(v) for v in text.split(","))
     return na, nx, nt, nz
+
+
+def held_energy(params, vp, rho_upper):
+    """The energy the heating scalar holds, int (3/2) n T V' drho in MJ m^-3
+    for vp = V' / V: volume-averaged as HeatingPower's G [MW m^-3] is, so
+    W / G is tau_E in seconds."""
+    from sources import SourceScalar, scalar_index
+    from stellarator_multichannel import StellaratorTransport
+
+    x, w = np.polynomial.legendre.leggauss(64)
+    x, w = 0.5 * rho_upper * (x + 1.0), 0.5 * rho_upper * w
+    s = scalar_index(SourceScalar.HeatingPower, params)
+    target = np.asarray(StellaratorTransport.scalar_target(params, s, x, vp))
+    return float(w @ target) * params.constants.n0 * params.constants.T0 * 1e-6
+
+
+def starting_held_energy(cfg):
+    """held_energy at the starting point without a MaNTA solve, for an .npz
+    written before W0 was kept in it. Neither the equilibrium nor the target
+    depends on the yancc resolution."""
+    import interpax
+    import jax.numpy as jnp
+    from desc.grid import LinearGrid
+    from desc.profiles import SplineProfile
+
+    import aux_setup
+    from config import (
+        StellaratorConfig,
+        StellaratorParams,
+        field_norm_from_eq,
+        normalization_args,
+    )
+
+    rho_upper = cfg["grid"]["rho_upper"]
+    _, points = aux_setup.grid(cfg)
+    rho = jnp.concatenate([jnp.zeros(1), jnp.array(points), jnp.ones(1)])
+    eqs, _ = aux_setup.starting_equilibrium(
+        cfg, SplineProfile(jnp.zeros_like(rho), rho), from_family=False
+    )
+    eq = aux_setup.optimiser_start(eqs[0], cfg, points)
+    params = StellaratorParams(
+        StellaratorConfig(rhoUpper=rho_upper, **aux_setup.stellarator_config(cfg)),
+        **normalization_args({"n0": cfg["n0_norm"], **field_norm_from_eq(eqs[0])}),
+    )
+    grid = LinearGrid(
+        rho=np.asarray(points), M=eq.M_grid, N=eq.N_grid, NFP=eq.NFP
+    )
+    V_r = grid.compress(eq.compute("V_r(r)", grid=grid)["V_r(r)"])
+    vp = interpax.Akima1DInterpolator(
+        jnp.array(points), V_r / eq.compute("V")["V"], check=False
+    )
+    return held_energy(params, vp, rho_upper)
 
 
 def jacobian_at(res, cfg, name, start=None):
@@ -165,7 +220,11 @@ def jacobian_at(res, cfg, name, start=None):
         if not bool(st.run()):
             raise RuntimeError(f"MaNTA from {start} did not converge at {res}")
     G0 = float(np.ravel(st.G()[0])[0])
-    print(f"initial aux power at {res}: G = {G0:.6e}", flush=True)
+    W0 = held_energy(st.params, st.vp_interp, rho_upper)
+    print(
+        f"initial aux power at {res}: G = {G0:.6e}, tau_E = {W0 / G0:.6e} s",
+        flush=True,
+    )
 
     config = normalized(
         {
@@ -300,6 +359,7 @@ def jacobian_at(res, cfg, name, start=None):
         J=J,
         x_scale=np.asarray(x_scale),
         G0=np.array(G0),
+        W0=np.array(W0),
         G=np.array(G_seen[-1:]),
         manta_rows=np.array(terms[-1].dim_f),
         x0=np.asarray(x0),
@@ -387,6 +447,8 @@ def compare(lo, hi):
         "norm_ratio_low_over_high": float(np.linalg.norm(d_lo) / np.linalg.norm(d_hi)),
     }
     out["G0"] = {"low": float(lo["G0"]), "high": float(hi["G0"])}
+    # W / P_aux [s]
+    out["tau_E"] = {k: float(r["W0"] / r["G0"]) for k, r in (("low", lo), ("high", hi))}
     return out
 
 
@@ -404,7 +466,7 @@ def latex(cmp, low, high, caption, label):
         m, e = f"{v:.2e}".split("e")
         return rf"${float(m):.3g}\times10^{{{int(e)}}}$"
 
-    G = cmp["G0"]
+    tau = cmp["tau_E"]
     g_m, g_f = cmp["gradient_manta_term"], cmp["gradient_full"]
     lines = [
         r"\begin{table}",
@@ -415,8 +477,8 @@ def latex(cmp, low, high, caption, label):
         r"    \hline",
         r"    & Low & High & \multicolumn{2}{c}{Low vs high} \\",
         r"    \hline",
-        rf"    Initial $G$ (aux power) & {num(G['low'])} & {num(G['high'])} & "
-        rf"\multicolumn{{2}}{{c}}{{{100 * (G['low'] / G['high'] - 1):+.1f}\%}} \\",
+        rf"    Initial $\tau_E = W/P_\mathrm{{aux}}$ (s) & {num(tau['low'])} & {num(tau['high'])} & "
+        rf"\multicolumn{{2}}{{c}}{{{100 * (tau['low'] / tau['high'] - 1):+.1f}\%}} \\",
         r"    \hline",
         r"    \multicolumn{5}{l}{\emph{Scaled gradient}} \\",
         r"    & $\cos$ & $|g_\mathrm{lo}|/|g_\mathrm{hi}|$ & \multicolumn{2}{c}{Descent for high} \\",
@@ -519,9 +581,18 @@ def main():
     ):
         sys.exit("x0 or x_scale differs between the resolutions: not the same point")
 
+    if "W0" not in lo or "W0" not in hi:
+        W0 = starting_held_energy(cfg)
+        for r in (lo, hi):
+            r.setdefault("W0", np.array(W0))
+
     cmp = compare(lo, hi)
     print(f"\n{CONFIG}, aux power, {lo['J'].shape[1]} free parameters")
     print(f"  initial G: low {cmp['G0']['low']:.6e}  high {cmp['G0']['high']:.6e}")
+    print(
+        f"  initial tau_E = W / P_aux [s]: low {cmp['tau_E']['low']:.6e}  "
+        f"high {cmp['tau_E']['high']:.6e}"
+    )
     for part in ("manta_term", "full"):
         g = cmp[f"gradient_{part}"]
         print(

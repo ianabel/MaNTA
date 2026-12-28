@@ -1,9 +1,10 @@
 #!/usr/bin/env python
-"""A LaTeX table of desc-optimize.py runs' sources: for each run, the content
-its source scalars hold fixed (the stored energy, and with the density
-evolving the particle content) as a header row, then the heating power --
-in bold -- and the particle source at the start and at the end of the
-optimisation.
+"""A LaTeX table of desc-optimize.py runs' objective and sources: for each run,
+the content its source scalars hold fixed (the stored energy, and with the
+density evolving the particle content), then the source strengths -- the
+heating power, which is what is optimised, in bold -- and the energy
+confinement time tau_E = W / P_aux they give, at the start and at the end of
+the optimisation.
 
     python sources_table.py eq_aux_high_col=A eq_aux_low_col=B \\
         --out tables/sources.tex
@@ -11,8 +12,9 @@ optimisation.
 
 Each run is CONFIG[:STAGE][=LABEL], a configuration of the configs file
 (--configs, default paper/configs.py); the label (default the name) heads
-its block, and the stage (default the last) is only the configuration whose
-physics is read -- every stage of a run writes the same files. --run-dir is
+its block, and the stage (default the last) is the configuration whose
+physics is read, its targets setting W and so tau_E -- every stage of a run
+writes the same files. --run-dir is
 where the runs' outputs are (default here), once for all or once per run.
 
 Where the values come from:
@@ -24,7 +26,9 @@ Where the values come from:
   keeps from its first solve; for a run made before it did, the initial
   solve is redone here, on the equilibrium the optimiser started from
   (aux_setup.optimiser_start, as compare_itg_gb.py does) -- one MaNTA solve
-  per run, so run it where the runs ran. --no-recompute leaves them out;
+  per run, so run it where the runs ran. --no-recompute leaves them out.
+  Both ends are read with the one stage's targets, so a run whose stages
+  change them (eq_random*) gets a wrong initial W and tau_E;
 * totals: a height h is the peak of a Gaussian source density, so the total
   is h ref * int shape(rho) V_r(rho) drho over that equilibrium (the first
   member of the family, prepared, or the last), ref being the physical value
@@ -34,7 +38,14 @@ Where the values come from:
 * the set content: the target profile the scalar constraint holds (the
   scalar's target, StellaratorTransport.scalar_target) integrated over the
   start's volume: W = int (3/2) n T dV summed over ions and electrons, in MJ, and
-  N = int n dV, the particle content.
+  N = int n dV, the particle content. Without evolveDensity only the ions are
+  transported, and W is their energy alone;
+* tau_E: W / P_aux, the aux_power objective as a time. The scalar holds the
+  target profile, not the energy in MJ, so each W is over its own
+  equilibrium's volume, as each P_aux is; the table's W column is the start's.
+  P_aux is the driven heating only: alpha heating is not in it, so this is
+  longer than W / (P_aux + P_alpha), and it has no meaning (printed --) for
+  P_aux <= 0, a plasma past ignition.
 
 Prints every number as well, so the table can be checked against the logs.
 """
@@ -65,7 +76,11 @@ p.add_argument(
     action="store_true",
     help="leave out the initial values of a run without an _initial.nc",
 )
-p.add_argument("--caption", default="Source powers before and after optimisation.")
+p.add_argument(
+    "--caption",
+    default="Source strengths and energy confinement time "
+    r"$\tau_E = W/P_\mathrm{aux}$ before and after optimisation.",
+)
 p.add_argument("--label", default="tab:sources")
 args = p.parse_args()
 
@@ -97,12 +112,12 @@ from stellarator_multichannel import StellaratorTransport  # noqa: E402
 
 N_QUAD = 64  # Gauss-Legendre points for the radial integrals
 
-HEAT = {"Ion": "NBI, ions", "Electron": "ECH, electrons"}
+HEAT = {"Ion": "ions", "Electron": "electrons"}
 
 
 def parse_run(arg):
     spec, _, label = arg.partition("=")
-    name, index = base_config.split_name(spec)
+    name, index = base_config.split_run(spec)
     return name, index, label or spec
 
 
@@ -198,14 +213,16 @@ def run_table(name, index, label, run_dir):
     x, w = quadrature(rho_upper)
     Vr = {"initial": volume_derivative(eq_start, x), "final": volume_derivative(eq_final, x)}
 
-    # the set contents, on the start's volume
-    vr_interp = interpax.Akima1DInterpolator(x, Vr["initial"], check=False)
+    # the set contents, on each equilibrium's volume; in n0 T0 m^3, or n0 m^3
     content = {}
-    for s, kind in enumerate(kinds):
-        integrand = np.asarray(
-            StellaratorTransport.scalar_target(params, s, x, lambda r: vr_interp(r))
-        )
-        content[kind] = float(w @ integrand)  # in n0 T0 m^3, or n0 m^3
+    for when, vr in Vr.items():
+        vr_interp = interpax.Akima1DInterpolator(x, vr, check=False)
+        content[when] = {
+            kind: float(
+                w @ np.asarray(StellaratorTransport.scalar_target(params, s, x, vr_interp))
+            )
+            for s, kind in enumerate(kinds)
+        }
 
     values = {"final": last_scalars(final_file)}
     if os.path.exists(initial_file):
@@ -232,13 +249,24 @@ def run_table(name, index, label, run_dir):
             totals[when] = h * ref[units] * float(w @ (shape * Vr[when]))
         rows.append((kind, totals))
 
-    W = content.get(SourceScalar.HeatingPower)
-    N = content.get(SourceScalar.ParticleSourceHeight)
+    c = params.constants
+    W_MJ = {
+        when: held[SourceScalar.HeatingPower] * c.n0 * c.T0 * 1e-6
+        for when, held in content.items()
+    }
+    tau = {}
+    for when, P in dict(rows)[SourceScalar.HeatingPower].items():
+        if P > 0:
+            tau[when] = W_MJ[when] * 1e6 / P
+        else:
+            print(f"{label}: {when} P_aux = {P / 1e6:.3g} MW, so no W / P_aux")
+    N = content["initial"].get(SourceScalar.ParticleSourceHeight)
     return {
         "label": label,
         "heating": st_config["HeatingChannel"],
-        "W_MJ": None if W is None else W * params.constants.n0 * params.constants.T0 * 1e-6,
-        "N": None if N is None else N * params.constants.n0,
+        "W_MJ": W_MJ,
+        "tau": tau,
+        "N": None if N is None else N * c.n0,
         "rows": rows,
     }
 
@@ -259,17 +287,18 @@ def latex(blocks):
         r"  \begin{center}",
         r"\def~{\hphantom{0}}",
         r"  \begin{tabular}{lcclccc}",
-        r"    Config & Stored energy (MJ) & $N$ ($10^{20}$) & Source & Initial & Final & Change \\",
+        r"    Config & Stored energy (MJ) & $N$ ($10^{20}$) & Quantity & Initial & Final & Change \\",
         r"    \hline",
     ]
     for i, b in enumerate(blocks):
         # the run's label and set content on its first row only
         head = [
             rf"\emph{{{b['label']}}}",
-            "--" if b["W_MJ"] is None else f"{b['W_MJ']:.3g}",
-            "--" if b["N"] is None else f"{b['N'] / 1e20:.3g}",
+            fmt(b["W_MJ"]["initial"], 1.0),
+            fmt(b["N"], 1e20),
         ]
-        for j, (kind, t) in enumerate(b["rows"]):
+        rows = []
+        for kind, t in b["rows"]:
             if kind == SourceScalar.HeatingPower:
                 cells = [
                     rf"Heating power ({HEAT[b['heating']]}, MW)",
@@ -285,6 +314,17 @@ def latex(blocks):
                     fmt(t.get("final"), 1e20),
                     change(t),
                 ]
+            rows.append(cells)
+        tau = b["tau"]
+        rows.append(
+            [
+                r"$\tau_E$ (s)",
+                fmt(tau.get("initial"), 1.0),
+                fmt(tau.get("final"), 1.0),
+                change(tau),
+            ]
+        )
+        for j, cells in enumerate(rows):
             lead = head if j == 0 else ["", "", ""]
             lines.append("     " + " & ".join(lead + cells) + r" \\")
         if i < len(blocks) - 1:
@@ -309,8 +349,10 @@ if not blocks:
 
 for b in blocks:
     print(f"\n{b['label']}:")
-    if b["W_MJ"] is not None:
-        print(f"  set stored energy W = {b['W_MJ']:.6g} MJ")
+    print(
+        f"  set stored energy W = {b['W_MJ']['initial']:.6g} MJ on the start's "
+        f"volume, {b['W_MJ']['final']:.6g} MJ on the final one's"
+    )
     if b["N"] is not None:
         print(f"  set particle content N = {b['N']:.6g}")
     for kind, t in b["rows"]:
@@ -320,6 +362,11 @@ for b in blocks:
             f"final {fmt(t.get('final'), scale):>8s} {unit}  "
             f"change {change(t).replace(chr(92), '')}"
         )
+    print(
+        f"  {'tau_E = W / P_aux':22s} initial {fmt(b['tau'].get('initial'), 1.0):>8s}  "
+        f"final {fmt(b['tau'].get('final'), 1.0):>8s} s  "
+        f"change {change(b['tau']).replace(chr(92), '')}"
+    )
 
 table = latex(blocks)
 if args.out:
