@@ -231,6 +231,7 @@ set(MANTA_INSTALL_HEADERS
   FieldModelSpec.hpp
   GeometryPlan.hpp
   Logging.hpp
+  ModelOutput.hpp
   NetCDFIO.hpp
   PhysicsCases.hpp
   Postprocessing.hpp
