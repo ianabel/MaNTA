@@ -162,5 +162,5 @@ def test_without_the_key_there_is_no_discretisation_entry(tmp_path):
 )
 def test_it_is_refused_without_what_it_needs(tmp_path, overrides):
     runner = MaNTA.Runner(ManufacturedNonlinear())
-    with pytest.raises(ValueError, match="EstimateDiscretisationError"):
+    with pytest.raises(RuntimeError, match="EstimateDiscretisationError"):
         runner.configure(config(tmp_path, **overrides))
