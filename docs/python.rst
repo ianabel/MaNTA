@@ -70,7 +70,7 @@ Module contents
        "OutputFilename": "run1",
    })
    runner.run(1.0)                          # integrate to t = 1
-   sol = runner.getSolution()
+   u = runner.getSolution(0, None)          # variable 0, at the basis nodes
 
 .. list-table::
    :header-rows: 1
@@ -81,7 +81,7 @@ Module contents
    * - ``configure(dict)``
      - Builds a **fresh** solver and applies the settings. The keys are the ones
        a config file uses — both read one schema; see :ref:`config-divergences`
-       for the two deliberate exceptions.
+       for the few deliberate exceptions.
    * - ``run(tFinal)``
      - Integrates to ``tFinal``.
    * - ``run()``
@@ -89,9 +89,12 @@ Module contents
    * - ``run_ss()``
      - Solves for the steady state with ``SteadyStateSolver`` (pseudo-transient
        continuation by default), stopping on ``SteadyStateTest``.
-   * - ``getSolution()``
-     - The solution fields.
-   * - ``getPostprocessedSolution()``
+   * - ``getSolution(var, points)``
+     - Variable ``var`` at the positions ``points``, or at the basis nodes if
+       ``points`` is ``None``. Both arguments are required.
+   * - ``getDerivative(var, points)``
+     - The same for its gradient unknown :math:`q`.
+   * - ``getPostprocessedSolution(var, points)``
      - The same, with :math:`u^\star` in place of :math:`u`.
    * - ``G()``
      - The objective value, without gradients: under ``Superconvergent`` the
@@ -117,8 +120,7 @@ Module contents
 
 ``configure`` building a fresh solver each time is load-bearing rather than
 incidental: it is what makes ``Runner`` the only route that supports repeated
-configure/run cycles in one process, and it sidesteps the second-integration
-failure described in :doc:`running`. An optimisation driver that loops over
+configure/run cycles in one process. An optimisation driver that loops over
 ``configure`` → ``run`` → ``getAdjointGradients`` is on the supported path.
 
 .. note::
@@ -251,7 +253,7 @@ names as the C++ interface described in :doc:`physics_interface`:
        def UpperBoundary(self, i, t): return 0.0
 
        def SigmaFn(self, i, state, x, t):
-           return self.kappa * state["Derivative"][i]
+           return self.kappa * state.q[i]
 
        def Sources(self, i, state, x, t):
            return 0.0
@@ -284,9 +286,9 @@ class scope and passes a spec instead:
 
    manta.TransportSystem.__init__(self, manta.numbered_spec(nVars, nAux=1))
 
-``SigmaFn`` and ``Sources`` are required, and so are ``LowerBoundary`` and
-``UpperBoundary`` — this said "only ``SigmaFn`` and ``Sources``" until a case
-that took it literally was tried. A case that omits the boundary hooks has
+``SigmaFn`` and ``Sources`` are required, as are ``InitialValue`` and
+``InitialDerivative``, and so are ``LowerBoundary`` and ``UpperBoundary`` —
+this said "only ``SigmaFn`` and ``Sources``" until a case that took it literally was tried. A case that omits the boundary hooks has
 nowhere to get its boundary values from and is rejected when the solver first
 asks for one, naming the hook it wants. (The base-class defaults exist for two
 narrower situations: a restart, which recovers the values from the stored
@@ -375,6 +377,12 @@ A pointwise ``State`` is an object with named fields:
      - the auxiliary variables
    * - ``s.scalars``
      - the global scalars
+   * - ``s.udot``
+     - :math:`\partial_t u`, for ``Sources`` only: zero unless some variable is
+       declared with ``source_reads_time_derivatives=True``
+   * - ``s.geom``
+     - the geometry of an attached field or equilibrium model
+       (:doc:`field_coupling`)
 
 Each is indexable by position or by the name the case declared, and converts to
 a numpy array:
@@ -401,7 +409,8 @@ call — once per point, per hook.
    There is deliberately no way to construct one from Python.
 
 ``GlobalState`` — the batched form — is still a dict of ``(nPoints, nVars)``
-arrays keyed the old way. That is what the vectorised and JAX paths actually
+arrays keyed the old way, with ``"VariableDot"`` and ``"Geometry"`` beside the
+original five. That is what the vectorised and JAX paths actually
 want, and the keys stay because a 2-D array of every point is a different
 object from a view of one point.
 
@@ -468,7 +477,8 @@ A subclass that declares scalars implements:
            list of nScalars GlobalState dicts)   # d G_s / d state_dot
    dSources_dScalars(s, state, x, t)  -> vector of length nScalars
 
-These are now the **same** signatures as the C++ hooks, argument for argument.
+``ScalarG``, ``ScalarGPrime`` and ``dSources_dScalars`` take the same arguments as
+the C++ hooks, in the same order; the last two return what C++ fills by reference.
 They used to differ, because the C++ side took ``DGSoln``, a ``std::function``
 test function and an ``Interval``, none of which have a Python representation --
 so the trampoline was a translation layer between two interfaces that had to be
@@ -519,9 +529,10 @@ JAX
 `equinox <https://github.com/patrick-kidger/equinox>`_ modules, so a physics
 case can be written as JAX functions and have its derivatives supplied by
 ``jax.grad`` rather than by hand. The adapters ``MaNTA_Decorator`` and
-``Physics_Decorator`` handle the conversion. Such a case is a *vectorised*
-subclass in the sense above: it overrides ``ComputePhysics`` and
-``ComputePhysicsDerivatives`` and is called once per batch.
+``Physics_Decorator`` handle the conversion. A ``VectorizedTransportSystem`` is a
+*vectorised* subclass in the sense above: it overrides ``ComputePhysics`` and
+``ComputePhysicsDerivatives`` and is called once per batch. A
+``JAXTransportSystem`` is pointwise.
 
 It is the only part of the package that needs JAX, so it is an optional extra
 rather than a dependency — ``import manta`` stays numpy-only::

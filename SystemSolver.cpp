@@ -1637,7 +1637,7 @@ void SystemSolver::initialiseMatrices()
     // The postprocessed u* is reported in every output, so the reconstruction is
     // built whether or not the superconvergent residual is switched on. k = 0 is
     // the exception: the degree-0 NodalBasis returns from its constructor before
-    // building Vandermonde or BarycentricWeights (Basis.hpp:369-377), so it
+    // building Vandermonde or BarycentricWeights (Basis.hpp), so it
     // cannot be evaluated off-node and there is nothing to reconstruct.
     //
     // Not on the discretisation estimate's enriched solver (massFromHook off),
@@ -5457,7 +5457,7 @@ void SystemSolver::assembleAdjointOperator(PhysicsDerivatives &src)
     // indexing by i would make it parallelisable -- but this runs once per
     // adjoint solve, at the end of a run or when one is asked for, against
     // updateMatricesForJacSolve's once per Newton iteration, so it has never
-    // been where the time is. Measured breakdown is in TODO.
+    // been where the time is.
     for (unsigned int i = 0; i < nCells; i++)
     {
         Eigen::MatrixXd NLq(nVars * (k + 1), nVars * (k + 1));
@@ -6904,15 +6904,14 @@ void SystemSolver::accumulateAdjointGradients(Index gIndex, AdjointParameterDeri
                 // Boundary conditions
                 // p = g_D in this case, so the derivatives are just the basis functions
                 //
-                // "in this case" is load bearing, and is enforced. This term is the
-                // derivative of a *Dirichlet* datum, which reaches the residual
-                // through RF_cellwise in the cell rows. A Neumann or Mixed datum
-                // reaches it through L_global in the lambda row instead, and F_p has
-                // no lambda rows at all -- it is 3*nVars*(k+1) + nAux*(k+1) tall. So
-                // a boundary parameter on such an end would be handed a
-                // Dirichlet-shaped derivative and return a plausible wrong gradient
-                // with a perfectly good G, which is the failure mode this file's
-                // dSigma/dPhi comment records. Refuse it instead.
+                // "in this case" is load bearing. This term is the derivative of a
+                // *Dirichlet* datum, which reaches the residual through RF_cellwise
+                // in the cell rows. A Neumann or Mixed datum, and a general end's,
+                // reaches it in the lambda row instead, and F_p has no lambda rows
+                // at all -- it is 3*nVars*(k+1) + nAux*(k+1) tall. Handed this
+                // Dirichlet-shaped derivative, such an end would return a plausible
+                // wrong gradient with a perfectly good G; its term is boundaryRowDp's,
+                // paired with adjoint_lambdas below.
                 //
                 // A boundary parameter is one number whatever spatialParameters
                 // says, so it fills column 0: with spatial parameters its gradient

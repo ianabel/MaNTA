@@ -21,7 +21,7 @@ whose constructor inserts a factory. Consequences:
 **A case declares itself as data.** `TransportSystem`'s only constructor takes a
 `SystemSpec` (`SystemSpec.hpp`): the variables, scalars and aux variables with
 their names, descriptions, units, per-end `BoundaryCondition` and the differential
-flag. `nVars`/`nScalars`/`nAux` are `const` and derived from it; the spec is
+flag, and the derived outputs it asks to have written. `nVars`/`nScalars`/`nAux` are `const` and derived from it; the spec is
 validated in the constructor, so a part-built case cannot exist.
 
 **There are five boundary kinds, and the solver mostly asks two booleans.**
@@ -39,7 +39,7 @@ through one path. Three properties are load-bearing and easy to lose:
 * **Neumann *is* `b = 1`, bit for bit.** `zeroFlux` is `d = 1`. That equivalence
   is what licensed reimplementing the flag, and it was checked by building the
   previous binary and diffing the netCDF output byte for byte, because the
-  regression suite compares at 1e-2 and no config sets `zeroFlux` at all.
+  regression suite compares at 5e-3 and no config sets `zeroFlux` at all.
 * **Dirichlet is *not* `a = 1`.** It is an identically zero trace row *and*
   column with the datum substituted into the cell rows; `a = 1` is a weakly
   imposed Dirichlet. `validate()` refuses `b = d = 0` for that reason.
@@ -67,8 +67,10 @@ builds twice for this). The residual reads only the *diagonal* per-variable
 blocks of `Csigma`/`Cq`/`H`, which is why coupled rows cannot live in the static
 matrices: the off-diagonal entries would reach the Jacobian and not the
 residual. `checkBoundaryRows` refuses an end whose trace system is singular in
-the `tau -> infinity` limit. The adjoint refuses a general end
-(`assembleAdjointOperator`) until it transposes the rows.
+the `tau -> infinity` limit. The adjoint transposes the rows:
+`assembleAdjointOperator` applies them afresh through `addBoundaryRowJacobian`,
+into the adjoint's own `CG` and `adjoint_H_cellwise`, because the forward copies
+may hold another state's.
 
 `docs/physics_interface.rst` has the stability constraint on the signs of `a` and
 `b`, which is a real restriction rather than advice: the wrong pairing is
@@ -96,8 +98,8 @@ vector (`s.u()`), which is what the autodiff layer builds its RealVectors from.
 
 **Every physics hook exists in two forms**: pointwise (`SigmaFn(i, State, x, t)`)
 and batched (`SigmaFn(i, GlobalState, positions, t)`). The batched defaults in
-`TransportSystem.hpp` are serial loops over the pointwise version, several under
-`#pragma omp parallel for`; a case may override either level.
+`TransportSystem.hpp` are serial loops over the pointwise version, under
+`MANTA_OPENMP` too; a case may override either level.
 
 **The solver tells a case where it will evaluate it, and the list has to stay
 complete.** `SystemSolver::evaluationPlan()` builds an `EvaluationPlan`
@@ -127,7 +129,8 @@ moves turns every rerun into a spurious regrid.
 **A plan at other points on an instance that already has one is a regrid, and
 the case decides whether it survives one.** Other points, not merely a plan that
 is not `==`: `EvaluationPlan::evaluatesAtTheSamePointsAs` compares the grid, the
-degree, the Superconvergent flag and the distinct point sets. The plan's `steady`
+degree, the Superconvergent flag and the distinct point sets, leaving out the
+`Output` site's: the output grid is not where anything is solved. The plan's `steady`
 flag is the reason. A Runner arms a steady solve only when `run_ss()` or
 `start_steady()` is called, unless `SteadyStateTolerance` is configured, so
 `configure()` checks a time march's plan against the steady one the last solve
@@ -175,4 +178,5 @@ forgotten.** Every function in `ParallelFill.hpp` that chooses a level takes it 
 *before* `deliverEvaluationPlan`, so a new route to a level that forgets the cap
 throws instead of handing the case a batch it was promised it would not get.
 Keep that check ahead of the delivery. The discretisation estimate's batch at the
-enriched nodes is larger than the residual's, and goes through the same check.
+enriched nodes is larger than the residual's and not a recurring one, so
+`initialize()` checks it separately, in the same place.

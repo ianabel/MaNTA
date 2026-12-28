@@ -23,8 +23,8 @@ so. That description is a ``SystemSpec``:
                                          BoundaryKind::Neumann,
                                          BoundaryKind::Dirichlet},
                                         {"T", "temperature", "eV"}},
-                          .aux     = {{"phi", "electrostatic potential", "V"}},
-                          .scalars = {{"I", "plasma current", "A", /*differential=*/true}}})
+                          .scalars = {{"I", "plasma current", "A", /*differential=*/true}},
+                          .aux     = {{"phi", "electrostatic potential", "V"}}})
    {
        // config parsing only
    }
@@ -137,8 +137,7 @@ Derive from ``TransportSystem``. The pure virtuals you must implement:
    * - ``InitialValue(i, x)``, ``InitialDerivative(i, x)``
      - The initial condition and its :math:`x` derivative.
 
-One more is **optional**, and is the only hook with a default rather than a pure
-virtual:
+One more is **optional**, with a default rather than a pure virtual:
 
 .. list-table::
    :header-rows: 1
@@ -314,7 +313,8 @@ trace machinery does not carry.
 is needed for the same reason every other geometry derivative is: left
 unwritten it is zero, which costs Newton iterations rather than correctness.
 Under ``GeometryDerivatives::Differenced`` the solver differences
-``BoundaryValue`` for itself.
+``BoundaryValue`` for itself. The flag and the three hooks are C++ only: they
+are not bound to Python.
 
 .. note::
 
@@ -452,15 +452,13 @@ homogeneous flux condition is unambiguous, but a nonzero :math:`c` with
    A **pure** flux condition (:math:`b = 0`) can leave the boundary gradient only
    weakly determined when the flux degenerates. Where
    :math:`\hat\sigma \sim q^3`, the sole constraint on :math:`q` at that boundary
-   vanishes along with :math:`q` itself, and the corrector can stop converging at
-   some resolutions and not others; ``ANALYSIS.md`` §8 measures this. A small
+   vanishes along with :math:`q` itself, and the corrector may struggle there;
+   ``ANALYSIS.md`` §8 measured it failing at some resolutions, which converge now. A small
    :math:`b` alongside :math:`d` restores a non-vanishing derivative in the row
    while :math:`d` still pins the flux, which is the case such a problem wants.
 
-   An adjoint **boundary parameter** is refused on a non-Dirichlet end. Only a
-   Dirichlet datum has a derivative in ``F_p``, which has no trace rows; a mixed
-   or Neumann datum enters through ``L_global`` in the trace row instead. The run
-   throws rather than returning a plausible wrong gradient.
+   The datum of an end of any kind can be an adjoint **boundary parameter**; see
+   :ref:`adjoint-boundary-parameters`.
 
 .. _general-boundaries:
 
@@ -536,7 +534,8 @@ is the flux row ``out[0] = exp(face.u(0)) * face.q(0) - g``, with derivatives
 ``out.q(0, 0) = exp(face.u(0))``.
 
 An error in ``dBoundaryRows`` slows Newton's convergence and does not change
-the answer. ``dBoundaryRows_dt`` is the rows' explicit time derivative at a
+the answer, except in an adjoint, which transposes it: there it is a wrong
+gradient. ``dBoundaryRows_dt`` is the rows' explicit time derivative at a
 fixed face state; the solver needs it for a consistent initial condition, and
 warns when the residual's own time difference disagrees with it.
 
@@ -873,7 +872,8 @@ function of the transport state alone.
 
 There is deliberately no hook for :math:`\partial q/\partial g` or for the trace
 rows. :math:`q = \partial_x u` is a definition rather than a physical relation,
-and a geometry-dependent boundary condition is out of scope.
+and a boundary datum that reads the geometry has a hook of its own,
+``dBoundaryValue_dGeometry``, which reaches the cell rows of a Dirichlet end.
 
 The three hooks are **pointwise only**. ``dSigma`` and ``dSources``, the batched
 wrappers below, loop over ``GlobalDerivativeArray``'s ``Variable``/``Derivative``/
@@ -1053,6 +1053,15 @@ The kinds, for :math:`N` cells at degree :math:`k`:
      - pointwise ``InitialValue``, ``InitialDerivative``, ``InitialAuxValue``
      - :math:`30N` Gauss points
      - once per run, on a cold start only; :math:`k+1` visits per point
+   * - ``BoundaryRows``
+     - ``BoundaryRows``, ``dBoundaryRows``, ``dBoundaryRows_dt``
+     - each end with a row the hook supplies
+     - only with such a row: per residual, per Jacobian build, and twice at the
+       start of a run
+   * - ``Output``
+     - ``ComputeOutputs``
+     - the ``OutputPoints`` points of the output grid
+     - only with declared outputs and ``WriteOutput``: once per written slice
    * - ``MassMatrix``
      - pointwise ``aFn``
      - :math:`30N` Gauss points
@@ -1060,7 +1069,7 @@ The kinds, for :math:`N` cells at degree :math:`k`:
 
 Five cells at :math:`k = 4` therefore hand ``ComputePhysics`` batches of 25
 points, and ``ComputePhysicsDerivatives`` batches of 25 — plus 10 with a Diffusive
-tau, and 35 for the discretisation estimate. With ``Superconvergent`` every
+tau and ``TauKappa = "Face"``, and 35 for the discretisation estimate. With ``Superconvergent`` every
 batch at the cells' physics nodes becomes 30, the initial condition's included,
 since it samples where the residual does, and the estimate's 40. ``plan.batchSizes(entry)`` lists the
 distinct shapes of an entry; ``plan.points(kind)`` the abscissae of a kind.
@@ -1072,7 +1081,8 @@ is at a point set it announced for that entry, and ``EvaluationPlanTests.cpp``
 records what a case is actually handed across the solver's configurations and
 fails on any call outside the plan. A case that wants to be told rather than trust
 that can assert ``plan.announces(entry, abscissae)`` in its own hooks. Outside the
-plan altogether: ``LowerBoundary``/``UpperBoundary``, which take no position;
+plan altogether: ``LowerBoundary``/``UpperBoundary`` and ``BoundaryValue``, which
+take no position;
 ``writeDiagnostics``, which is the case's own; and a field model's hooks, which
 belong to the model.
 
@@ -1106,15 +1116,16 @@ There are two cadences, and the difference is what a model may do about them:
 ``GeometryCadence::EverySolve``
    Points the solve itself visits -- the physics nodes, the basis nodes when a
    scalar constraint reads geometry under ``Superconvergent``, both faces of
-   every cell under a face tau, and a tier-1 model's coupling points. These are
+   every cell under a face tau, the two ends of the domain when a boundary datum
+   reads geometry, and a tier-1 model's coupling points. These are
    asked for on every residual and Jacobian build, so they are what a model
    freezes, tabulates or compiles for.
 ``GeometryCadence::AtOutput``
    The output grid: ``OutputPoints`` points spanning the domain, asked for once
    a written state, and only when ``WriteOutput`` is on. They are *not* visited
    by any residual. Note that ``WriteGeometry`` does not remove them: a case's
-   own ``writeDiagnostics`` reads geometry at the output points through the
-   pointwise provider whether the model's own slots are written or not.
+   own ``writeDiagnostics`` and its declared outputs read geometry at the output
+   points whether the model's own slots are written or not.
 
 ``plan.pointsAt(cadence)`` is the union of a cadence's sites, sorted and
 deduplicated; ``plan.covers(x, cadence)`` asks about one point;
@@ -1262,9 +1273,9 @@ in a steady solve: its answer is stamped ``1`` and evaluated at ``t_initial``
 (:ref:`steady-state-solver`).
 
 They remain for a C++ case that wants raw ``NetCDFIO`` access. Prefer declared
-outputs for anything that is a profile: the hook above is the one a Python or
-``manta.jax`` case can also write, because it hands back values rather than
-taking a file handle.
+outputs for anything that is a profile: ``ComputeOutputs`` hands back values
+rather than taking a file handle. Neither route is available to a Python or
+``manta.jax`` case: declared outputs are not bound to Python.
 
 Registration
 ------------
@@ -1314,7 +1325,7 @@ never assembled, an error there costs Newton iterations, not accuracy — so the
 run may simply be slow, or fail to converge, with no incorrect output to inspect.
 The test that catches it is the one that finite-differences the residual and
 requires :math:`J\,\delta y = g`. For a scalar constraint, ``checkScalarDerivative``
-in ``Tests/UnitTests/ScalarJacobianTests.cpp`` does the same for any case and is
+in ``Tests/UnitTests/ScalarDerivativeCheck.hpp`` does the same for any case and is
 the first thing to run when a scalar system converges slowly.
 
 A wrong **sign** on the flux does give a wrong answer, but a plausible-looking

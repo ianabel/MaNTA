@@ -1,6 +1,6 @@
 # Scripts behind the paper's tables and figure
 
-The three `benchmark.py` files under `../` produce most of Section 6 of
+The Park, Jardin and Shestakov `benchmark.py` files under `../` produce most of Section 6 of
 `paper/main.tex` on their own. These do the rest, and all of them import
 the examples' own cases rather than restating them:
 

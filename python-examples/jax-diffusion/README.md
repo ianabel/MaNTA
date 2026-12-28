@@ -3,7 +3,7 @@
 Two cases on `manta.jax.JAXTransportSystem`: `JAXNonlinearDiffusion`, a
 density-dependent diffusivity with a Gaussian source, and `JAXAuxTest`, the same
 with an algebraic auxiliary variable. Neither writes a derivative hook — the
-base class differentiates `SigmaFn` and `Sources` with `jax.grad`.
+base class differentiates the `sigma` and `source` they write with `jax.grad`.
 
 ## Running it
 

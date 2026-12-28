@@ -87,7 +87,7 @@ Tests/UnitTests/UnitTests --run_test=dg_approx_tests/grid_test --log_level=all
 
 `TestSolutions.py` runs the solver over each `.conf` and compares in four modes:
 against a closed-form analytic solution, against a steady state, against a
-checked-in `<name>.ref.nc`, and -- for three cases -- against itself via a
+checked-in `<name>.ref.nc`, and -- for four cases -- against itself via a
 restart round trip. Tolerance is 5e-3, overridable with `--tolerance`.
 
 **A reference comparison covers every solution field a run writes**: `u`, `q`,
@@ -128,13 +128,14 @@ test of `WriteRestartFile` -> `StoreGridInfo` -> the restart branch of
 clustered-grid contiguity defect (a grid rebuilt from a restart file must
 compare *equal* to the one that wrote it).
 
-**All three round trips survive 1e-6 / 1e-8** -- see the measured table beside
-the calls in `TestSolutions.py`.
+**All of them survive 1e-6 / 1e-8** -- see the measured table beside the calls in
+`TestSolutions.py`, which covers the three uncoupled cases; the fourth is
+`ThetaPinch`, whose restart file carries psi.
 
 The ceiling above that belongs to the *cases*, not to the restart path. At
 1e-8 / 1e-10 `MatTest`'s **uninterrupted** run fails as well, so nothing there
 implicates restarting; the other two resume-fail with `IDA_ERR_FAIL` (-3).
-`LinearDiffusion` and `AuxVarTest` run at 1e-6; `MatTest` stays at 1e-4 because
+`LinearDiffusion`, `AuxVarTest` and `ThetaPinch` run at 1e-6; `MatTest` stays at 1e-4 because
 1e-6 costs 101 s against 6.0 s for agreement of 2.7e-10 that nothing needs.
 
 Two things are load-bearing for that, and both are easy to undo by accident:
@@ -486,15 +487,15 @@ carries no information whatever about the equations.
   `n = 32` and both are still moving there. Refuting a pre-asymptotic transient
   takes `n = 64`, as `the_flag_off_superconvergence_at_k2_is_genuine_not_pre_asymptotic`
   had to do for the uncoupled case.
-* **A differential field DOF.** Both manufactured models are algebraic here.
+* **A differential field DOF.** The manufactured models are algebraic here;
+  `ManufacturedRateField`'s row reads `du/dt`, but `psi` itself has no `d/dt`.
   `CoupledResidualTests.cpp` runs the differential declaration end to end at one
   grid and compares its answer to the algebraic one, but nothing measures its
   order.
-* **`nAux > 0` with a field.** Measured separately: `FieldJacobianTests.cpp`'s
-  `GeometricAuxDiffusion` has both, but that is a Jacobian check, not an order
-  study. So is `nScalars > 0` with a field: `ScalarGeometryTests.cpp` checks
-  its Jacobian, the geometry each hook sees and a run's scalar against the
-  closed-form geometry, but measures no order.
+* **`nScalars > 0` with a field.** `ScalarGeometryTests.cpp` checks its
+  Jacobian, the geometry each hook sees and a run's scalar against the
+  closed-form geometry, but measures no order. `nAux > 0` with a field is
+  measured, by the theta pinch's own study below.
 * **A geometry that is not a smooth function of `x` within a cell.**
   `ManufacturedFieldVector`'s hat interpolant is only piecewise linear, so `g'`
   jumps at 0, 0.25, 0.5, 0.75, 1 and the manufactured source jumps with it. Every
@@ -634,18 +635,19 @@ being `0.4421 != 0`. The vacuity guard has to exclude zero explicitly too — th
 "psi actually moved away from `PSI0`" guard is satisfied by zero, since `PSI0`
 is 0.5.
 
-**The gap that leaves is real and is not covered by any of the above: nothing
-exercises the coupled path through a `.conf` file.** The config plumbing --
+**None of the above exercises the coupled path through a `.conf` file; the two
+coupled regression cases do.** The config plumbing --
 `FieldModel` reaching `FieldModels::InstantiateFieldModel`, `FieldSolve` and the
 three sweep keys reaching the solver through `applySolverConfig`, and the
 restart branch of `runManta` shaping its `DGSoln` from `RestartData/nField` --
-is covered by unit tests only. So is the netCDF group. The nearest thing to
-end-to-end cover is the zero-coupling check below, which runs the binary over
-every regression config and proves the coupling is *inert*, not that it works.
+is reached end to end by `ThetaPinch.conf`, its restart round trip,
+`ThetaPinchNative.conf` and `python/Tests/test_field_coupling.py`, and so is the
+netCDF group. The zero-coupling check below is the other half: it proves the
+coupling is *inert* where no model is named.
 
-**The zero-coupling invariant is checked by hand, not asserted.** Every existing
-config has no field model, so every one of them must produce output identical to
-the same run built before the branch. Run each `Tests/RegressionTests/*.conf`
+**The zero-coupling invariant is checked by hand, not asserted.** Every
+regression config but the two `ThetaPinch*.conf` has no field model, and each of
+those must produce output identical to the same run built before the branch. Run each `Tests/RegressionTests/*.conf`
 under both binaries from the same directory and `cmp` the results -- netCDF
 files carry no timestamp of their own, so a byte comparison is legitimate, and
 the regression suite's own 5e-3 is far too loose to see a change of this kind.
@@ -836,7 +838,7 @@ not always anything to improve.
 
 **Scalars never see `u*`.** `ScalarG` and `ScalarGPrime` are evaluated on
 `Y_h.evalOnNodes()`, the element nodes with `u_h`, in both the residual
-(`SystemSolver.cpp:1194-1201`) and the Jacobian (`SystemSolver.cpp:815-818`),
+(`residual`) and the Jacobian (both through `scalarStatesAt`),
 regardless of the flag -- by design, since the scalars do not enter the
 postprocessing. So a scalar cannot superconverge *through* the reconstruction,
 and no test claims one does. What the second table shows is subtler and worth
@@ -857,7 +859,7 @@ One trap worth stating, because it silently produces a vacuous test. The
 compensating term vanishes at the exact solution **does not work against an
 auxiliary variable**. `residual` evaluates `Sources` and `AuxG` on the same
 states at the same abscissae and pushes both through the same
-`projectOntoTestSpace` (`SystemSolver.cpp:1104`), so `Sources = S - G` gives
+`projectOntoTestSpace`, so `Sources = S - G` gives
 `S_cellwise = P(S) - res.Aux` exactly, and adding the term is precisely the row
 operation `res.u += res.Aux`. The discrete solution set is unchanged at every
 `h`, in both modes, and the study measures the uncoupled problem while looking
@@ -869,13 +871,8 @@ residual row.
 
 * **`k = 0`** is rejected (`std::invalid_argument`). The degree-0 `NodalBasis`
   returns from its constructor before building `Vandermonde` or
-  `BarycentricWeights` (`Basis.hpp:369-377`), so it cannot be evaluated off-node.
+  `BarycentricWeights` (`Basis.hpp`), so it cannot be evaluated off-node.
   Paper I requires `k >= 1` for the superconvergence in any case.
-* **More than one aux variable or scalar at a time.** Every manufactured case
-  here has `nAux <= 1` and `nScalars <= 1`, so a block-indexing error that only
-  appears at the second one would not show. `SystemSolverMatrixTests.cpp` covers
-  the layout with two scalars and `ScalarJacobianTests.cpp` with three.
-* **`nAux > 0` together with `nScalars > 0`.** The two are measured separately.
 * `dSourcedPhi_Mat` (`Matrices.cpp`) and the second `dAux_Mat` overload build
   their blocks by Gauss quadrature while the residual interpolates, so for
   `nAux > 0` they were *already* inconsistent with the residual before this work.
@@ -942,8 +939,8 @@ They were not a pair before, and neither half worked as advertised:
   `kappa (pi/2)^2 U`, naming `u` and `phi` and using neither, where
   `AuxVarTest::Sources` returns `kappa (pi/2)^2 U + (a - U^2)`. So even once it
   could run, every `phi`-coupling block was identically zero and
-  `dSources_dPhi` -- the autodiff gradient at
-  `AutodiffTransportSystem.cpp:171` -- was never evaluated by anything.
+  `dSources_dPhi` -- the autodiff gradient in
+  `AutodiffTransportSystem.cpp` -- was never evaluated by anything.
 
 **Why a right answer hid it.** The two missing terms cancel at the steady state,
 where `a -> U^2`. The case converged to `U` to 9.9e-05 and satisfied its own
@@ -967,14 +964,15 @@ of `SolveJacTests.cpp`. `t_final` in the regression case is 20 rather than the 5
 `Config/AuxVarADTest.conf` uses, because the approach to the steady state is
 exponential -- measured error against `U`: 8.8e-03 at `t = 5`, 7.5e-04 at 10,
 4.7e-05 at 20, 2.3e-06 at 40 -- and tightening the *time* tolerances does not
-improve it (1e-4 gives the same 8.4e-03 at `t = 5`; 1e-6 fails outright).
+improve it (1e-4 gives the same 8.4e-03 at `t = 5`; 1e-6 fails outright at the
+default `MinStepSize`; the regression case sets 1e-12 and runs at 1e-6 / 1e-8).
 
 ## Geometric mesh grading
 
 `gradedMeshPoints` (`gridStructures.hpp`) returns cell boundaries rather than a
 `Grid`, which is what lets the geometry be pinned without constructing anything:
-six cases in `GridTests.cpp` cover it, and six in `ConfigSourceTests.cpp` cover
-the four config keys that reach it. `Grid(std::vector<Position>)` is still where
+six cases in `GridTests.cpp` cover it, and eight in `ConfigSourceTests.cpp` cover
+the config keys that reach it. `Grid(std::vector<Position>)` is still where
 the validation of the *result* lives, so a construction that produced an
 out-of-order or zero-width list is caught there.
 
@@ -1013,7 +1011,7 @@ at far harder gradings, where the boundary eventually coincides with `uBound` an
 The end-to-end value is verified outside the suite, because it needs a solve on a
 physics case with a closed form: the config keys reproduce the hand-built mesh
 `MESH-REFINEMENT.md` §9 measured, 3.2922e-07 against 4.9080e-03 uniform on the same
-10 cells and 60 DOF. Nothing in `make test` asserts that, so the measurement lives
+10 cells and 60 DOF. Nothing in the suites asserts that, so the measurement lives
 in `MESH-REFINEMENT.md` and the suite covers the geometry and the plumbing only.
 
 ## Known gaps
@@ -1031,8 +1029,7 @@ These are deliberate and tracked, not oversights:
   at tiers 0 and 1, `theta_pinch_case.py` (`ThetaPinchDiffusion` by hand and on
   `manta.jax`, reading `state.geom` by slot name) to 2e-11 at tiers 0-2, and
   both together to 1.6e-10. What it does not cover: a Python model's own
-  `applyResponse` (the port declares none, so tier 1 differences `Solve`), and
-  a vectorised JAX case reading geometry.
+  `applyResponse` (the port declares none, so tier 1 differences `Solve`).
 
 * **Driving a C++ case from Python is pinned by an exact comparison against the
   TOML surface, and the gap is plugins.** `python/Tests/test_cpp_cases.py` runs
@@ -1053,18 +1050,16 @@ These are deliberate and tracked, not oversights:
   constructor is the only in-tree code that actually *reads* the `Grid` it is
   handed -- `xL`/`xR`), boundary *kinds* set from a table rather than a
   coefficient, and `solveAdjoint = true`. `ADTestProblem` would have been the
-  closer analogue and cannot be used: `Config/ADTestProblem.conf` does not run on
-  `main` either, dying in `IDACalcIC` with `IDA_ERR_FAIL`. `Config/AuxVarADTest.conf`
-  is likewise broken ("nAux > 0 but no coupling to fluxes provided"). Both
-  predate this work; nothing in CI runs the `Config/` files, which is why neither
-  is noticed.
+  closer analogue, but `Config/ADTestProblem.conf` did not run when this was
+  written, and nor did `Config/AuxVarADTest.conf`. Both run now, but nothing in
+  CI runs the `Config/` files, so neither would be noticed if it broke again.
 
   What is **not** covered: `load_physics_plugin` on a real plugin. Only the
   missing-file path is tested. A plugin needs `cmake --install` and a shared object
   compiled with the flags `pkg-config --cflags manta` reports, which is more than
-  a pytest should build -- and it is the same gap the TOML surface's
-  `PhysicsPlugins` key already has, so the `dlopen` flags and the
-  do-not-link-`-lmanta` rule are covered by inspection on both surfaces. Nor does
+  a pytest should build. The TOML surface's `PhysicsPlugins` key does have that
+  test: `Tests/OutOfTree/run-out-of-tree.sh`, CI's `Out of tree` leg, builds a
+  plugin against an installed MaNTA and runs it. Nor does
   anything exercise a **restart** through a C++ case named from Python other
   than the coupled theta pinch's (`test_a_coupled_restart_resumes_from_python`),
   or a case with `nScalars > 0`.
@@ -1101,36 +1096,36 @@ These are deliberate and tracked, not oversights:
   fix, and it is the same regularity cap `MESH-REFINEMENT.md` records for
   Shestakov. Worth knowing before reading a climb to the ceiling as a defect.
 
-* **A restart can change the polynomial degree but not the mesh.** Three cases
+* **A restart that changes the mesh is checked only as far as the mesh it
+  builds.** `restartRunGrid` has its own cases in `ConfigSourceTests.cpp`, but no
+  test restarts from a file onto a different mesh and checks the projected state;
+  only `MeshAdaptation`'s start from its sample takes that path. The degree change
+  is covered: three cases
   in `SolverLifecycleTests.cpp` cover the degree change end to end -- refining
   reproduces the coarse state to 2.2e-16, coarsening lands on a cold run's state
   to the same, and equal degrees still take `DGSoln::copy` bit for bit. The
   exactness in the middle one is not luck: L2 projections onto nested spaces
   compose, so `P_{k-1}(P_k(f)) = P_{k-1}(f)`. That nesting is **per cell and
-  needs the same cell boundaries**, so none of it carries over to a remesh, and
-  a projection onto a different mesh would also want a merge-walk over the two
-  boundary lists -- `DGApprox::operator()` finds its cell by linear scan, so the
-  naive version is O(nCells^2 k).
+  needs the same cell boundaries**, so none of it carries over to a remesh.
 
   What is not covered: the `nDOF_file != nDOF` check is still written out
   separately in `MaNTA.cpp` and `PyRunner.cpp`, with the DOF formula duplicated
-  in both, and no test drives either. It can only catch an
+  in both, and only `PyRunner.cpp`'s is driven
+  (`test_a_restart_with_the_wrong_variable_count_is_rejected`). It can only catch an
   `nVars`/`nAux`/`nScalars` mismatch, since the cell count and the file's degree
   both come from the file itself. Nor does anything drive `restartRunOrder`
   through a real config file -- the unit tests reach `setRestartValues`
   directly, so the config plumbing on both surfaces is covered by inspection
   only.
 
-* **The smoothness sensor has no consumer.** `SmoothnessSensor.{hpp,cpp}` and
+* **The smoothness sensor's one consumer is `MeshAdaptation`.** `SmoothnessSensor.{hpp,cpp}` and
   the `NodalBasis::ToModal` it is built on are covered by
   `SmoothnessSensorTests.cpp` -- against polynomials whose Legendre
   coefficients are known exactly, against the `j^-(a+1)` decay theory predicts
-  for `|x|^a`, and end to end over a grid -- but nothing in the solver calls
-  any of it. There is no config key, no output, and no adaptive loop; it is a
-  measurement waiting for step 4 of `MESH-REFINEMENT.md`. So its *unit*
-  coverage is good and its *integration* coverage is nil, and the usual
-  reassurance that the regression suite would catch a mistake does not apply
-  here, because no regression case executes a line of it.
+  for `|x|^a`, and end to end over a grid -- and through the grading decision by
+  `MeshAdaptationTests.cpp` and `python/Tests/test_mesh_adaptation.py`. No
+  regression case executes a line of it, so the usual reassurance that the
+  regression suite would catch a mistake does not apply here.
 
   Two specifics worth knowing. The `DGSoln` overload is only ever exercised on
   `u`, though it takes any variable index, and the sensor is built for a single
@@ -1396,12 +1391,13 @@ These are deliberate and tracked, not oversights:
   8.7e3. Two cases had been written around the belief that it was a hard state;
   both are corrected, and the fail-open case below now says so.
 
-* **`SteadyState.cpp` is barely covered, and what covers it now is its output
-  rather than its algorithm.** Until recently nothing called `solveSteadyState`
+* **`SteadyState.cpp`'s KINSOL path is covered by its output more than by its
+  algorithm.** The default `NewtonStep` loop has `SteadyNewtonStepTests.cpp` and
+  the `Objective` test `ObjectiveSteadyTests.cpp`. At first nothing called `solveSteadyState`
   from a test at all -- the only mentions of it under `Tests/` were config
   parsing in `ConfigSourceTests.cpp` and the tolerance setter in
-  `SolverPlumbingTests.cpp`. Two cases in `SolverLifecycleTests.cpp` now drive it
-  end to end, both provoked by defects rather than written for coverage:
+  `SolverPlumbingTests.cpp`. Two cases in `SolverLifecycleTests.cpp` were the
+  first to drive it end to end, both provoked by defects rather than written for coverage:
 
   * `a_steady_solve_writes_its_answer_to_the_output_file`. Every output call
     lived inside the time loop, which `PseudoTransient` and `Newton` skip, so a
@@ -1529,7 +1525,7 @@ These are deliberate and tracked, not oversights:
     test and the Newton step clamp -- and a version checking only the first would
     pass while comparing two flat norms.
 
-  Verified against the two configs in the tree that arm a continuation solve, at
+  Verified against the two configs in the tree that then armed a continuation solve, at
   `SteadyStateTolerance = 1.0e-11`: the initial `‖F‖` rises by exactly `1/sqrt(h)`
   -- park-convergence 0.553794 to 1.10759 on 4 cells (2.0000 against 2.0000),
   jardin-critical-gradient 1.23603 to 3.90868 on 10 (3.1622 against 3.1623) --
@@ -1538,7 +1534,7 @@ These are deliberate and tracked, not oversights:
   it pins `TimeMarch`, which makes its steady test only at output times, and
   under the default `NewtonStep` test does not read this norm at all.
 
-  What is still uncovered is the rest of the algorithm -- step rejection, the
+  What is still uncovered is the rest of the `Residual` test's algorithm -- the
   `KINSetMaxNewtonStep` clamp, and the hard-`KINSol`-failure path (the ordinary
   exhaustion path above shares its `catch (...)` in `Solver.cpp`, but not the
   code that reaches it).
@@ -1557,7 +1553,7 @@ These are deliberate and tracked, not oversights:
   Covering it needs a case whose Newton direction genuinely diverges, which
   `TestDiffusion` cannot supply and none of the registered C++ cases does either.
   The behaviour is exercised only by `python-examples/shestakov-nonlinear`, which
-  `make python_tests` does not run (`pytest.ini` is `testpaths = python/Tests`), so
+  the `python` CTest test does not run (`pytest.ini` is `testpaths = python/Tests`), so
   **nothing in CI would catch a regression here.** That is the honest status.
 
 * **`SpectrumTests.cpp`** -- where the semi-discrete spectrum lies, and what the

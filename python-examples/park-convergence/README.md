@@ -34,8 +34,8 @@ accuracy per call from the nonlinear machinery.
     python benchmark.py      # the accuracy-against-cost study
 
 `manta run.conf` writes `run.nc` and `run.restart.nc` beside the config.
-`benchmark.py` writes nothing; it prints two tables and takes a couple of
-minutes. The solver prints its own progress lines as it goes, so the tables are
+`benchmark.py` writes nothing; it prints four tables and takes a few
+seconds. The solver prints its own progress lines as it goes, so the tables are
 collected and printed at the end — pipe through `tail -40` if that is in the way.
 
 ## What it measures
@@ -53,9 +53,9 @@ Measured, in his error norm:
 |---|---|---|---|---|
 | 2nd-order FD, N = 101 | 101 | 1 | 101 | 6.02e-5 |
 | Park IDO, N = 11 | 11 | 1 | ~11 | ≈6e-5 *(proxy)* |
-| MaNTA, 4 cells, k = 3 | 16 | 120 | 1520 | 7.55e-5 |
-| MaNTA, 4 cells, k = 4 | 20 | 119 | 1880 | 3.41e-6 |
-| MaNTA, 4 cells, k = 5 | 24 | 125 | 2376 | 2.12e-7 |
+| MaNTA, 4 cells, k = 3 | 16 | 131 | 1616 | 7.55e-5 |
+| MaNTA, 4 cells, k = 4 | 20 | 133 | 2060 | 3.41e-6 |
+| MaNTA, 4 cells, k = 5 | 24 | 133 | 2472 | 2.12e-7 |
 
 Two things fall out, and they point in opposite directions.
 
@@ -64,28 +64,29 @@ second-order finite differences: 16 points reach what IDO reaches in 11, and
 what the FD scheme needs 101 for. That is the HDG discretisation earning its
 keep at exactly the resolutions `PERFORMANCE.md` targets.
 
-**Time marching visits each point ~120 times where the others visit once**, and
+**Time marching visits each point ~130 times where the others visit once**, and
 that was the whole of the difference. It is not structural: `SteadyStateSolver`
 now chooses how the steady state is reached, and the table `benchmark.py` prints
 last is
 
 | `SteadyStateSolver` | flux calls | visits/point | error |
 |---|---|---|---|
-| `TimeMarch` | 1520 | 120 | 7.5503e-05 |
-| `PseudoTransient` (default) | 64 | **7** | 7.5503e-05 |
-| `Newton` | 48 | **5** | 7.5503e-05 |
+| `TimeMarch` | 1616 | 131 | 7.5503e-05 |
+| `PseudoTransient` (default) | 80 | **8** | 7.5503e-05 |
+| `Newton` | 64 | **6** | 7.5503e-05 |
 
 Same answer to every digit, an order of magnitude apart in cost. `TimeMarch`
 sizes each step from a local error estimate on a transient that is then
 discarded; the other two size it from the residual. See `docs/running.rst`, and
 `../shestakov-nonlinear/` for the problem where this goes the other way.
 
-**`Newton`'s five sweeps are not comparable with Park's 9–15 iterations, and the
+**`Newton`'s six sweeps are not comparable with Park's 9–15 iterations, and the
 honest comparison is less flattering.** Those iterations are from his stiff and
 TGLF cases; here the diffusivity is constant, so his relaxation is converged at
 its first iterate and he solves the linear system in one pass over the grid —
-the `1` in his row above. One of the five builds `sigma` from the initial
-condition, and the other four are two Newton iterations of a residual and a
+the `1` in his row above. One of the six builds `sigma` from the initial
+condition, one evaluates the residual at the state returned, for
+`steadyStats()`, and the other four are two Newton iterations of a residual and a
 Jacobian each, because the stopping test is on the Newton correction: the first
 iteration makes the correction, which is exact, and the second measures it.
 Three of those four are the floor for a method that does not know the problem is
@@ -106,9 +107,9 @@ The flag costs exactly the extra node, `(k+2)/(k+1)`:
 
 | budget | flag on | flag off | winner |
 |---|---|---|---|
-| ~1850 | 4 cells, k = 3: 2.65e-5 | 4 cells, k = 4: **2.20e-6** | k, by 12× |
-| ~2300 | 4 cells, k = 4: **1.11e-7** | 4 cells, k = 5: 1.73e-7 | flag, by 1.6× |
-| ~2800 | 6 cells, k = 3: 5.02e-6 | 6 cells, k = 4: **2.00e-7** | k, by 25× |
+| ~2060 | 4 cells, k = 3: 2.65e-5 | 4 cells, k = 4: **2.20e-6** | k, by 12× |
+| ~2450 | 4 cells, k = 4: **1.11e-7** | 4 cells, k = 5: 1.73e-7 | flag, by 1.6× |
+| ~3075 | 6 cells, k = 3: 5.02e-6 | 6 cells, k = 4: **2.00e-7** | k, by 25× |
 
 So the honest answer is *it depends on `k`* — raising the order wins at `k = 2–3`
 and the flag wins at `k >= 4`. This is a fixed-resolution cost measurement and
@@ -124,9 +125,9 @@ satisfy the stated boundary conditions, so nothing catches it. The consistent
 pair is what is implemented here. Check this before porting his Figure 2
 anywhere else.
 
-**`Absolute_tolerance` is what breaks, not `Relative_tolerance`.** At or below
-`1e-7` this problem fails on the first step with `IDA_ERR_FAIL` (-3) at every
-resolution; at `1e-3` it runs happily with `Relative_tolerance` as tight as
-`1e-10`. IDA never calls `IDASetSuppressAlg`, so `sigma`, `q` and `lambda` are
-all in its error test. Nothing is lost by keeping it loose: the error here is
+**`Absolute_tolerance` is what costs, not `Relative_tolerance`.** At or below
+`1e-7` this problem used to fail on the first step with `IDA_ERR_FAIL` (-3) at
+every resolution; it now runs down to `1e-10`, at about twice the visits of
+`1e-3`. `SuppressAlgebraicError` is off by default, so `sigma`, `q` and `lambda`
+are all in IDA's error test. Nothing is lost by keeping it loose: the error here is
 set by the mesh and is unchanged across four decades of `Relative_tolerance`.

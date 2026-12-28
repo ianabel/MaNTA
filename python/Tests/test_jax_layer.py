@@ -61,7 +61,7 @@ def test_importing_manta_does_not_drag_in_jax():
 
 def test_ffi_runner_is_not_imported_eagerly():
     """FFIRunner registers XLA FFI targets at module scope and raises without
-    them, and those bindings exist only in an XLA_FFI build (Python.cpp:361).
+    them, and those bindings exist only in an XLA_FFI build (Python.cpp, under MANTA_XLA_FFI).
     An eager import would break `from manta.jax import State` on a default
     build, so the name is served by a module-level __getattr__ instead.
 

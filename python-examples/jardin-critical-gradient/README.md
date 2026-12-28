@@ -87,9 +87,9 @@ all**. Supply that hook from `autodiff` or `jax.grad` and it stays free.
 
 **Where it loses is the same place as the other benchmark** — the `visits`
 column — and `SteadyStateSolver` closes it. At 10 cells, `k = 3`, time marching
-needs 203 visits per point; pseudo-transient continuation needs **15** and
-Newton **11** (`../paper-figures/steady_modes.py`), within 2e-8 of the same
-answer: a factor of thirteen to eighteen, against Park's 131 → 5. See
+needs 203 visits per point; pseudo-transient continuation needs **16** and
+Newton **12** (`../paper-figures/steady_modes.py`), within 2e-8 of the same
+answer: a factor of thirteen to seventeen, against Park's 131 → 6. See
 `docs/running.rst`.
 
 ## The trap: a Neumann boundary fixes q, not the flux
@@ -161,8 +161,8 @@ is perfectly well conditioned. Where the degeneracy is instead a power of `q` �
 `../shestakov-nonlinear/`, whose `sigma_hat = D0 q^3/u^2` has a triple root at
 the `q(0) = 0` its solution approaches — the row's sensitivity to `q` vanishes
 *with* `q`, leaving it weakly determined; that case's `ANALYSIS.md` §8 measures
-resolutions where the corrector then stops converging. Same form of condition,
-opposite outcome, and the distinction is where the `x` sits.
+resolutions where the corrector then stopped converging, though they converge now. Same form of condition,
+a worse-determined row, and the distinction is where the `x` sits.
 
 ## A limiter MaNTA does not have
 

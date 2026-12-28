@@ -34,8 +34,8 @@ the factorisation: the forward one is of `MX` at the build's `alpha`. So:
   block beside the cells'. `tauScaling = "Diffusive"` is refused: the operator
   carries no `d tau / dy`.
 * **At the end of a run** the last build is reused only when it was taken at
-  exactly the final state -- `memcmp` on the state, the same time and `psi'` --
-  which in practice means after `estimateObjective`'s build; otherwise
+  exactly the final state -- `memcmp` on the state, the same time, and `dy/dt`
+  with a field model or global scalars -- which in practice means after `estimateObjective`'s build; otherwise
   `adjointDerivativesAt` evaluates once (the `Adjoint` plan site,
   `PerAdjointSolve`). A case whose sources read `du/dt` is always evaluated
   afresh. Note the final state is `y`, and the last build is usually an

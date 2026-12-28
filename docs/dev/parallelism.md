@@ -10,7 +10,7 @@ else may write one, and nothing else may thread either: the build defines
 Eigen does not thread its matrix products under `-fopenmp` the way it would by
 default. BLAS threading is the one exception, and it is the BLAS's, below.
 `manta::parallel_for(n, body, grain)` is the only entry point, and it exists
-because three properties were needed at all eight sites and present at none of
+because three properties were needed at every site and present at none of
 them.
 
 **Exceptions.** A physics hook throwing is *supported*: `static_residual`
@@ -36,11 +36,10 @@ keeps the first exception, and rethrows on the calling thread.
 from the *last* index for that reason.
 
 **A trip-count floor**, because forking a team for a handful of iterations costs
-more than it saves and the fixtures here are 3–10 cells. The two grains differ by
-16x on purpose: `TransportSystem::physicsGrain` is 64 because an iteration is one
-pointwise hook call, `SystemSolver::cellGrain` is 4 because an iteration is a
-dense factorisation. A single value cannot serve both — a floor of 32 on the cell
-loops would have turned off the *only* regime where threading actually pays.
+more than it saves and the fixtures here are 3–10 cells. `parallel_for`'s default
+is 32, and every loop there is passes `SystemSolver::cellGrain`, 4, because an
+iteration is a dense factorisation or solve: a floor of 32 on the cell loops would
+have turned off the *only* regime where threading actually pays.
 
 **Only the solver's cell loops are threaded. The physics is never threaded, and
 that is a policy rather than an omission.** The default batched wrappers in
@@ -136,7 +135,7 @@ start threading itself — on the development box `libblas.so.3` is
 `dgemm` reduction order enough that `afn_tests/the_jacobian_agrees_with_the_
 residual_for_a_nonunit_coefficient` failed with `IDACalcIC could not complete`.
 **That test parallelises none of MaNTA's own loops** — `nCells = 3` is below
-`cellGrain` and its 12 physics points are below `physicsGrain` — which is what
+`cellGrain`, and the physics is never threaded — which is what
 makes the attribution certain, and it was confirmed by separating the two
 variables: `OMP_NUM_THREADS=6 MKL_NUM_THREADS=1` passes, `OMP_NUM_THREADS=1
 MKL_NUM_THREADS=4` fails. Set `MKL_NUM_THREADS` (or `OPENBLAS_NUM_THREADS`)
@@ -155,9 +154,10 @@ cells, k = 3, a shared 16-core box), two copies of one run side by side: with
 spending three quarters of its wall time outside the physics, where `perf`
 found seven threads doing nothing but spin in `libomp`.
 
-**Nothing in CI builds with `MANTA_OPENMP=ON`**, which is why all of the above
-survived to be found by hand. The `utility_tests` cases are the guard, but they
-only bite in a build that sets it.
+**Until 2026-08-25 nothing in CI built with `MANTA_OPENMP=ON`**, which is why all
+of the above survived to be found by hand. The `utility_tests` cases are the
+guard, but they only bite in a build that sets it, which is what CI's OpenMP legs
+are for (`docs/dev/ci.md`).
 
 ## The trace solve (`util/BandedMatrix.hpp`)
 

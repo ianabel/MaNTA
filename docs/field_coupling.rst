@@ -148,8 +148,8 @@ and defaults to ``Field``.
    beginning with a letter, digit or underscore — and refuses a DOF and a
    geometry slot that share a name, because the two lists go into *one* group.
    ``setFieldModel`` additionally refuses a group name that collides with a
-   transport variable's group, an auxiliary variable, or one of the names the
-   solver writes itself (``Grid``, ``RestartData``, ``x``, ``t``,
+   transport variable's group, an auxiliary variable, a global scalar, or one of
+   the names the solver writes itself (``Grid``, ``RestartData``, ``x``, ``t``,
    ``nVariables``) — netCDF-4 gives groups and variables a single namespace, so
    those are collisions too.
 
@@ -169,7 +169,7 @@ The hooks
      - What it must do
    * - ``FieldResidual``
      - The constraint rows. Receives ``psi``, ``dpsidt``, the transport solution
-       sampled on the physics nodes as a ``GlobalState``, the abscissae, and one
+       sampled on the basis nodes as a ``GlobalState``, the abscissae, and one
        quadrature weight per node — so :math:`\int f \, \mathrm{d}x` is
        ``weights.dot(f_at_nodes)``. **Use those weights rather than a rule of
        your own**; see the same warning for ``ScalarG`` in
@@ -191,11 +191,11 @@ The hooks
    * - ``resetForRun``
      - Discard anything cached for one run. See below.
 
-Four more — ``updateFieldJacobian``, ``applyB``/``applyBTranspose`` and
+Five more — ``updateFieldJacobian``, ``applyB``/``applyBTranspose`` and
 ``solveB``/``solveBTranspose`` — have defaults that store :math:`B` densely and
 factorise it with a partial-pivot LU. That is right for a small block and is
 what the manufactured test models use. **A model with a large or structured
-block overrides all four**, and that is the seam a real Grad–Shafranov solver
+block overrides all five**, and that is the seam a real Grad–Shafranov solver
 plugs into: MaNTA never needs :math:`B` itself, only the ability to apply and
 invert it in both directions.
 
@@ -335,8 +335,9 @@ answer.
    D0 = 0.5
    Gamma = 2.0           # D = D0 (Bref / B)^Gamma
 
-The two manufactured models under ``Tests/UnitTests`` (``ManufacturedField``
-and ``ManufacturedFieldVector``) remain deliberately unregistered: they exist to
+The manufactured models in ``Tests/UnitTests/ManufacturedFields.hpp``
+(``ManufacturedField``, ``ManufacturedRateField`` and
+``ManufacturedFieldVector``) remain deliberately unregistered: they exist to
 be checked against closed forms, not to be run.
 
 .. _field-solve:
@@ -610,7 +611,9 @@ The solver holds the answer as a **cache, not as unknowns**:
   same steps, bit for bit, with output on as with it off. The case's
   diagnostics read their geometry the same way. ``WriteGeometry = false``
   leaves the slots out, and makes no call for them, and
-  ``GeometryOutputSlots`` chooses among them (:ref:`coupled-output`).
+  ``GeometryOutputSlots`` chooses among them (:ref:`coupled-output`). A case
+  that declares outputs is the exception: ``ComputeOutputs`` is handed every
+  slot, so the one call asks for them all, whichever are written.
 
   ``OutputGeometry`` is a hook of its own, and not another ``Geometry`` call,
   because the two are different jobs. ``Geometry`` is asked inside the solve,
@@ -644,7 +647,7 @@ The solver holds the answer as a **cache, not as unknowns**:
   output cannot be written.
 
   A case's own ``writeDiagnostics`` reads geometry at the output points too,
-  through the pointwise provider it is handed, and a refusal there ends the run
+  through the provider it is handed, and a refusal there ends the run
   in the same way. That is the reason the output grid is announced at all: a
   source that honours the plan has no occasion to refuse.
 * **No adjoint** is solved through it, and a run asking for one -- or for the
@@ -1062,7 +1065,7 @@ the equilibrium at the restart state costs a solve when no cache is at that
 state, and a model with nothing to carry must not pay it.
 
 Each adapt is logged where it happens, and a run that made any reports how many
-it made. Putting them in the netCDF output waits on the output rework.
+it made. They are not recorded in the netCDF output.
 
 The native theta pinch
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -1321,8 +1324,11 @@ the response is the base class's forward difference of ``Solve`` unless the
 model declares ``response = manta.EquilibriumResponse.Model`` and implements
 ``applyResponse(equilibrium, states, dp, inputPoints, weights, t,
 geometryPoints)``, returning ``dg``, and ``applyResponseTranspose``, returning
-a dict of ``dp`` rows; ``responseStep``, ``setTolerances`` and ``resetForRun``
-are optional as in C++. ``manta.registerEquilibriumModel(name, factory)`` names
+a dict of ``dp`` rows; ``responseStep``, ``setTolerances``, ``resetForRun``,
+``prepareGeometry``, ``OutputGeometry``, ``Adapt`` and ``WriteRestart`` are
+optional as in C++. ``Adapt`` says the mesh did not move by returning ``None`` or
+the equilibrium it was handed, and ``WriteRestart`` is called only with
+``writes_restart = True`` on the class. ``manta.registerEquilibriumModel(name, factory)`` names
 one, so ``EquilibriumModel = "name"`` reaches it from a dict or, through the
 ``manta`` command, from a config file; ``factory(config, grid)`` builds it.
 ``python/Tests/theta_pinch_balance.py`` is ``ThetaPinchPressureBalance``
@@ -1362,4 +1368,4 @@ the block structure, the coupled Jacobian and adjoint solves, the DOF
 bookkeeping and the serialisation, and a model supplies the physics. A 2-D
 Grad–Shafranov solve, or a DESC stellarator equilibrium, plugs in by overriding
 the four ``B`` operations above so that MaNTA never forms the model's Jacobian
-at all. Neither exists yet.
+at all. Neither exists yet as a ``FieldModel``.

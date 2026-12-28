@@ -1,15 +1,17 @@
 # Geometry in the initial, boundary and output hooks — design
 
-A plan, not a description of the code: **steps 0-2 are built, steps 3-8 are
-not.** Written 2026-12-01 against `main` at b3f4ba8 (PR #102, scalars beside
+A plan, not a description of the code: **steps 0-2, 4a and 6 are built, and 8
+at tier 2; steps 3, 4b, 5 and 7 are not.** Written 2026-12-01 against `main` at b3f4ba8 (PR #102, scalars beside
 geometry, just merged), from reading the code only. Step 0 was built the next
 day, in PR #103 (b3fb22d), before this plan reached `main`; §5 records what it
 took. Steps 1 and 2 were built on 2026-12-26 in PR #136, whose own plan
 (`GEOMETRY-OUTPUT-PLAN.md`) records what that took and the four corrections its
 tests forced.
 
-**Steps 3-8 were never built and nothing in them is measured.** Every "costs N
-calls" in them is arithmetic from the code as it stood on 2026-12-01, and
+On 2026-12-27 the batched provider (PR #142), steps 6 and 8 (PR #144) and step
+4a (PR #145) followed, in §10.1's order.
+
+**Nothing in the steps not built is measured.** Every "costs N calls" in them is arithmetic from the code as it stood on 2026-12-01, and
 PR #136 moved some of that code: **§10 is the survey of this file against the
 code of 2026-12-26**, and is the authority wherever this file and §10 disagree.
 Every claim that something changes or does not change a run is a prediction that
@@ -50,11 +52,11 @@ its first write. **That failure was live until PR #136 merged on 2026-12-26**
 -- `477f96d` had made it one refused call a slice instead of 103,243, which is
 the same refusal -- and step 1's announcement is what fixed it.
 
-A residue survives: a C++ case deriving from `AutodiffTransportSystem` with
-`nAux > 0` still makes `nAux x nOut` single-point, all-slot `Geometry` calls on
-every write, through `fillGeometry` and the pointwise provider. Step 4's batched
-`outputSlice()` is what removes it. Steps 5 and 6 are what the mirror case needs
-for its physics.
+The residue that left -- an `AutodiffTransportSystem` case with `nAux > 0` making
+`nAux x nOut` single-point `Geometry` calls on every write -- went with the
+batched provider and `outputSlice()` (PR #142): one call now serves the slice.
+Steps 5 and 6 are what the mirror case needs for its physics, and 5 is the one
+left.
 
 ---
 

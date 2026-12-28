@@ -1,7 +1,7 @@
 # A user convergence test for KINSOL (upstream SUNDIALS change)
 
 Date: 2026-10-12
-Status: design; nothing written against SUNDIALS. Branch `gp-toy-model`.
+Status: design; nothing written against SUNDIALS, and nothing sent upstream.
 The NewtonStep test it would serve is described in `docs/running.rst`.
 
 ## Why

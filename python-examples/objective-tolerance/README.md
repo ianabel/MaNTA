@@ -60,7 +60,8 @@ against `NewtonStep` at `SteadyStateStepTolerance = 1e-6` (a correction of
 nothing else. The share is half the tolerance, the default budget. `res`, `jac`
 and `solves` are residual evaluations, Jacobian builds and Jacobian solves; `adj`
 is adjoint solves; visits are physics point-evaluations per collocation point.
-Measured 2026-10-17:
+Measured 2026-10-17, before a steady solve evaluated the residual at the state it
+returns, which adds one to `res` and to the visits of every row:
 
 | problem | mode | test | tol | share | \|dG\|/\|G\| | iters | res | jac | solves | adj | visits |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -117,8 +118,8 @@ and returns `6.4e-8` and `3.0e-6`. That is the case for the test: the tolerance
 is on the quantity the study reports, and the run says whether it was met.
 
 **It asks the physics for nothing.** Every row's visits are its iterations' own
-residuals and builds, plus the sweep that builds the initial `sigma` and the
-derivative sweep of the end-of-run gradient `solveAdjoint` asks for, exactly as
+residuals and builds, plus the sweep that builds the initial `sigma`, the
+residual at the state returned and the derivative sweep of the end-of-run gradient `solveAdjoint` asks for, exactly as
 for `NewtonStep`; and no row makes an adjoint solve. The wall-clock cost is the
 objective's `dg` once per undamped iteration, which for the NumPy objectives here
 is lost in the noise of a few milliseconds per run (`benchmark.py` prints it).

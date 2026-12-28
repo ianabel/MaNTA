@@ -14,9 +14,9 @@ For each of ``nVars`` variables :math:`u_i(x, t)` it advances
        = S_i(u, q, \sigma, \phi, x, t),
    \qquad q_i = \partial_x u_i,
 
-subject to Dirichlet, Neumann or mixed conditions at each end of the domain. Alongside
-those it can carry ``nAux`` algebraic auxiliary fields :math:`\phi_j`, defined
-pointwise by constraints :math:`G_j = 0`, and ``nScalars`` global unknowns
+subject to Dirichlet, Neumann, mixed or :ref:`general <general-boundaries>`
+conditions at each end of the domain. Alongside those it can carry ``nAux``
+algebraic auxiliary fields :math:`\phi_j`, defined pointwise by constraints :math:`G_j = 0`, and ``nScalars`` global unknowns
 :math:`\mu` that are not functions of :math:`x` at all — a total plasma current,
 say, or a control-loop state.
 
@@ -39,7 +39,8 @@ What MaNTA can additionally do
 * **Steady states.** ``run_ss`` solves for the steady state directly, by
   pseudo-transient continuation or Newton's method, and stops on IDA's test on
   the Newton correction rather than at a fixed final time.
-* **Restarts.** Every run writes a restart file that a later run can resume from.
+* **Restarts.** A run writes a restart file that a later run can resume from,
+  unless ``WriteOutput`` is off.
 * **Self-consistent magnetic fields.** A *field model* can join the system as a
   coupled algebraic block, so that the geometry the transport physics reads and
   the profiles that determine it are solved for together rather than in an outer

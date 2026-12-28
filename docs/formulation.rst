@@ -13,8 +13,8 @@ A transport system defines, for each variable :math:`i`:
 
 .. math::
 
-   a_i \, \partial_t u_i + \partial_x \sigma_i &= S_i(u, q, \sigma, \phi, x, t) \\
-   \sigma_i &= \hat\sigma_i(u, q, x, t) \\
+   a_i \, \partial_t u_i + \partial_x \sigma_i &= S_i(u, q, \sigma, \phi, \mu, \partial_t u, x, t) \\
+   \sigma_i &= \hat\sigma_i(u, q, \phi, x, t) \\
    q_i &= \partial_x u_i
 
 with :math:`q` introduced as an independent unknown so that the flux may depend
@@ -30,7 +30,7 @@ is whatever value satisfies :math:`G_j = 0` at that point, given the other
 fields. The scalar constraints :math:`G_s` are global — each is a single equation
 in the whole solution, so it may contain integrals over the domain — and each may
 be algebraic or differential (carrying :math:`\dot\mu`), which is declared per
-scalar through ``isScalarDifferential``.
+scalar in the case's ``SystemSpec`` (``ScalarSpec::differential``).
 
 A fourth family is present only when a :doc:`field model <field_coupling>` is
 attached:
@@ -147,9 +147,9 @@ supplies it in an unusual way:
   scalar's row reads that scalar only through its time derivative, as an
   integral controller's does.
 * With a field model attached, ``solveJacEq`` wraps *that* in a second block
-  elimination onto :math:`\psi` — exactly, or by an accelerated block
-  Gauss–Seidel sweep that escalates to the exact form rather than returning an
-  under-converged answer. See :ref:`field-solve`.
+  elimination onto :math:`\psi` — exactly, by an accelerated block
+  Gauss–Seidel sweep, or by GMRES, the last two escalating to the exact form
+  rather than returning an under-converged answer. See :ref:`field-solve`.
 
 Static condensation is what makes HDG attractive here: the only globally coupled
 system is the one for :math:`\lambda`, whose size is (number of faces) ×
@@ -268,8 +268,8 @@ where :math:`\kappa/h` is large degrades the interior instead.
       frozen-:math:`\tau` equations. From a state where :math:`\tau` is sensitive
       to them, the re-evaluated residual can exceed the one the step started from
       on every step, and the continuation stalls. That was seen once, with
-      ``NewtonJacobianReuse`` at its default; with a fresh Jacobian every Newton
-      iteration the same run never reached such a state.
+      ``NewtonJacobianReuse`` at 10, its default then; with a fresh Jacobian
+      every Newton iteration the same run never reached such a state.
 
    ``"JacobianBuild"``
       As ``"ContinuationStep"``, and also at every Jacobian build, so :math:`\tau`

@@ -529,7 +529,7 @@ public:
         out = (*f)(i, view(s), x, t).cast<Values>();
     } catch (const std::exception &e) {
       throw std::runtime_error(
-          std::string("Error occurred when trying to calculate dSources_dq: ") +
+          std::string("Error occurred when trying to calculate dSigmaFn_dq: ") +
           e.what());
     }
   };

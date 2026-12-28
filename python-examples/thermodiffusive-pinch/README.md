@@ -53,7 +53,7 @@ cells.
 
 **Accuracy per evaluation**, from Newton steady solves. The error is the
 relative L1 error in each channel. A visit is the model at one point, both
-channels at once.
+channels at once. The `Newton` and `PseudoTransient` visits were measured before a steady solve evaluated the residual at the state it returns, which adds one to each.
 
 | cells | k | visits/point | error n | error T |
 |---|---|---|---|---|
@@ -76,11 +76,11 @@ error is the same, 4-5e-6, whatever the method.
 | 0.1 | 7 | 13 | 167 |
 | 1 | 7 | 13 | 154 |
 | 10 | 7 | 9 | 203 |
-| 100 | 7 | 9 | **fails** (`IDASolve could not complete`) |
+| 100 | 7 | 9 | 281 (failed when first measured) |
 
 Newton's cost does not see the disparity at all: it never resolves the
-transient. Time marching pays for both time scales, and at `D = 100`, where
-the density relaxes 100 times faster than the temperature, it fails.
+transient. Time marching pays for both time scales, and most at
+`D = 100`, where the density relaxes 100 times faster than the temperature.
 
 [`../reference-algorithms/`](../reference-algorithms/) runs the published ASTRA
 scheme and TGYRO's iteration on the same problem. At `D = 1` they cost 82 and

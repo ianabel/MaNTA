@@ -10,8 +10,8 @@ transport*, Journal of Computational Physics **185** (2003) 399–426, Section
 The third of the three benchmarks in this tree, and the one that ends
 differently. [`../park-convergence/`](../park-convergence/) measures spatial
 accuracy per call and [`../jardin-critical-gradient/`](../jardin-critical-gradient/)
-measures the nonlinear solve; **this one marks a boundary MaNTA's formulation
-cannot currently cross**, and identifies what stops it.
+measures the nonlinear solve; **this one marks a boundary time marching cannot
+currently cross**, and identifies what stops it.
 
 ## The problem
 
@@ -41,9 +41,9 @@ singular-matrix warning needs `D` to change sign, which a square cannot.
     python diagnostics.py    # why the error is what it is; see ANALYSIS.md
     python diagnostics.py 9  # one section: the axis condition on sigma vs on q
 
-`run.conf` sets `SuppressAlgebraicError = true`, without which this problem does
-not run at all *from the initial condition this case uses* — that qualification
-matters and is measured in [`ANALYSIS.md`](ANALYSIS.md) §2. See
+`run.conf` sets `SuppressAlgebraicError = true`, without which this problem fails
+at some resolutions *from the initial condition this case uses* — that
+qualification matters and is measured in [`ANALYSIS.md`](ANALYSIS.md) §2. See
 `docs/running.rst` for what the key costs.
 
 [`ANALYSIS.md`](ANALYSIS.md) is the companion to this file: where the error
@@ -76,9 +76,11 @@ inversion is misprinted.
 
 ## Where MaNTA gives out, and what moves the wall
 
-Shestakov's Section 2.1 sets `n_b = 0`, and **that remains out of reach**: it
+Shestakov's Section 2.1 sets `n_b = 0`, and **that remains out of reach of time marching**: it
 runs at exactly one of the five resolutions tried, and only with
 `SuppressAlgebraicError`. What that key does buy is most of the way there.
+A direct steady solve does reach it: `Newton` and `PseudoTransient` converge at
+all five (`../paper-figures/shestakov_wall_zero.py`).
 `benchmark.py`'s second table, relative L1 error against the closed form:
 
 | `n(Lx)` | flag | 10c/k1 | 10c/k2 | 10c/k3 | 20c/k2 | 20c/k3 |
@@ -86,13 +88,13 @@ runs at exactly one of the five resolutions tried, and only with
 | 0 | off | fail | fail | fail | fail | fail |
 | 0 | **on** | fail | 2.55e-2 | fail | fail | fail |
 | 1e-3 | off | fail | fail | fail | fail | fail |
-| 1e-3 | **on** | fail | 3.30e-2 | 1.85e-2 | 1.64e-2 | 5.32e-2 |
-| 1e-2 | off | fail | fail | fail | fail | fail |
+| 1e-3 | **on** | fail | 3.30e-2 | 1.85e-2 | 1.64e-2 | 3.78e-3 |
+| 1e-2 | off | 4.66e-2 | 1.99e-2 | fail | 9.83e-3 | fail |
 | 1e-2 | **on** | 4.66e-2 | 1.99e-2 | 1.11e-2 | 9.83e-3 | 5.52e-3 |
 | 0.1 | off | 2.55e-2 | 1.06e-2 | 5.87e-3 | 5.21e-3 | 2.90e-3 |
 | 0.1 | **on** | 2.55e-2 | 1.06e-2 | 5.87e-3 | 5.21e-3 | 2.90e-3 |
 
-So `n_b >= 1e-2` goes from failing everywhere to working everywhere, the paper's
+So `n_b >= 1e-2` goes from failing at some resolutions to working everywhere, the paper's
 own Section 2.2 value of 1e-3 becomes usable at most resolutions, and Section
 2.1's zero is widened into rather than cured. Note the last two rows: where both
 settings work the flag changes the answer by **nothing at all** — every digit
@@ -127,15 +129,18 @@ a 0/0 at `u = 0` — finite in the exact solution, where `n ~ (Lx−x)^3` and
 `d(sigma_hat)/du = -2 D0 q^3/u^3` diverges outright. Shestakov never forms
 either derivative: he lags `D` over previous iterates and needs no Jacobian at
 all, and his `max(0, D)` plus lumping give him an M-matrix that *guarantees*
-`n >= 0`. MaNTA has no positivity mechanism and a Newton method that must
-evaluate the derivative that blows up. This problem probes exactly that gap.
+`n >= 0`. MaNTA's discretisation guarantees nothing of the kind: a variable
+bound (`manta.Bound.Positive`) refuses a step that breaches it, which is not the
+same as a scheme that cannot make one, and this case declares none. Its Newton
+method must evaluate the derivative that blows up. This problem probes exactly
+that gap.
 
 **What actually fails is IDA's error test.** Run under `SUNLOGGER_INFO_FILENAME`,
 every failing step shows the Newton converging in **2 iterations, status
 success**, and the step then dying with `dsm = 15.7011094228028` — *identical*
 at `h = 1e-7` and at larger `h`. A local error estimate that will not shrink
 with `h` is the signature of an algebraic component in the error test, and
-`IDASetSuppressAlg` is never called, so `sigma` is in it. Since `sigma` is what
+with `SuppressAlgebraicError` off `IDASetSuppressAlg` is not called, so `sigma` is in it. Since `sigma` is what
 grows without bound here, the error test is unsatisfiable however small the step.
 
 That diagnosis predicts two cures, and both work. Loosening `Absolute_tolerance`
@@ -145,8 +150,8 @@ too loose lets the solution wander to where the flux blows up anyway.
 
 The better one is to take the algebraic rows out of the test altogether, which
 is what `SuppressAlgebraicError = true` does (`IDASetSuppressAlg`). `run.conf`
-sets it, and at this case's `BOUNDARY_DENSITY` of 0.01 the problem does not run
-at all without it. **It is off by default in MaNTA and should stay that way**:
+sets it, and at this case's `BOUNDARY_DENSITY` of 0.01 the problem fails at two of
+the five resolutions without it. **It is off by default in MaNTA and should stay that way**:
 `sigma`, `q`, `lambda` and `phi` are then controlled only by the Newton
 tolerance, a restart file serialises all of them — a round trip degrades from
 `1.9e-6` to `8.6e-4` — and `phi` is a physics quantity in its own right when
@@ -168,13 +173,13 @@ At `n(Lx) = 0.05` with the flag on, in PERFORMANCE.md's units:
 
 | cells | k | points | flux calls | deriv pts | visits/point | error |
 |---|---|---|---|---|---|---|
-| 10 | 1 | 20 | 4040 | 660 | 235 | 3.06e-2 |
-| 10 | 2 | 30 | 5580 | 900 | 216 | 1.29e-2 |
-| 10 | 3 | 40 | 8880 | 1360 | 256 | 7.17e-3 |
-| 20 | 2 | 60 | 12180 | 2040 | 237 | 6.35e-3 |
-| 20 | 3 | 80 | 14480 | 2960 | 218 | 3.55e-3 |
+| 10 | 1 | 20 | 4300 | 720 | 251 | 3.06e-2 |
+| 10 | 2 | 30 | 6060 | 990 | 235 | 1.29e-2 |
+| 10 | 3 | 40 | 8800 | 1520 | 258 | 7.17e-3 |
+| 20 | 2 | 60 | 12960 | 2280 | 254 | 6.35e-3 |
+| 20 | 3 | 80 | 14480 | 3200 | 221 | 3.55e-3 |
 
-Two things to read here. The **visit count is 216–256**, against ~120 for Park's
+Two things to read here. The **visit count is 221–258**, against ~130 for Park's
 problem and ~200 for Jardin's — this is still the hardest of the three for the
 time integrator, which is the point of it. It was 308–375 before
 `SuppressAlgebraicError`: dropping the algebraic rows from the error test buys
@@ -216,7 +221,7 @@ overrides it back to `TimeMarch` -- not for speed, but because this case exists 
 document a boundary, and time marching is the path that follows the physics into
 it. On cost, a steady solve wins here as it does elsewhere. Visits per point at 10
 cells, `k = 3` (`python-examples/paper-figures/steady_modes.py`): time marching
-258, pseudo-transient 31, Newton 29.
+258, pseudo-transient 32, Newton 30.
 
 That reverses what this section used to say -- pseudo-transient 705 and Newton 731
 against time marching's 283, 2.5x worse -- and the reversal is entirely
@@ -230,8 +235,8 @@ now -- that does not happen.
 
 Of the three things Shestakov's scheme has and MaNTA does not, one has now been
 tried. `IDASetSuppressAlg` is in the tree as `SuppressAlgebraicError`, and it
-moved the wall from `n_b >= 0.07` to `n_b >= 1e-2` while making the runs a third
-cheaper — but it did not reach `n_b = 0`, and it is not free, so it is off by
+moved the wall, as first measured, from `n_b >= 0.07` to `n_b >= 1e-2` while making the runs a third
+cheaper — but it did not get time marching to `n_b = 0`, and it is not free, so it is off by
 default.
 
 The two that remain are the ones that would: a **positivity-preserving
@@ -254,11 +259,12 @@ Imposing the condition on `sigma` instead — which `zeroFlux = true` already do
 gradient.
 
 That is not a setting for this benchmark, for two reasons. It is a *global* flag,
-so it cannot express a per-end condition; and a pure flux condition is not yet
-robust here — `sigma_hat = D0 q^3/u^2` has a triple root at the `q(0) = 0` the
-solution approaches, leaving `q(0)` weakly determined, and 18, 20 and 60 cells
-stop converging. What the problem wants is a **mixed** row, `b q + d sigma = c`,
-which is `FEATURES.md`'s first item. Collocating at a node set that includes the
+so it cannot express a per-end condition; and a pure flux condition leaves `q(0)`
+weakly determined — `sigma_hat = D0 q^3/u^2` has a triple root at the `q(0) = 0`
+the solution approaches — so 18, 20 and 60 cells stopped converging when this was
+measured, though all three converge now. What the problem wants is a **mixed**
+row, `b q + d sigma = c`, which is per end and now exists as `manta.Mixed`; this
+case does not use it. Collocating at a node set that includes the
 cell ends would address the same thing differently.
 
 See [`ANALYSIS.md`](ANALYSIS.md) §5–8 for the evidence — §8 for the measurement

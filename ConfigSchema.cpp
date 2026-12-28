@@ -108,7 +108,7 @@ const std::vector<Entry> &table()
          "How a steady state is reached: PseudoTransient (default), TimeMarch (integrate to it), "
          "or Newton (pseudo-transient with an infinite first step). See docs/running.rst."},
         {"PseudoTransientInitialStep", {}, Type::Double, Category::Solver, false, false, 0.0,
-         "First pseudo-time step for SteadyStateSolver = PseudoTransient; 0 means use delta_t."},
+         "First pseudo-time step for SteadyStateSolver = PseudoTransient; 0 means use initialTimestep, or delta_t if that is zero too."},
         {"PseudoTransientMaxStep", {}, Type::Double, Category::Solver, false, false, 0.0,
          "Cap on the pseudo-time step; 0 means uncapped."},
         {"PseudoTransientSERRate", {}, Type::Double, Category::Solver, false, false, 1.0,
@@ -128,8 +128,9 @@ const std::vector<Entry> &table()
          "Costs one physics and one derivative evaluation at the enriched nodes per estimate. "
          "Needs solveAdjoint and EstimateObjectiveOnFinish. See docs/adjoints.rst."},
         {"MaxContinuationSteps", {}, Type::UInt, Category::Solver, false, false, 200u,
-         "KINSol calls one steady solve may make before giving up. Each is a full Newton solve, "
-         "so a healthy run uses ten or so and the default is a runaway backstop. Lower it to stop "
+         "Continuation steps one steady solve may take before giving up, "
+         "each a KINSol call under SteadyStateTest = Residual. A healthy run uses ten or so and the "
+         "default is a runaway backstop. Lower it to stop "
          "a solve early enough to inspect, then resume it. Minimum 1."},
         {"NewtonMaxIterations", {}, Type::UInt, Category::Solver, false, false, 20u,
          "Newton iterations one inner solve may take before handing back to the continuation "

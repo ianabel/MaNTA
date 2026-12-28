@@ -1,7 +1,7 @@
 # Sources that carry time derivatives
 
 Date: 2026-09-21
-Status: phases 1 and 3 implemented; phase 2 (geometry time derivatives) not started.
+Status: phases 1 and 3 implemented and on `main`; phase 2 (geometry time derivatives) not started.
 
 Where the implementation departed from this document, the text below has been
 left as written and the departure recorded at the point it happens, rather than

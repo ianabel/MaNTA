@@ -1,7 +1,8 @@
 # Mesh refinement — working notes
 
-Notes for `features/mesh-refinement`, written at a deliberate pause and kept up
-as pieces of it land. `FEATURES.md:4` is the roadmap entry; `refs/Refs.md`
+Notes from the mesh-refinement work, written at a deliberate pause and kept up as
+pieces of it landed; all of it is on `main` now, and "this branch" below is
+`features/mesh-refinement`, where the notes began. `FEATURES.md:4` is the roadmap entry; `refs/Refs.md`
 ("Mesh adaptivity") indexes the four papers and records what each supplies.
 This file records what was **measured** here, which is a different thing, and
 what the measurements changed about the plan. The status table says which parts
@@ -19,11 +20,11 @@ and the retractions are recorded deliberately.
 | | |
 | --- | --- |
 | Phase 0 (spike) | done, on three benchmarks |
-| Phase 1 (into the solver) | **the plan as written should not be built** — see "What the measurements changed". Working through the revised order at the end of this file instead. |
-| Landed on `main` | the two side quests, **#13** restart use-after-free and **#14** `getDerivative`; then **#15** steady-state output, PTC diagnostics and the SER config keys — most of step 2 below; then **#16**, a restart that can resume at a different polynomial degree, which is step 4's state transfer |
-| On this branch | steps 1–3 below, merged onto `main` as of 2026-09-30 on `features/mesh-refinement-revival` (131 commits of `main` merged in; the resolutions are in that merge commit's message). |
-| In review | **#17**, step 4 — global-`k` by Giorgiani's rule, plus `SteadyStateSolve`. Built on `feature-degree-adaptivity`, branched from `main` rather than from here, so none of it is below. |
-| Next | **Built.** `MeshAdaptation` runs the p → h → p sequence (`MeshAdaptation.{hpp,cpp}`, `docs/adaptivity.rst`), and **§11** removed the last blocker: `KINSol -7` treated as fatal was the whole of §5's "PTC cannot do Shestakov", so the driver now runs that problem at 262×. What is open: the two cell counts §11 leaves unexplained, carrying `dt` across a remesh, and TimeMarch. Everything below §8 settles the scheme; it is now description rather than plan. Formerly:** Solve uniform at `k >= 4`; decide from the per-cell decay rate whether to grade and at which end (§10); if so rebuild at the *same cell count*, graded as hard as the solver tolerates (§9, worth 14900× at fixed DOF); then run global-`k` to tolerance (#17). **The order is forced, not chosen** — at `k = 2` the grading decision is not merely unreliable but *reversed*. The mesh half is now configurable (`GradedGridBoundary`), so what is left to build is the decision and the loop. Per-cell `p` is gated *no*. Also open: carrying `dt` across a remesh, now that the norm allows it. |
+| Phase 1 (into the solver) | **the plan as written should not be built** — see "What the measurements changed". The revised order at the end of this file was followed instead. |
+| Landed first | the two side quests, **#13** restart use-after-free and **#14** `getDerivative`; then **#15** steady-state output, PTC diagnostics and the SER config keys — most of step 2 below; then **#16**, a restart that can resume at a different polynomial degree, which is step 4's state transfer |
+| Then | steps 1–3 below, and **#17**, step 4 — global-`k` by Giorgiani's rule, plus `SteadyStateSolve` |
+| Last | the p → h → p sequence, as `MeshAdaptation` (`MeshAdaptation.{hpp,cpp}`, `docs/adaptivity.rst`). The order is forced: at `k = 2` the grading decision is *reversed* (§10). **§11** removed the last blocker — `KINSol -7` treated as fatal was the whole of §5's "PTC cannot do Shestakov" — so the driver runs that problem, at 262×. |
+| Open | the two cell counts §11 leaves unexplained, carrying `dt` across a remesh, and TimeMarch. Per-cell `p` is gated *no* (§8). |
 
 ## 1. The loop runs with zero core changes
 

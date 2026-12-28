@@ -395,7 +395,8 @@ kink, and the error *rises*, to 1.58e-02.
 The regraded mesh keeps ``GridSize`` cells. ``GradingCells = 0`` means *as many as
 the budget allows*, i.e. ``GridSize - 1``, which minimises :math:`h_0`; note this
 differs from what ``GradingCells = 0`` means on the manual ``GradedGridBoundary``
-path, where it is half the grid. Here exactly one end is being graded and the error
+path, where it is a third of the grid for each end when both are graded and half
+of it for one. Here exactly one end is being graded and the error
 is known to be :math:`0.0487 h_0`, so filling the layer is the right default —
 measured, 9 cells of 10 beat 5 of 10 by 48×.
 
@@ -444,8 +445,8 @@ A run reports each stage:
      decay rate: lower end 2.85, interior median 19.4, upper end 19.2; measurable up to 24.8
      roughness vs interior: lower 6.80x, upper 1.01x, threshold 2.00x -> grade Lower
      layer: 0.1 of the domain, the sampling mesh's end cell
-     attempt 1: ratio 0.3, narrowest cell 6.561e-06 of the domain
-   Mesh adaptation: adapting the degree on the graded mesh
+     attempt 1: ratio 0.3, 9 cells in the layer, narrowest cell 6.561e-06 of the domain
+   Mesh adaptation: adapting the degree on the regraded mesh
 
 What it is worth, measured end to end on a problem whose steady state is
 :math:`u = x - x^{4/3}` — an :math:`x^{4/3}` singularity at the axis, and linear in
@@ -621,6 +622,9 @@ Restrictions, all refused rather than warned about:
   condition and integrate the interval again.
 * Not with ``DegreeLadder`` or ``GridLadder``, which choose the sequence of
   discretisations by hand where this driver chooses it itself.
+* Not with a ``FieldModel`` or an ``EquilibriumModel``, which the driver cannot
+  carry from one solver to the next, nor with spatial adjoint parameters, whose
+  number depends on the degree.
 
 .. note::
 

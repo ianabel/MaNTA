@@ -405,4 +405,4 @@ condition already breaches (k = 1 at the smallest walls) are left out.
   20 cells whatever the rule and the initial step (pseudo-transient at
   `u_b = 1e-6` with `k = 2` and at 0 with `k = 3`; Newton at 0 with `k = 3`).
 
-The paper's sentence (§4) waits until the branch is merged.
+The paper's sentence (§4) waited for the branch, which merged in PR #126.

@@ -1,9 +1,9 @@
 
 Lists upcoming features that are in development or being thought about
 
-- Explore adaptive mesh-refinement schemes; first to the PTC steady-state algorithm or possibly the direct newton solve as well; then work out if it's possible to add to the real TimeMarch (requires interpolating history to allow IDA's BDF methods to work, and requires the hooks for that to be in SUNDIALS)
+- ~~Explore adaptive mesh-refinement schemes~~ **Done for steady solves**; first to the PTC steady-state algorithm or possibly the direct newton solve as well; then work out if it's possible to add to the real TimeMarch (requires interpolating history to allow IDA's BDF methods to work, and requires the hooks for that to be in SUNDIALS)
 
-  **Partly done, and not in the shape this entry expected.** `DegreeAdaptation`
+  **Not in the shape this entry expected.** `DegreeAdaptation`
   adapts the global *polynomial degree* between steady solves — see
   `docs/running.rst`. It went first because that is where the win looked to be,
   and it covers both steady modes at once, since `SteadyMode::Newton` is the same
@@ -30,8 +30,9 @@ Lists upcoming features that are in development or being thought about
   * per-cell degrees are **gated no** — 217 `(k+1)` sites for a few percent of DOF,
     because the smooth region's degrees were measured to buy nothing.
 
-  Still open: the driver that runs that sequence; and TimeMarch, which is blocked
-  on exactly what this entry says.
+  The driver that runs that sequence is built (`MeshAdaptation`,
+  `docs/adaptivity.rst`). Still open: TimeMarch, which is blocked on exactly what
+  this entry says.
 
 - ~~Scope out coupling to a magnetic field solver.~~ **Done, in 1-D.** The
 coupling described here is implemented: a `FieldModel` supplies `nFieldDOF`
@@ -69,5 +70,3 @@ side at every resolution measured, 12x faster than exact at `nField = 132`. See
   * **A Python or JAX tier-2 field model.** `FieldModel` has no pybind11
     class, so a field with unknowns of its own is C++ only. Tiers 0 and 1, a
     field as a black box (`manta.EquilibriumModel`), can be written in Python.
-  * A structural gap in the coupled adjoint: a field residual that depends on
-    an adjoint parameter, in `TODO`.
