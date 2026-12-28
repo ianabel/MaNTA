@@ -112,8 +112,8 @@ state in three runs of twelve and `Nodal` in none, and at a zero Dirichlet value
 the face evaluation is a 0/0 that `Nodal` never makes. `docs/formulation.rst`
 has the tables. `ContinuationStep` is a fixed-point iteration on tau that
 pseudo-time cannot damp (tau reads `q`, and under `Face` `lambda`, which are
-algebraic); it stalled once, under the default Jacobian reuse, and not with
-`NewtonJacobianReuse = 1`. The adjoint would carry neither, so
+algebraic); it stalled once, at `NewtonJacobianReuse = 10`, then the
+default, and not at 1. The adjoint would carry neither, so
 `applySolverConfig` refuses `Diffusive` with `solveAdjoint`.
 
 **`printSources` reads the source cache through a basis of the residual's

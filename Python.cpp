@@ -1045,11 +1045,11 @@ PYBIND11_MODULE(_manta, m) {
       m, "SteadyOutcome", "enum.IntEnum",
       "Why a steady solve, or one slice of one, stopped.\n\n"
       "NotRun: no steady solve has been taken on this solver.\n"
-      "Converged: ||F|| fell below SteadyStateTolerance.\n"
+      "Converged: the run's SteadyStateTest was met.\n"
       "OutOfSteps: a budget was spent, MaxContinuationSteps or MaxRejectedSteps. "
       "Not a failure: the state reached is the last accepted one, and "
       "continue_steady() resumes from it and the pseudo-time step.\n"
-      "SolverFailed: KINSol failed in a way pseudo-transient damping cannot answer.\n"
+      "SolverFailed: the solve failed in a way pseudo-transient damping cannot answer.\n"
       "Stalled: SteadyStateTest = Objective only. The Newton correction reached "
       "round-off with an objective's estimated error still above its tolerance; "
       "the state is as converged as the solve can make it.\n"
@@ -1061,13 +1061,13 @@ PYBIND11_MODULE(_manta, m) {
       .value("NotRun", SystemSolver::SteadyOutcome::NotRun,
              "No steady solve has been taken on this solver.")
       .value("Converged", SystemSolver::SteadyOutcome::Converged,
-             "||F|| fell below SteadyStateTolerance.")
+             "The run's SteadyStateTest was met.")
       .value("OutOfSteps", SystemSolver::SteadyOutcome::OutOfSteps,
              "A budget was spent: MaxContinuationSteps, or MaxRejectedSteps. Not a "
              "failure: the state reached is the last accepted one, and "
              "continue_steady() resumes from it and the pseudo-time step.")
       .value("SolverFailed", SystemSolver::SteadyOutcome::SolverFailed,
-             "KINSol failed in a way pseudo-transient damping cannot answer.")
+             "The solve failed in a way pseudo-transient damping cannot answer.")
       .value("Stalled", SystemSolver::SteadyOutcome::Stalled,
              "SteadyStateTest = Objective only: the Newton correction reached round-off "
              "with an objective's estimated error still above its tolerance. The state "

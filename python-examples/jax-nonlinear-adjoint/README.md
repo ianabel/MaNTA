@@ -1,9 +1,10 @@
 # Nonlinear diffusion on the batched interface
 
-`manta.jax.VectorizedTransportSystem` rather than `JAXTransportSystem`. A
-vectorised case overrides `ComputePhysics` and `ComputePhysicsDerivatives` and
-is called once per batch of quadrature points instead of once per point, which
-is what lets the whole evaluation be a single JAX computation.
+`manta.jax.VectorizedTransportSystem` rather than `JAXTransportSystem`. The
+case still writes `sigma` and `source` for one point; the base class supplies
+`ComputePhysics` and `ComputePhysicsDerivatives`, which are called once per batch
+of quadrature points instead of once per point, and that is what lets the whole
+evaluation be a single JAX computation.
 
 ## Running it
 

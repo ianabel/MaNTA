@@ -63,7 +63,8 @@ at high, so **a timing claim that does not state `k` is under-specified**.
 
 **`main` is protected: work goes on a branch and merges through a pull request.**
 No approving review is required, so a PR merges as soon as its required checks
-are green; `strict: true`, so it must be up to date with `main` first.
+are green. `strict` is off (2026-12-27), so a branch need not be up to date with
+`main` first.
 
 **A required context is matched by the job's rendered name**, so adding, dropping
 or relabelling a leg changes what the rule must list, and a context nothing

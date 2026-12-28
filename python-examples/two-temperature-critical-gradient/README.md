@@ -56,7 +56,7 @@ The initial condition is Jardin's initial gradient, 1, in each channel.
 Visits per point to reach the steady state; one visit is the model at one point,
 both channels at once. The worst-channel L1 error is at round-off
 (3.2e-16 to 9.9e-15) for PseudoTransient and TimeMarch; Newton stops at 2.7e-8
-without exchange and 4.8e-11 with it, set by its test on the Newton correction:
+without exchange and 4.8e-11 with it, set by its test on the Newton correction. The `Newton` and `PseudoTransient` visits were measured before a steady solve evaluated the residual at the state it returns, which adds one to each.
 
 | exchange | cells | k | Newton | PseudoTransient | TimeMarch |
 |---|---|---|---|---|---|

@@ -82,7 +82,7 @@ class CMakeBuildPy(build_py):
             # configured must not quietly rewrite their settings -- turning their
             # unit tests off as a side effect of `pip install .` would be a
             # surprising thing for a packaging step to do. MANTA_TESTS=OFF is
-            # here so a machine with no Boost can still install the package.
+            # here because installing the package needs no unit tests.
             configure += ["-DCMAKE_BUILD_TYPE=Release", "-DMANTA_TESTS=OFF"]
 
         jobs = os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") or str(

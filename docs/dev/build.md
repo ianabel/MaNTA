@@ -103,7 +103,7 @@ the regime where the answer is "nothing".** Measured 2026-08-25, g++-15.2.0 at
 So the assertions are close to free at the polynomial degrees the fixtures use
 and cost 7-9% at k = 8-10. The mechanism is why: Eigen's assertions guard its
 *API* — `operator()`, resize, block construction — not its inner kernels, which
-address raw pointers; MaNTA's own are 26 shape checks in `Matrices.cpp`, one or
+address raw pointers; MaNTA's own are 25 shape checks in `Matrices.cpp`, one or
 two per assembled block. Both are O(1) per *call*, so what matters is how many
 calls there are per unit of arithmetic, and that is what raising `k` changes: the
 blocks get bigger without the call count following.

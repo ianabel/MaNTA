@@ -141,9 +141,11 @@ references to ``__gcov_init``.
 Continuous integration
 ----------------------
 
-CI builds and runs all three suites under five compilers, one matrix leg each:
-g++ 14, g++ 15, clang++ 19, clang++ 20 and clang++ 21, plus a separate coverage
-job. ``fail-fast`` is off, so when one compiler breaks the others' results are
+CI builds and runs all three suites under six compilers, one matrix leg each:
+g++ 14, 15 and 16 and clang++ 19, 20 and 21. Further legs repeat them against
+Eigen 5.0.1, with OpenMP, and in Fedora and AlmaLinux 10 containers, and separate
+jobs measure coverage, build these pages and exercise :doc:`out_of_tree`.
+``fail-fast`` is off, so when one compiler breaks the others' results are
 still there to tell you whether it is a real bug or that compiler's opinion.
 
 Running the regression suite under clang doubles as a cross-compiler check on the

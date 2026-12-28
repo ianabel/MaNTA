@@ -1274,7 +1274,7 @@ BOOST_AUTO_TEST_CASE(a_ladder_reaches_the_same_answer_as_a_direct_solve)
     // identical at every tolerance from 1e-8 to 1e-14, because neither was
     // converging to anything.
     //
-    // The seeds still differ, deliberately -- see TODO -- and this now passes
+    // The seeds still differ, deliberately, and this now passes
     // anyway, because the datum is written back into those entries at every
     // point the state is reported, writeSteadyState() included. So the whole
     // vector is in scope here, and keeping it that way is the point of the test:

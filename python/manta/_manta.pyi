@@ -888,9 +888,9 @@ class SteadyOutcome(enum.IntEnum):
     Why a steady solve, or one slice of one, stopped.
     
     NotRun: no steady solve has been taken on this solver.
-    Converged: ||F|| fell below SteadyStateTolerance.
+    Converged: the run's SteadyStateTest was met.
     OutOfSteps: a budget was spent, MaxContinuationSteps or MaxRejectedSteps. Not a failure: the state reached is the last accepted one, and continue_steady() resumes from it and the pseudo-time step.
-    SolverFailed: KINSol failed in a way pseudo-transient damping cannot answer.
+    SolverFailed: the solve failed in a way pseudo-transient damping cannot answer.
     Stalled: SteadyStateTest = Objective only. The Newton correction reached round-off with an objective's estimated error still above its tolerance; the state is as converged as the solve can make it.
     Refined: a sliced solve under DegreeAdaptation converged a level and raised the degree. Not a failure, and not the end: continue_steady() solves the next level, starting from this one's answer.
     

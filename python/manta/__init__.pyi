@@ -1,7 +1,7 @@
 """Type stubs for the `manta` package.
 
 The compiled core's stub, `_manta.pyi`, is generated from the extension by
-`make stubs` and must not be edited. This file is the hand-written half: it
+the `stubs-update` target and must not be edited. This file is the hand-written half: it
 covers the Python layer in __init__.py, which stubgen cannot see.
 
 What it buys, beyond editor completion on an otherwise opaque extension: a
@@ -85,8 +85,8 @@ class TransportSystem(_TransportSystem):
     """Base class for a physics case.
 
     A subclass declares what it is with the three class attributes and
-    implements the hooks it needs. Only SigmaFn and Sources are required; an
-    absent derivative hook means that block is identically zero.
+    implements the hooks it needs. SigmaFn, Sources, InitialValue and
+    InitialDerivative are required; an absent derivative hook means that block is identically zero.
     """
 
     variables: Sequence[Field]

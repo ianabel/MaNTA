@@ -18,7 +18,7 @@ compiler: g++ 14.3 or newer, or clang++ 18 or newer.
    image's g++ 14.3.0 and on AlmaLinux 10's system gcc 14.3.1 -- RHEL 10's
    compiler, which RHEL keeps for the life of the release -- and the reproduction
    passes on 14.3.0 with the member in place. Whether 14.3 fixed it or the test
-   misses it is not known, so the build still warns when it sees g++ 14;
+   misses it is not known, so the build warns when it sees a g++ 14 below 14.3;
    ``docs/dev/build.md`` and ``TODO`` carry the reproduction.
 
 The clang floor is measured rather than assumed, and so was the old gcc one:
@@ -33,8 +33,8 @@ That ``constexpr`` was decorative and is now ``inline``.
 clang++ 18, clang++ 19 and clang++ 21 have each been verified by hand to build the
 solver, the Python module and all three test suites clean under ``-Wall -Werror``.
 CI's ubuntu legs are g++ 14, 15 and 16 and clang++ 19, 20 and 21 against the
-distribution's Eigen, then g++ 15 and clang++ 19 again against Eigen 5.0.1; its
-container legs are Fedora and AlmaLinux 10. clang++ 18 is deliberately not among
+distribution's Eigen, then g++ 15 and clang++ 19 again against Eigen 5.0.1, and
+g++ 15 with OpenMP; its container legs are Fedora and AlmaLinux 10. clang++ 18 is deliberately not among
 them, so it is verified rather than guarded.
 
 .. note::
@@ -70,8 +70,8 @@ System libraries, which you install yourself:
    * - SUNDIALS
      - **7.1.0 or newer**, built with **IDA and KINSOL**. Not 6.x — MaNTA links
        ``sundials_core`` and uses ``SUNContext``, neither of which exists before
-       v7. KINSOL drives the steady-state solver; without it the build stops at
-       ``kinsol/kinsol.h`` rather than at the link step.
+       v7. KINSOL drives the steady-state solver; without it the configure step
+       stops.
    * - netCDF C and netCDF C++
      - 4.3 or newer for the C++ interface, which needs netCDF C 4.6.0 or newer.
    * - BLAS
@@ -98,8 +98,7 @@ Clone with submodules:
    git clone --recurse-submodules https://github.com/ianabel/MaNTA.git
 
 If you have already cloned without that flag, ``extern/`` will contain three
-empty directories and the build will stop at
-``fatal error: toml.hpp: No such file or directory``. Populate them with
+empty directories and the configure step will stop. Populate them with
 
 .. code-block:: sh
 
@@ -258,8 +257,8 @@ ones:
    * - Option
      - Effect
    * - ``MANTA_TESTS``
-     - Build the Boost.Test unit tests. ``OFF`` also removes the Boost
-       requirement. Default ``ON``.
+     - Build the Boost.Test unit tests. Default ``ON``. ``OFF`` does not remove
+       the Boost requirement: the solver uses Boost.Math.
    * - ``MANTA_PYTHON``
      - Build the ``manta`` Python extension. Default ``ON``.
    * - ``MANTA_OPENMP``
@@ -272,6 +271,9 @@ ones:
    * - ``MANTA_ASSERTS``
      - Keep ``assert()``, and so Eigen's assertions, in an optimised build.
        Default ``ON``; ``OFF`` defines ``NDEBUG``.
+   * - ``MANTA_WERROR``
+     - Treat compiler warnings as errors, except in a Coverage build. Default
+       ``ON``.
    * - ``MANTA_VERBOSE``
      - Define ``VERBOSE`` — extra solver logging.
    * - ``MANTA_PHYSICS_DEBUG``
@@ -327,7 +329,7 @@ the script needs ``coreutils`` and ``cmake``.
 
    An install from a copy of that script predating the steady-state solver has
    no KINSOL — it passed ``-DBUILD_KINSOL=OFF`` — so rerun the script if the
-   build stops at ``kinsol/kinsol.h``. A SUNDIALS built by hand has every solver
+   configure step reports ``kinsol`` missing. A SUNDIALS built by hand has every solver
    already, that being the cmake default.
 
 Build targets

@@ -1,10 +1,11 @@
 # Boundary conditions: coupled and nonlinear boundary rows (design)
 
-This is a plan, not a description of the code. Nothing in it is built. It was
-written on 2026-12-11 against `main` at 45cedbe, from reading the code only. No
-build, test or run was made for it, so **nothing below is measured**. Every
-claim that something changes, or does not change, a run is a prediction. The
-tests of the step concerned must confirm it before anyone relies on it.
+This is the design, not a description of the code. **Steps 0-3 are built and on
+`main`**, and step 4 in part; the status table says which, and the code and
+`docs/physics_interface.rst` are the authority on what was built. It was written
+on 2026-12-11 against `main` at 45cedbe, from reading the code only, so every
+claim below that something changes, or does not change, a run was a prediction
+when written, and still is for the steps not built.
 
 Ian's request, 2026-12-11:
 
@@ -16,8 +17,7 @@ The plan has two companions. `ACCUMULATION-PLAN.md` held the other half of the
 widening, positivity by choosing the variable inside the model; it is parked,
 and nothing here depends on it. `NEWTON-GUARDRAIL-PLAN.md` holds the
 solver-side guardrail. This plan also
-amends decision D6 of `GEOMETRY-IO-PLAN.md` (branch `design/geometry-io`,
-paused); §3, D7 says how.
+amends decision D6 of `GEOMETRY-IO-PLAN.md`; §3, D7 says how.
 
 ## Status
 
@@ -29,7 +29,7 @@ paused); §3, D7 says how.
 | 3 | the adjoint: the transposed rows, and boundary-parameter gradients at every kind of end | yes | **built and merged** (PR #113): Part A the operator, Part B the gradients |
 | 4 | the autodiff layer, Python, `manta.jax`, stubs and docs | yes | Python, stubs and docs built, the adjoint interface documented with them; autodiff layer and `manta.jax` not started |
 | 5 | rows that read global scalars (optional) | yes | design |
-| 6 | rows that read geometry: replaces `GEOMETRY-IO-PLAN.md` step 7 | yes | design, paused with that plan |
+| 6 | rows that read geometry: replaces `GEOMETRY-IO-PLAN.md` step 7 | yes | design; what it waited for, that plan's step 6, is built (PR #144) |
 
 Steps 1 and 2 were the request, step 3 the "both or neither" rule's price for
 step 2, and all of 0-3 are on `main`. What is left of step 4 is the autodiff
@@ -306,7 +306,7 @@ wrong in two of its stated reasons once step 2 is built:
 
 So geometry plan step 7 is replaced by step 6 here. Geometry plan step 6
 (Dirichlet with geometry, every tier forward) and step 8 (its transposition)
-are unchanged. When that plan resumes, D6's text should say this. The "a
+are unchanged, and built. D6's text there should say this. The "a
 `State` at the face" rejection is then replaced by a pointer here.
 
 ---
@@ -569,9 +569,9 @@ A wall value set by a controller, or a sheath row reading a global potential.
 
 This step replaces `GEOMETRY-IO-PLAN.md` step 7 (D7). The row reads the
 geometry at its face, from the same `gLower` / `gUpper` that geometry plan
-step 6 stores. `BoundaryRowJacobian` gains a geometry block. At tier 2 that
+step 6 added. `BoundaryRowJacobian` gains a geometry block. At tier 2 that
 block enters `A1`'s trace rows, which is the new structure that step 7 named.
-It waits for that plan.
+That plan's step 6 is on `main`, so nothing holds this up.
 
 ---
 
@@ -611,7 +611,8 @@ no regression configuration exercises.
    `tau` term both act on its complement. This is the energy argument's answer,
    and it avoids the accuracy and stability loss the `e_r` pairing risks when a
    flux row's paired variable is nearly fixed by a trace row. The `e_r` pairing
-   was the simpler first version and is not being taken.
+   was the simpler first version, and is what the code still does: the
+   projection is not built (`TODO`).
 2. **The flux a hook sees.** Resolved as built (D3): the face `State` carries
    both, and the derivative block is by the stored flux, matching
    `dSources_dsigma`.

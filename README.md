@@ -43,12 +43,12 @@ To compile and use MaNTA you will need a system with the following
    > every suite on the ubuntu-24.04 image's g++ 14.3.0 and on AlmaLinux 10's
    > system gcc 14.3.1 -- RHEL 10's compiler -- and the reproduction passes on
    > 14.3.0 with the member in place. Whether 14.3 fixed it or the test misses it
-   > is not known, so the build still prints a warning when it sees g++ 14.
+   > is not known, so the build prints a warning when it sees a g++ 14 below 14.3.
    > `docs/dev/build.md` and `TODO` have the reproduction.
 
    CI's ubuntu legs are g++ 14, 15 and 16 and clang++ 19, 20 and 21, then g++ 15
-   and clang++ 19 again against Eigen 5.0.1; its container legs are Fedora and
-   AlmaLinux 10. **clang++ 18 is deliberately not among them**: guarding it would
+   and clang++ 19 again against Eigen 5.0.1, and g++ 15 with OpenMP; its
+   container legs are Fedora and AlmaLinux 10. **clang++ 18 is deliberately not among them**: guarding it would
    mean maintaining clang-18 `-Werror` compliance, and its C++23 support has gaps,
    so it is unguarded and can regress without anyone noticing.
 
@@ -62,7 +62,7 @@ To compile and use MaNTA you will need a system with the following
    `constexpr` could never have done anything and is now `inline`.
  - The Boost C++ Template Library
  - The Eigen linear algebra template library, either 3.4.x or 5.0.x. Both are
-   supported and tested; point `EIGEN_DIR` at whichever you have. Note that
+   supported and tested; `-DEigen3_ROOT` names one CMake does not find. Note that
    Eigen 5.0 needs the `extern/autodiff` submodule this tree pins, which
    carries a patch upstream does not have yet -- see `.gitmodules`.
  - The SUNDIALS library, Version 7.1.0 or newer. Not 6.x: MaNTA links
@@ -161,7 +161,7 @@ Step by step, for a first build:
     the three needs a path configured.
  2. Install the Boost library, either using your system package manager or manually by downloading from [here](https://www.boost.org). If this is a system-wide install,
  proceed to the next step. If you downloaded the Boost libraries, configure with `-DBOOST_ROOT=/path/to/boost`.
- Boost is only needed for the unit tests; `-DMANTA_TESTS=OFF` builds without it.
+ Only the headers are used, by the solver as well as the unit tests, so `-DMANTA_TESTS=OFF` still needs them.
  3. Install [SUNDIALS](https://computing.llnl.gov/projects/sundials) and pass
  `-DSUNDIALS_ROOT=` the location you installed it in. If you are only using SUNDIALS
  for MaNTA, a quick intro to installing it is included below.
@@ -318,8 +318,7 @@ If you are only building a version of SUNDIALS for use with MaNTA the included s
 the minimal needed installation of SUNDIALS. If using MacOS, `coreutils` and `cmake` must be installed to run the build script.
 
 MaNTA needs **IDA and KINSOL** — the second drives the steady-state solver, so a
-SUNDIALS built without it fails at `kinsol/kinsol.h`, three files into the build,
-rather than at the link step. `build_sundials` enables both. If you have an
+SUNDIALS built without it fails at the configure step. `build_sundials` enables both. If you have an
 install from a copy of that script predating the steady-state solver, rerun it;
 a SUNDIALS built by hand from the instructions below has every solver already,
 that being the cmake default.
@@ -353,7 +352,8 @@ physics models are all contained in the `PhysicsCases/` directory, and every
 
 ### Example Configurations
 
-Example configurations live in the `examples/` subdirectory. 
+Example configurations live in `python-examples/`, one directory per example, and
+`Tests/RegressionTests/*.conf` has one for most of the C++ cases.
 
 ### Superconvergence
 
@@ -376,15 +376,14 @@ defaults to `false`, and with it off the discretisation is exactly what it was
 before the option existed.
 
 `Tests/README.md` has the measured convergence orders and the cases that are not
-covered (notably `k = 0` and spatial adjoint parameters, both of which are
-rejected with a clear error).
+covered (notably `k = 0`, which is rejected with a clear error).
 
 ## Built With
 
 * [Boost](http://boost.org) - C++ Template library that radically extends the STL
 * [TOML11](http://github.com/toruniina/toml11) - For parsing configuration files written in [TOML](https://github.com/toml-lang/toml). Submodule, `extern/toml11`
 * [autodiff](https://autodiff.github.io) - Forward-mode automatic differentiation, used by `AutodiffTransportSystem` to derive Jacobians from a physics case's flux and source. Submodule, `extern/autodiff`
-* [pybind11](https://github.com/pybind/pybind11) - Builds the `MaNTA` Python module. Submodule, `extern/pybind11`
+* [pybind11](https://github.com/pybind/pybind11) - Builds the `manta` Python module. Submodule, `extern/pybind11`
 * [Eigen](https://eigen.tuxfamily.org) - Dense linear algebra throughout the solver
 * [Sundials](https://computing.llnl.gov/projects/sundials) - Suite of libraries from Lawrence Livermore National Laboratory for numerical solution of Nonlinear Algebraic Equations, ODEs and DAEs
 * [NETCDF C and NETCDF C++](https://www.unidata.ucar.edu/software/netcdf/) - A set of software libraries and machine-independent data formats that support the creation, access, and sharing of array-oriented scientific data.
@@ -410,7 +409,7 @@ We use [SemVer](http://semver.org/) for versioning. For the versions available, 
 * **Eddie Tocco** - *Autodiff interfaces*
 
 For full copyright attribution, see the [COPYRIGHT](COPYRIGHT) file.
-For a summary of contributors, see the [contributors](http://github.com/ianabel/MCTrans/contributors) page.
+For a summary of contributors, see the [contributors](https://github.com/ianabel/MaNTA/contributors) page.
 
 ## License
 

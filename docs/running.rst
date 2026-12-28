@@ -35,6 +35,9 @@ A run writes:
    * - ``<stem>.restart.nc``
      - ``WriteOutput``
      - The final state, in enough detail to resume from.
+   * - ``<stem>.restart.<model>.nc``
+     - ``WriteOutput``, and an ``EquilibriumModel`` that writes one
+     - The equilibrium model's own restart data; see :doc:`field_coupling`.
    * - ``<stem>.dat``
      - ``WriteDatFile``
      - Plain-text columns for gnuplot.
@@ -45,8 +48,8 @@ A run writes:
 The netCDF layout
 -----------------
 
-Top-level scalar variables record the shape of the problem — ``nVariables`` and
-its companions — and a ``Grid`` group holds ``CellBoundaries`` and ``PolyOrder``.
+At the top level are the output times ``t``, the output positions ``x`` and the
+scalar ``nVariables``; a ``Grid`` group holds ``CellBoundaries`` and ``PolyOrder``.
 
 Then, **one group per variable**, named by the physics case's
 ``getVariableName``, each containing four fields sampled at ``OutputPoints``
@@ -70,8 +73,9 @@ positions for every output time:
        :math:`k \ge 1`, whether or not ``Superconvergent`` is set. See
        :doc:`superconvergence`.
 
-Auxiliary variables get a group each, named by ``getAuxVarName``. Global scalars
-are written as time series, named by ``getScalarName``. A physics case can add
+Auxiliary variables are top-level variables over time and position, named by
+``getAuxVarName``. Global scalars are written as time series, named by
+``getScalarName``. A physics case can add
 whatever else it likes through the ``initialiseDiagnostics`` and
 ``writeDiagnostics`` hooks, which is how derived quantities end up in the same
 file.
@@ -88,17 +92,19 @@ restarted run recomputes them. :doc:`physics_interface` has what a case writes.
 What a coupled run adds
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-With a :doc:`field model <field_coupling>` attached, both ``<stem>.nc`` and
-``<stem>.restart.nc`` gain **one further group**, named by the model's spec
-(``FieldModelSpec::name``, defaulting to ``Field``), carrying:
+With a :doc:`field model or an equilibrium model <field_coupling>` attached, both
+``<stem>.nc`` and ``<stem>.restart.nc`` gain **one further group**, named by the
+model's spec (``FieldModelSpec::name``, defaulting to ``Field``), carrying:
 
 * one **time series per field unknown**, named, described and given units by the
   spec's ``dofs`` — :math:`\psi` has no :math:`x` dependence, so it is written
-  the way a global scalar is;
-* one **spatial variable per geometry slot**, from the spec's ``geometry``,
-  sampled at the same ``OutputPoints`` positions as ``u`` at every output time —
-  these *are* functions of :math:`x`, so they are written the way ``u`` is —
-  unless ``WriteGeometry = false``;
+  the way a global scalar is. An equilibrium model has no unknowns, and so none
+  of these;
+* one **spatial variable per geometry slot written**, sampled at the same
+  ``OutputPoints`` positions as ``u`` at every output time — these *are*
+  functions of :math:`x`, so they are written the way ``u`` is. Which of the
+  spec's ``geometry`` slots are written is the model's own choice unless
+  ``GeometryOutputSlots`` names them, and ``WriteGeometry = false`` writes none;
 * a group attribute ``label``, the spec's name for the spatial coordinate its
   geometry is expressed against. MaNTA does not interpret it; recording it is
   what lets a reader know what the run's :math:`x` meant.
@@ -121,7 +127,7 @@ declares the same number of unknowns, and a mismatch is reported by name rather
 than as an ``nVars``/``nAux``/``nScalars`` disagreement.
 
 Everything above is gated on ``WriteOutput``, like the rest of the netCDF and
-restart output. A run with no field model writes exactly what it wrote before
+restart output. A run with no model attached writes exactly what it wrote before
 the feature existed — byte for byte, apart from that one ``nField = 0`` in the
 restart file.
 
@@ -143,7 +149,7 @@ Any netCDF reader will do. From Python:
 
    nc = Dataset("case7.nc")
    u = nc.groups["Density"].variables["u"][:]      # (time, position)
-   x = nc.groups["Grid"].variables["CellBoundaries"][:]
+   x = nc.variables["x"][:]                        # those positions
 
 ``Tools/`` contains a plotting script that reads these files directly.
 
@@ -161,8 +167,8 @@ point a config file at it:
    t_initial = 0.5
    t_final = 1.0
 
-The grid comes from the restart file, so ``GridSize``, ``GridPoints``,
-``LowerBoundary`` and ``UpperBoundary`` are ignored on this path.
+The grid comes from the restart file unless the configuration gives ``GridSize``
+or ``GridPoints``, which remesh; see below.
 
 **The boundary data is the case's own wherever the case has some.** A case that
 overrides ``LowerBoundary`` / ``UpperBoundary``, or fills ``uL`` / ``uR`` as an
@@ -198,13 +204,6 @@ A degree change is logged at ``WARNING``, in both directions — the key is
 required of every config, so a mismatch is as likely to be a config copied from
 elsewhere as a deliberate request.
 
-.. note::
-
-   The *mesh* still cannot be changed on a restart. The nesting argument above
-   is per cell and needs the same cell boundaries, and a physics case is
-   constructed with the grid where nothing hands it the degree, so changing the
-   mesh changes what the case was built against.
-
 The **field model is not ignored either**: it is named by the config as usual,
 and its declared ``nFieldDOF`` is checked against the ``nField`` the file
 records before anything is read into it. Resuming a coupled run therefore needs
@@ -225,10 +224,10 @@ lives on faces, where a change of degree alone leaves it transferable verbatim.
    ``DegreeLadder`` and ``GridLadder`` express that directly, so it need not be
    driven by hand::
 
-      Polynomial_degree = 5
-      Grid_size         = 10
-      DegreeLadder      = [1, 2]
-      GridLadder        = [2, 4]
+      PolynomialDegree = 5
+      GridSize         = 10
+      DegreeLadder     = [1, 2]
+      GridLadder       = [2, 4]
 
    solves at 2 cells and :math:`k = 1`, then 4 and :math:`k = 2`, then the
    configured 10 and :math:`k = 5`, each rung warm-starting the next. **The last
@@ -276,10 +275,8 @@ lives on faces, where a change of degree alone leaves it transferable verbatim.
    finer, solve again. On a nonlinear problem started far from its answer this
    is worth between 1.5x and 7x in transport-model calls, and on a linear one it
    is a loss, since Newton is exact in one step from any guess and every rung is
-   overhead. ``PERFORMANCE.md`` has the measurements and the two traps — a rung
-   costs a full solve whatever it achieves, so few large jumps beat many small
-   ones; and the boundaries default to 0 and 1, so a restart config that omits
-   them will remesh a run over another domain, which is what the warning is for.
+   overhead. ``PERFORMANCE.md`` has the measurements and the trap — a rung costs
+   a full solve whatever it achieves, so few large jumps beat many small ones.
 
 A restart written by a steady solve carries ``dYdt = 0``, which is the defining
 property of the state it holds. It used to carry the ``t_initial`` derivative
@@ -296,7 +293,7 @@ solution and a time derivative that did not belong together.
    resumes the file's own ``y'``, which is consistent for every component, so
    the error estimate falls like :math:`h^2`, a factor of 16 per cut. Even so, a
    ``delta_t`` approaching the whole remaining integration is a misjudgement
-   worth avoiding, and ``dt0`` overrides it.
+   worth avoiding, and ``initialTimestep`` overrides it.
 
    This warning used to have a second half, about ``t_initial == delta_t``
    failing with ``IDA_ILL_INPUT`` (-22) and ``tout1 too close to t0``. That was
@@ -419,8 +416,9 @@ builds — 2 of 89 and 2 of 21 on ``AuxVarTest`` at rtol 1e-6.
 .. important::
 
    **Only a restart that was *copied*.** Resuming at a different polynomial degree
-   projects instead: ``setInitialConditions`` transfers :math:`u`, :math:`q`, the
-   auxiliary variables and the scalars, then rebuilds :math:`\sigma` and the trace.
+   or on a different mesh projects instead: ``setInitialConditions`` transfers
+   :math:`u`, :math:`q`, the auxiliary variables and the scalars, then rebuilds
+   :math:`\sigma` and, if the mesh changed, the trace.
    What that hands IDA is a guess like any other, and skipping ``IDACalcIC`` there
    is a broken run rather than a saving — the ``AuxVarTest`` regression case
    resuming at a lower degree fails with ``IDA_ERR_FAIL`` when it is skipped and
@@ -536,11 +534,11 @@ with something that solves nothing: measured on a ``TestDiffusion`` round trip a
 evaluations inside ``IDACalcIC`` as a cold start; on ``AuxVarTest``'s round trip
 keeping the trace takes the resumed run from 1139 residual evaluations to 1033.
 
-The trace is kept whenever the discretisation matches. The degree-change path
-still builds one, because ``copy()`` refused the transfer and there is none to
-keep. ``ApplyDirichletBCs`` deliberately still runs *above* ``EvaluateLambda``
-rather than below it, even though that means the boundary data it writes is
-overwritten again on the projection path: moving it below breaks the
+The trace is kept whenever the mesh matches, a change of degree included, since
+it has one value per face and no degree of its own. Only a restart onto a
+different mesh builds one. ``ApplyDirichletBCs`` deliberately still runs *above*
+``EvaluateLambda`` rather than below it, even though that means the boundary data
+it writes is overwritten again on that path: moving it below breaks the
 ``AuxVarTest`` round trip on its own, and the only difference is whether a
 Dirichlet end's trace holds the boundary datum or :math:`u`'s trace there — a
 node whose row and column are identically zero, so it is IDA's error test that
@@ -699,6 +697,7 @@ and the continuation loop's are the identical quantity rather than two that
 happen to agree — they match bit for bit in ``Newton`` mode, where the damping
 term is identically zero. Its ``u_scale`` stays unit: that one is about the
 solution's units, and it drives the step-length test and the Newton step clamp.
+``NewtonScaling = "ErrorWeights"``, below, changes both.
 
 ``TimeMarch`` makes the same test, at each output time, on the state IDA
 returns: under ``Residual`` this norm of the residual, with :math:`\partial_t u`
@@ -746,6 +745,9 @@ within their ``AbsoluteTolerance``.
      - 31 / 44
      - **29** / 37
 
+The ``NewtonStep`` entries of the last two columns predate the residual a solve
+now evaluates at the state it returns, which adds one flux evaluation to each.
+
 Three things a steady solve does not pay for account for a constant few
 evaluations of those two columns, and none of them for the order of magnitude in
 the first row — that is the algorithm. It does not run ``IDACalcIC`` (see
@@ -764,9 +766,9 @@ state is already converged — and each step costs KINSOL's residual at both end
 plus a Jacobian, with a fourth sweep at finite ``dt`` where the damped residual
 KINSOL drives to zero and the steady one the step-size rule needs are different
 functions. Under the default ``"NewtonStep"`` there is no merit function: a
-solve costs one sweep for ``sigma`` and then one residual and one Jacobian per
+solve costs one sweep for ``sigma``, then one residual and one Jacobian per
 Newton iteration -- one per damped step, and as many as the final undamped solve
-takes -- the converged iterate never being evaluated.
+takes -- and one residual at the state it returns, for ``residual_norm``.
 
 Park's own solver reaches a steady state in 9–15 iterations on the nonlinear
 problems he reports, which ``Newton`` matches or beats. On ``park-convergence``
@@ -802,7 +804,8 @@ The residual norm above weighs every row of every channel in one sum. A channel
 whose rows are small at steady state — a density whose flux vanishes there —
 hardly enters it, so the test fires on the other channels and returns that one
 wherever continuation had got to. On T3D's ReLU benchmark (the ``t3d-relu``
-example, which is on the ``gp-toy-model`` branch rather than on ``main``) a
+example, which is on the ``feat/noisy-transport-system`` branch rather than on
+``main``) a
 solve stopped at ``||F|| < 3`` leaves the density 2.6% out, and still 1.9% at
 ``||F|| = 0.03``. Under a noisy flux it is worse: ``||F||`` floors, and a
 tolerance below the floor rejects every step.
@@ -839,8 +842,9 @@ What changes with it:
   Kelley and Keyes's pseudo-transient continuation. No requirement that
   ``||F||`` fall, which is what made a noisy residual reject every step; a step
   that raised it shrinks ``dt`` by the ratio instead, and the SER floor applies
-  only to a step that reduced it. Only a correction that is not a number, or a
-  model that throws, rejects a step (``dt`` cut by four).
+  only to a step that reduced it. Only a correction or a Jacobian that is not
+  finite, a model that throws, or a result that breaches a bound rejects a step
+  (``dt`` cut by four).
 * **A step that reverses the last one is halved.** Where the flux has a kink --
   a critical gradient, ``chi ~ (|q| - q_c)^(1/2)`` -- single iterations can
   bounce either side of it for ever, and no ``dt`` stops them, because the kink
@@ -865,16 +869,17 @@ What changes with it:
 * **SER reads the steady residual at the start of each step**, which the step
   evaluates anyway, so the schedule costs nothing and lags by one step.
 * **A damped step is accepted before its result is evaluated**, so it can land
-  on a state with no finite residual, or one at which the case throws. Its
-  residual does not depend on ``dt``, so retrying from it cannot help: the step
+  on a state with no finite residual or Jacobian, or one at which the case
+  throws. Its residual does not depend on ``dt``, so retrying from it cannot help: the step
   that produced it is undone, and continuation resumes from where that step
   started with a quarter of its ``dt``. A case throwing or returning NaN at the
   initial state is still fatal, there being no step to undo.
 * **A step whose result breaches a variable's bound is not taken**: it is
   checked before it is accepted, put back, and rejected with ``dt`` cut by four
   (:ref:`bounded-variables`).
-* **The converged iterate is never evaluated**, as IDA never evaluates its
-  converged corrector: a ``Newton`` solve costs one flux sweep plus one flux and
+* **The test never evaluates the converged iterate**, as IDA never evaluates its
+  converged corrector. The solve does so once, on ending, to report
+  ``residual_norm``: a ``Newton`` solve costs two flux sweeps plus one flux and
   one derivative sweep per Newton iteration.
 * **NewtonMaxIterations caps the undamped solves only**; a damped step is always
   one iteration. ``NewtonJacobianReuse`` likewise matters only there.
@@ -993,10 +998,11 @@ and ``AdaptationTarget = "Objective"`` adapts the degree and the mesh to
 
 Refused, each where it can first be seen: without ``solveAdjoint``, under
 ``SteadyStateSolver = "TimeMarch"``, and an ``Objective*`` key under any other
-test unless ``AdaptationTarget = "Objective"`` reads it, in the configuration; a tolerance list neither one value nor one per
-objective, an objective given neither tolerance, and
-``tauScaling = "Diffusive"`` — whose :math:`\mathrm{d}\tau/\mathrm{d}y` the
-operator does not carry — when the solve starts. With global scalars the
+test unless ``AdaptationTarget = "Objective"`` reads it, ``tauScaling =
+"Diffusive"`` — whose :math:`\mathrm{d}\tau/\mathrm{d}y` the operator does not
+carry — and ``FieldCoupling = "consistent"``, in the configuration; a tolerance
+list neither one value nor one per objective, and an objective given neither
+tolerance, when the solve starts. With global scalars the
 estimate includes their share of the correction, through
 :math:`\partial G/\partial\mu`.
 
@@ -1039,10 +1045,11 @@ the time the state was actually reached.
 **A failed steady solve writes its last state too**, at the same ``t = 1``,
 before the error propagates — which is exactly the run whose state is worth
 looking at. On the "ran out of continuation steps" path that is the last
-*accepted* iterate; after a hard ``KINSol`` failure it is whatever KINSOL left.
-Note two things about it: ``dYdt`` is still the ``t_initial`` derivative, since
-only a converged solve zeroes it, so a diagnostic hook differentiating it there
-is reading the initial condition's rate of change; and **nothing in the file
+*accepted* iterate, as it is after any failure under ``"NewtonStep"`` or
+``"Objective"``; after a hard ``KINSol`` failure under ``"Residual"`` it is
+whatever KINSOL left. Note two things about it: ``dYdt`` is zero, since a steady
+solve never computes one, so a diagnostic hook reading it there learns nothing
+about how far from steady the state is; and **nothing in the file
 distinguishes a failed last slice from a converged one** — the exception, the
 logged error and the exit status do. Writing that slice can fail in its own
 right, in a diagnostic hook for instance; that error is logged and the files are
@@ -1050,18 +1057,22 @@ closed, and the error the run raises is still the solve's. A time-marching run
 whose ``IDASolve`` fails does the same with the state at which IDA stopped.
 
 **Running out of rejected steps is not a failure.** A solve that has had more
-than ``MaxRejectedSteps`` continuation steps rejected stops, logs a warning with
-the residual it reached, and returns ``OutOfSteps`` with its last accepted state —
-which the run then writes and carries on with as its result, adjoint solve
-included. A residual stalled just above the tolerance at its round-off floor is
-the usual cause, and that state is a usable one.
+than ``MaxRejectedSteps`` continuation steps rejected stops, logs a warning, and
+returns ``OutOfSteps`` with its last accepted state — which the run then writes
+and carries on with as its result, adjoint solve included. Under ``"Residual"``
+the warning gives the residual reached, and one stalled just above the tolerance
+at its round-off floor is the usual cause, that state being a usable one. Under
+the other two a rejection usually means the case could not be evaluated or a
+bound was breached, so look at the state before using it.
 
 The step budget, and resuming
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``MaxContinuationSteps`` (default 200) is how many ``KINSol`` calls one steady
-solve may make. Each is a full Newton solve, so a healthy run uses ten or so and
-the default is a runaway backstop rather than a budget.
+``MaxContinuationSteps`` (default 200) is how many continuation steps one steady
+solve may take: under ``"NewtonStep"`` a single damped Newton iteration or one
+undamped solve, under ``"Residual"`` one ``KINSol`` call, a full Newton solve. A
+healthy run uses ten or so and the default is a runaway backstop rather than a
+budget.
 
 Lowering it deliberately is how a solve is stopped early enough to be looked at.
 Running out is not a failure of the method — the state reached and the
@@ -1082,7 +1093,7 @@ which frees the state on its way out of a failed solve:
 
    system.setMaxContinuationSteps(slice);
    system.initialize();
-   for (;;)
+   for (bool first = true;; first = false)
    {
        try
        {
@@ -1090,10 +1101,11 @@ which frees the state on its way out of a failed solve:
        }
        catch (std::exception const &)
        {
-           // Out of steps for this slice. Nothing has been freed; Y still holds
-           // the last accepted iterate and ptcStep the dt it was reached at.
+           // Out of steps for this slice, or failed: the outcome says which.
+           // Nothing has been freed; Y still holds the last accepted iterate
+           // and ptcStep the dt it was reached at.
        }
-       if (system.lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged)
+       if (system.lastSteadyOutcome() != SystemSolver::SteadyOutcome::OutOfSteps)
            break;
        // ... inspect lastSteadyStats(), lastObjectiveEstimate(), yJac ...
    }
@@ -1121,7 +1133,8 @@ block is what guarantees teardown.
                solve.stop()
 
 Iterating yields ``(outcome, stats)`` and ends of its own accord when a slice
-returns anything but ``SteadyOutcome.OutOfSteps``. ``stop()`` ends the loop and
+returns anything but ``SteadyOutcome.OutOfSteps``, or ``Refined`` under
+``DegreeAdaptation`` (below). ``stop()`` ends the loop and
 still writes the result; ``abandon()``, and any exception out of the block, ends
 it and writes nothing. ``runner.configure(...)`` while a loop is live abandons it
 the same way.
@@ -1191,24 +1204,30 @@ outcomes; it belongs in eager code, or inside an ``io_callback``.
 What the solve did
 ~~~~~~~~~~~~~~~~~~
 
-Every steady solve prints what it is about to do — mode, mesh, tolerance,
-starting ``||F||`` and ``dt``, and the SER settings — then how it ended. That is
+Every steady solve prints what it is about to do — mode, mesh, the test and its
+threshold, the starting ``dt`` and the SER settings, and under ``"Residual"`` the
+starting ``||F||`` — then how it ended. That is
 unconditional, matching ``TimeMarch``, which prints a line per output slice and
 three IDA totals at the end.
 
-``SteadyStateDiagnostics = true`` adds the cost:
+``SteadyStateDiagnostics = true`` adds the cost. This is ``AdjointPoster`` under
+``SteadyStateTest = "Residual"`` with ``NewtonJacobianReuse = 10``:
 
 .. code-block:: text
 
    Steady solve: PseudoTransient on 6 cells at k = 3, tolerance 1e-10
-     initial ||F|| = 4.74756, dt = 0.05, SER rate 1, floor 2, max step inf
-     converged: ||F|| = 1.67044e-13 after 5 continuation steps.
+     initial ||F|| = 11.6291, dt = 0.05, SER rate 1, floor 2, max step inf
+     converged: ||F|| = 4.38347e-13 after 5 continuation steps.
    Steady solve statistics -- converged
      continuation steps      : 5  (0 rejected)
-     KINSOL Newton iterations: 35
-     residual evaluations    : 46  (of which KINSOL: 40)
+     KINSOL Newton iterations: 36
+     residual evaluations    : 47  (of which KINSOL: 41)
      Jacobian builds         : 7  (KINSOL asked for 7)
-     Jacobian solves         : 35
+     Jacobian solves         : 36
+
+Under ``"NewtonStep"`` and ``"Objective"`` the block has the same lines. The
+Newton iterations are then ``SUNNonlinSol_Newton``'s, whatever the label says,
+and the two KINSOL counts in brackets are zero.
 
 It is off by default because a steady solve is often run in a loop by an
 optimisation driver, where a block per solve is noise. It prints on **failure**
@@ -1216,9 +1235,9 @@ as well, labelled with which failure — that is the case it is most useful in.
 
 Reading the numbers:
 
-* **continuation steps** are outer iterations, one ``KINSol`` call each. A rejected one restored the state and cut ``dt``; a run that rejects most of its steps is one whose ``dt`` is growing faster than the problem will take, so lower ``PseudoTransientSERFloor``.
-* **residual evaluations** are the true total, KINSOL's own plus the merit function's — the latter costs one per continuation step plus one on entry, and is the number ``PERFORMANCE.md`` cares about.
-* **Jacobian builds against solves** is the useful split. A build assembles and factorises the per-cell blocks; a solve is the static condensation that reuses them. KINSOL keeps a factorisation across Newton iterations, so on a nonlinear problem builds are far fewer — ``AdjointPoster`` above pays 7 against 35. On a *linear* problem each inner solve converges in one iteration and the two coincide.
+* **continuation steps** are outer iterations, one ``KINSol`` call each under ``"Residual"``. A rejected one restored the state and cut ``dt``; a run that rejects most of its steps is one whose ``dt`` is growing faster than the problem will take, so lower ``PseudoTransientSERFloor``.
+* **residual evaluations** are the true total. Under ``"Residual"`` that is KINSOL's own plus the merit function's, which costs one per continuation step plus one on entry; under the other two it is one per Newton iteration plus one at the state returned. It is the number ``PERFORMANCE.md`` cares about.
+* **Jacobian builds against solves** is the useful split. A build assembles and factorises the per-cell blocks; a solve is the static condensation that reuses them. With ``NewtonJacobianReuse`` above 1 a factorisation is kept across Newton iterations, so on a nonlinear problem builds are far fewer — ``AdjointPoster`` above pays 7 against 36. At the default of 1, or on a *linear* problem, where each inner solve converges in one iteration, the two coincide.
 
 The same numbers are available programmatically from
 ``SystemSolver::lastSteadyStats()``, filled in whether or not they were printed
@@ -1227,38 +1246,52 @@ and whether or not the solve converged.
 Per continuation step
 ~~~~~~~~~~~~~~~~~~~~~
 
-``SteadyStateStepDiagnostics = true`` reports each ``KINSol`` invocation as it
-returns, one row per continuation step:
+``SteadyStateStepDiagnostics = true`` reports each continuation step as it ends,
+one row per step. For the same solve:
 
 .. code-block:: text
 
    Steady solve: PseudoTransient on 6 cells at k = 3, tolerance 1e-10
-     initial ||F|| = 4.74756, dt = 0.05, SER rate 1, floor 2, max step inf
+     initial ||F|| = 11.6291, dt = 0.05, SER rate 1, floor 2, max step inf
      step          dt       ||F||  iters    res    jac  solves  outcome
-        0   5.000e-02   9.359e-01     13     15      2      13  accepted
-        1   2.536e-01   1.105e-01     11     13      2      11  accepted
-        2   2.148e+00   2.108e-03      7      9      1       7  accepted
-        3   1.126e+02   7.974e-07      3      5      1       3  accepted
-        4   2.977e+05   1.653e-13      1      3      1       1  accepted
-     converged: ||F|| = 1.6533e-13 after 5 continuation steps.
+        0   5.000e-02   2.293e+00     13     15      2      13  accepted
+        1   2.536e-01   2.726e-01     11     13      2      11  accepted
+        2   2.133e+00   5.258e-03      8     10      1       8  accepted
+        3   1.106e+02   2.032e-06      3      5      1       3  accepted
+        4   2.861e+05   4.383e-13      1      3      1       1  accepted
+     converged: ||F|| = 4.38347e-13 after 5 continuation steps.
 
-That is the same solve the totals above describe — 35 Newton iterations, 46
-residual evaluations, 7 Jacobian builds, 35 solves — and the point of the table
-is what the totals cannot say: **the cost is all in the first two steps.** 24 of
-the 35 Newton iterations go on getting ``||F||`` from 4.7 to 0.11, and the last
-three steps together cost 5. A solve that took twenty cheap steps and one that
+The point of the table is what the totals cannot say: **the cost is mostly in the
+first two steps.** 24 of the 36 Newton iterations go on getting ``||F||`` from
+11.6 to 0.27, and the last two steps together cost 4. A solve that took twenty cheap steps and one that
 took three expensive ones report similar totals and want opposite things done to
 them, and only the trace distinguishes the two.
 
 The two flags are **independent** and compose: either can be had on its own. A
 trace is the more specialised request, so it is not nested inside the summary.
 
-Reading the columns:
+Reading the columns, under ``"Residual"``:
 
 * ``dt`` is the pseudo-time step the call was *damped with*, before SER updates it — so the row shows what was tried, not what will be tried next.
 * ``||F||`` is the **steady** residual after the call, which is not the norm ``KINSol`` converged. KINSOL sees the damped residual, and a small enough ``dt`` makes that small whatever the state; the merit function re-evaluates at ``dt = infinity``. That extra evaluation is why ``res`` exceeds KINSOL's own count by exactly one per step.
-* ``iters``, ``res``, ``jac``, ``solves`` are that step's Newton iterations, residual evaluations, Jacobian builds and Jacobian solves. They sum to the totals, with one documented offset: the merit function is evaluated once *before* the loop, so ``sum(res) + 1`` is the total. ``sum(jac)`` and ``sum(solves)`` are equalities — nothing builds or solves outside the loop.
+* ``iters``, ``res``, ``jac``, ``solves`` are that step's Newton iterations, residual evaluations, Jacobian builds and Jacobian solves. They sum to the totals, with one documented offset: the merit function is evaluated once *before* the loop, so ``sum(res) + 1`` is the total. ``sum(jac)`` and ``sum(solves)`` are equalities unless the objective estimate or ``SteadyStateMeasureCorrection`` is on, which adds a residual, a build and a solve after the loop.
 * ``outcome`` is ``accepted`` when the step reduced ``||F||``, ``rejected`` when it was rolled back and ``dt`` cut, and ``FAILED (n)`` for the ``KINSol`` return that ends the solve. A failing row is printed before the exception propagates, which is the case the trace is most useful in — and ``||F||`` is ``nan`` there, because no steady residual was evaluated after that call.
+
+Under ``"NewtonStep"`` and ``"Objective"`` the same solve reads
+
+.. code-block:: text
+
+     step          dt       ||F||  iters    res    jac  solves        |d1|       ss|d|  outcome
+        ...
+        4   8.453e+00   7.536e-03      1      1      1       1   7.117e-01         nan  accepted
+        5         inf   5.356e-05      1      1      1       1   4.023e-03   8.046e-02  converged
+
+``||F||`` is there the steady residual at the **start** of the step. ``|d1|`` is
+the step's first correction in the error weights, and ``ss|d|`` the quantity an
+undamped solve is tested on, ``nan`` on a damped step; ``"Objective"`` adds a
+column for its own test. ``dt = inf`` marks an undamped attempt, and ``outcome``
+says in words what became of the step: a halved one is ``accepted, step x 0.5``,
+and an undone or refused one says why.
 
 ``SystemSolver::lastSteadyStepStats()`` returns the same records as a vector, in
 order, **filled whether or not they were printed** — so a driver can have the
@@ -1270,9 +1303,10 @@ Over a whole run
 ~~~~~~~~~~~~~~~~
 
 One run holds one steady solve, except under :ref:`degree adaptation
-<degree-adaptation>`, which builds a solver per level and solves at each. There
-the totals above are *per level*, and ``SteadyStateDiagnostics`` adds a run total
-after the last one:
+<degree-adaptation>`, mesh adaptation and the ladders, which build a solver per
+level and solve at each. There the totals above are *per level*, and
+``SteadyStateDiagnostics`` adds a total over the degree loop's levels, or a
+ladder's rungs (``Ladder totals``), after the last one:
 
 .. code-block:: text
 
@@ -1299,20 +1333,22 @@ is one nothing can read mechanically.
    place and so was never called at all, which is why a steady run's diagnostic
    groups were empty.
 
-The inner solve for both modes is **KINSOL**, driving the same static
-condensation IDA does, so MaNTA links ``sundials_kinsol`` whichever mode a run
+Under ``SteadyStateTest = "Residual"`` the inner solve for both modes is
+**KINSOL**, and otherwise SUNDIALS' ``SUNNonlinSol_Newton``; both drive the same
+static condensation IDA does. MaNTA links ``sundials_kinsol`` whichever a run
 selects — see :doc:`install` if the build stops at ``kinsol/kinsol.h``.
 
 Controlling the inner solve
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Four keys reach KINSOL. They apply to ``PseudoTransient`` and ``Newton`` alike —
+Four keys control it. They apply to ``PseudoTransient`` and ``Newton`` alike —
 pseudo-transient continuation *is* Newton on a damped residual — and not at all
-to ``TimeMarch``, which never builds a KINSOL object.
+to ``TimeMarch``. The first two are read under every ``SteadyStateTest``; the last
+two are KINSOL's, and read only under ``"Residual"``.
 
 ``NewtonJacobianReuse``
-   How many Newton iterations may share one Jacobian factorisation (KINSOL's
-   ``msbset``). ``1``, the default, is full Newton; larger is modified Newton. **This is the
+   How many Newton iterations of one inner solve may share one Jacobian
+   factorisation (KINSOL's ``msbset``). ``1``, the default, is full Newton; larger is modified Newton. **This is the
    setting the** ``jac`` **and** ``solves`` **columns above measure**, and the
    section below is about why it is worth setting per case.
 
@@ -1337,12 +1373,11 @@ to ``TimeMarch``, which never builds a KINSOL object.
    *scaled* quantities, so unit scaling makes them dimensional: on a case carrying
    densities near 1e19 beside temperatures near 1e3, one ``SteadyStateTolerance``
    means something different for each variable and the largest dominates.
-   ``ErrorWeights`` fills the vectors from the same ``1/(rtol|y| + atol)`` weights
-   IDA's WRMS norm uses, refreshed every continuation step because they depend on
-   the state and the state moves a long way. One honest limitation: KINSOL takes
-   separate ``u_scale`` and ``f_scale`` and both get the same vector here, as they
-   already did when both were ones — the residual does not carry the solution's
-   units, so a properly derived ``f_scale`` would be a different vector.
+   ``ErrorWeights`` fills ``u_scale`` from the same weights IDA's WRMS norm uses
+   (:ref:`error-weights`), refreshed every continuation step because they depend on
+   the state and the state moves a long way, and multiplies ``f_scale``'s mesh
+   weights by them. One honest limitation: the residual does not carry the
+   solution's units, so a properly derived ``f_scale`` would be a different vector.
 
 .. _jacobian-reuse-measurement:
 
@@ -1366,6 +1401,10 @@ iterations, and each of those costs a residual evaluation plus a (cheap) solve.
 Which side wins is a property of how your flux model is differentiated. **That is
 the whole reason this is configurable**, and it is why there is no default that is
 right for every case.
+
+What follows was measured under ``SteadyStateTest = "Residual"``, where every
+inner solve is iterated. Under ``"NewtonStep"`` a damped step is one iteration
+with its own build, so reuse acts only in the undamped solves.
 
 KINSOL's own default is 10. At the cheap-Jacobian end of the range that is
 conservative — measured on ``AdjointPoster``, an analytic flux, at k = 3, driving
@@ -1601,7 +1640,7 @@ until it is good enough:
    [configuration]
    SteadyStateSolver = "Newton"
    SteadyStateTolerance = 1.0e-10
-   Polynomial_degree = 2          # where to start
+   PolynomialDegree = 2           # where to start
    DegreeAdaptation = true
    DegreeTolerance = 1.0e-9       # relative L2 error to reach
    MaxPolynomialDegree = 12       # where to give up
@@ -1707,7 +1746,8 @@ nothing.
 
    Adaptation is also refused alongside spatial adjoint parameters: those are
    indexed by physics node, so changing the degree changes how many parameters
-   there are.
+   there are. So is a ``FieldModel`` or an ``EquilibriumModel``, which the adaptive
+   drivers cannot carry from one level's solver to the next.
 
 .. _error-weights:
 
@@ -1969,9 +2009,8 @@ condition and integrating:
        **``IDACalcIC`` is not always run.** A steady solve skips it outright:
        ``solveSteadyState`` drives the whole residual to zero from the guess, so
        a correction made first is discarded by the first accepted continuation
-       step. A time-marching run skips it when the state it was handed is already
-       consistent — see :ref:`warm-starts`, which is the usual case for a
-       restart. Either way the :math:`t_0` slice is then the guess, which is the
+       step. A time-marching run skips it when it resumes from a restart at the
+       file's own mesh and degree — see :ref:`warm-starts`. Either way the :math:`t_0` slice is then the guess, which is the
        state the run really started from.
    * - ``integrate(tFinal)``
      - The time loop, then the adjoint solve if requested, then the final netCDF

@@ -155,7 +155,7 @@ def main():
     print("  Newton drops the pseudo-time term altogether. Park's 9-15")
     print("  iterations are his nonlinear cases; chi is constant here, so his")
     print("  relaxation is converged at its first iterate and he solves in one")
-    print("  pass -- three of Newton's five sweeps are the floor for a method")
+    print("  pass -- three of Newton's six sweeps are the floor for a method")
     print("  that does not know the problem is linear.")
     print("  On the two nonlinear benchmarks the gap is wider still, provided the")
     print("  Jacobian is rebuilt every Newton iteration (NewtonJacobianReuse = 1,")

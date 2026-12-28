@@ -225,7 +225,7 @@ BOOST_AUTO_TEST_CASE(logmsg_filters_by_level_at_compile_time)
 
 BOOST_AUTO_TEST_CASE(parallel_for_visits_every_index_exactly_once)
 {
-    // Well above TransportSystem::physicsGrain, so a threaded build really does
+    // Well above parallel_for's default grain, so a threaded build really does
     // fork a team rather than falling through the serial path.
     const Index n = 4096;
     std::vector<int> seen(static_cast<size_t>(n), 0);

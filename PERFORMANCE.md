@@ -54,10 +54,10 @@ up to 1.7e-2 from that solution, for 6 / 5, 10 / 9 and 30 / 29 visits
 (`PseudoTransient` / `Newton`) at a reuse of one, and 484 / 509 on `shestakov`
 at ten.
 
-`TimeMarch`'s stopping test is a different quantity: the *relative* weight in a
-test on `dlambda/dt * dt` whose absolute floor is hardcoded at 1e-3
-(`Solver.cpp`), so that column barely moves with the key and cannot be asked
-for a cheaper, less accurate answer -- see `TODO`. It reaches the converged
+`TimeMarch`'s stopping test is a different quantity: `SteadyStateTolerance` is the
+*relative* weight in a test on `dlambda/dt * dt` whose absolute floor is
+`AbsoluteTolerance`, 1e-3 by default and in these runs, so that column barely
+moves with `SteadyStateTolerance` alone. It reaches the converged
 discrete solution to round-off. Run until they do too, at
 `SteadyStateStepTolerance = 1e-3`, the steady methods beat it by factors of
 **24, 14 and 7**, against the table's 24, 17 and 9 (`Newton`, reuse 1, the

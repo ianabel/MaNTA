@@ -72,12 +72,21 @@ Problem definition
      - *required, file only*
      - Name of the physics case to instantiate, as registered by
        ``REGISTER_PHYSICS_IMPL``. An unrecognised name is an error. A ``Runner``
-       is handed the object instead, so passing this key to ``configure`` is an
-       error rather than being ignored.
+       is built with the case instead, as an object or a registered name, so
+       passing this key to ``configure`` is an error rather than being ignored.
    * - ``PhysicsPlugins``
      - ``[]``, *file only*
      - Shared objects to ``dlopen`` before instantiating, for cases built
        outside this tree. See :doc:`out_of_tree`.
+   * - ``PythonModule``
+     - ``""``
+     - Module the ``manta`` command imports before the run, for the physics
+       cases it registers. The solver itself does not read it. See
+       :doc:`out_of_tree`.
+   * - ``PythonModuleFile``, ``PythonModuleName``
+     - ``""``
+     - The same by file: a ``.py`` path, resolved beside the config file, and the
+       name to import it under, which defaults to the file's stem.
    * - ``PolynomialDegree``
      - *required*
      - The degree :math:`k` of the per-cell polynomial basis; each field carries
@@ -189,6 +198,8 @@ Problem definition
      - ``0.2``
      - The fraction of the domain at each end that is refined. Only the one
        belonging to a graded end is read, so the other may be left alone.
+       ``MeshAdaptation`` reads one only when it is given, and otherwise grades
+       within its sampling mesh's end cell.
 
 .. _graded-meshes:
 
@@ -358,8 +369,8 @@ Time integration
        :ref:`warm-starts`.
    * - ``SteadyStateSolve``
      - ``false``
-     - Terminate when :math:`\mathrm{d}y/\mathrm{d}t` becomes small rather than at
-       ``t_final``, using the default tolerance. Note that ``SteadyStateSolver``
+     - Stop at a steady state rather than at ``t_final``, using the default
+       tolerance. Note that ``SteadyStateSolver``
        alone does **not** do this — it names the method, which is only consulted
        once termination is armed.
    * - ``SteadyStateTolerance``
@@ -377,16 +388,18 @@ Time integration
        ``"NewtonStep"``, does not read it: it converges to
        ``RelativeTolerance`` and ``AbsoluteTolerance`` — see
        :ref:`steady-state-test`.
-   * - ``ObjectiveDecreaseTolerance``
-     - ``0.0`` — off
-     - If nonzero, the run is abandoned before the time loop when
-       :math:`\mathrm{d}G/\mathrm{d}t < -` this at the initial condition. For an
-       optimisation sweep that turns a step which was going to make the objective
-       worse into the cost of initialisation alone. Requires ``solveAdjoint``,
-       since the adjoint problem is what defines :math:`G`. Absolute, not
-       relative — it carries the units of the objective over time, so there is no
-       number worth defaulting to and zero means "off". A negative value is an
-       error rather than a quiet "off". See :doc:`adjoints`.
+   * - ``SuppressAlgebraicError``
+     - on with a field, off otherwise
+     - Leave ``sigma``, ``q``, ``lambda`` and the auxiliary variables out of
+       IDA's local error test (``IDASetSuppressAlg``). Absent, it is on for a run
+       with a ``FieldModel`` or an ``EquilibriumModel`` and off for any other.
+       See :ref:`suppress-algebraic-error`.
+   * - ``BoundCheck``
+     - ``"Nodal"``
+     - Where a variable declared ``Positive`` or ``NonNegative`` is checked
+       against its bound: ``"Nodal"``, at the values the physics reads, or
+       ``"WholeCell"``, also over the whole of each cell's interpolant of them.
+       See :ref:`bounded-variables`.
    * - ``tau``
      - ``1.0``
      - The HDG stabilisation parameter: constant across the domain, or under
@@ -410,6 +423,106 @@ Time integration
        ``"Nodal"``, the cell's :math:`\partial\hat\sigma/\partial q` at the
        nodes the physics is already evaluated at, extrapolated to the face; or
        ``"Face"``, evaluated at the face from the trace. See :ref:`tau-scaling`.
+
+Steady solves
+-------------
+
+Read once a steady solve is armed, by ``SteadyStateSolve``,
+``SteadyStateTolerance`` or ``Runner.run_ss()``. :ref:`steady-state-solver`
+describes the methods, and :ref:`steady-state-test` the test that ends them.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 16 50
+
+   * - Key
+     - Default
+     - Meaning
+   * - ``SteadyStateSolver``
+     - ``"PseudoTransient"``
+     - How the steady state is reached: ``"PseudoTransient"``, ``"TimeMarch"``
+       (integrate to it) or ``"Newton"`` (pseudo-transient with an infinite first
+       step).
+   * - ``SteadyStateTest``
+     - ``"NewtonStep"``
+     - What ends the solve: ``"NewtonStep"``, ``"Residual"`` or ``"Objective"``.
+       The last needs ``solveAdjoint`` and is refused under ``"TimeMarch"``; it
+       is the default under ``AdaptationTarget = "Objective"``.
+   * - ``SteadyStateStepTolerance``
+     - ``0.33``
+     - The ``"NewtonStep"`` test's threshold, in units of the run's error
+       weights. Must be positive.
+   * - ``PseudoTransientInitialStep``
+     - ``0.0``
+     - First pseudo-time step. ``0`` means ``initialTimestep``, or ``delta_t``
+       if that is zero too.
+   * - ``PseudoTransientMaxStep``
+     - ``0.0``
+     - Cap on the pseudo-time step; ``0`` means uncapped.
+   * - ``PseudoTransientSERRate``
+     - ``1.0``
+     - Exponent on the residual ratio by which the pseudo-time step grows. Must
+       not be negative.
+   * - ``PseudoTransientSERFloor``
+     - ``2.0``
+     - Least the pseudo-time step may grow on a step that reduced the residual.
+       Must not be below 1, which means no floor.
+   * - ``MaxContinuationSteps``
+     - ``200``
+     - Continuation steps one steady solve may take before it stops. Minimum 1.
+   * - ``MaxRejectedSteps``
+     - ``100``
+     - Rejected continuation steps a solve may take before it stops and returns
+       its last accepted state, with outcome ``OutOfSteps``.
+   * - ``NewtonMaxIterations``
+     - ``20``
+     - Newton iterations one inner solve may take. Under ``"NewtonStep"`` it caps
+       the undamped solves only, a damped step being one iteration. Minimum 1.
+   * - ``NewtonJacobianReuse``
+     - ``1``
+     - Newton iterations that may share one Jacobian factorisation. 1 is full
+       Newton. See :ref:`jacobian-reuse-measurement`.
+   * - ``NewtonStepTolerance``
+     - ``0.0``
+     - KINSOL's scaled-step stopping test; ``0`` leaves KINSOL's own default. Not
+       read under ``"NewtonStep"``.
+   * - ``NewtonScaling``
+     - ``"Unit"``
+     - KINSOL's scaling vectors: ``"Unit"`` or ``"ErrorWeights"``. Not read under
+       ``"NewtonStep"``.
+   * - ``BoundStepFraction``
+     - ``0.9``
+     - Under ``"NewtonStep"``, the largest fraction of the distance to a
+       variable's bound that one Newton correction may cover. In (0, 1]; 1 turns
+       the rule off. See :ref:`bounded-variables`.
+   * - ``EstimateObjectiveOnFinish``
+     - ``true``
+     - With ``solveAdjoint``, estimate each objective and its remaining error at
+       the end of each steady solve, or of a ``"TimeMarch"`` run that stops on
+       its steady test. One residual, one Jacobian build and one solve.
+   * - ``SteadyStateMeasureCorrection``
+     - ``false``
+     - Under ``"Residual"``, also measure the undamped Newton correction at the
+       end of each solve, for comparing the two tests.
+   * - ``SteadyStateDiagnostics``
+     - ``false``
+     - Report the total work a steady solve did.
+   * - ``SteadyStateStepDiagnostics``
+     - ``false``
+     - Report each continuation step as it returns.
+   * - ``DegreeLadder``
+     - ``[]``
+     - Intermediate polynomial degrees to solve at before ``PolynomialDegree``,
+       each rung warm-starting the next. See :doc:`running`.
+   * - ``GridLadder``
+     - ``[]``
+     - Intermediate cell counts to go with ``DegreeLadder``: the same length if
+       both are given, and either may be given alone.
+   * - ``GridLadderRescaling``
+     - ``"None"``
+     - How a ``GridLadder`` rescales a mesh given as boundaries, by
+       ``GridPoints`` or a restart file. ``"None"`` refuses the ladder;
+       ``"Map"`` samples the boundaries as a map from a uniform mesh.
 
 Output
 ------
@@ -514,9 +627,10 @@ Restarting
    including whether each is uniform, since a uniform remesh of a graded file
    has the same count and domain.
 
-   ``PolynomialDegree`` is honoured. It defaults to the degree the file was
-   written at, and a different value resumes at that degree, projecting the
-   stored state across the change and logging a warning. See
+   ``PolynomialDegree`` is honoured, and is required here as on any run. The
+   degree the file was written at resumes by copy; a different value resumes at
+   that degree, projecting the stored state across the change and logging a
+   warning. See
    :doc:`running` for what refining and coarsening each cost.
 
 Adjoints and superconvergence
@@ -597,6 +711,25 @@ Adjoints and superconvergence
        needs ``solveAdjoint``, turns ``EstimateDiscretisationError`` on, and makes
        ``"Objective"`` the default ``SteadyStateTest``. Refused without one of the
        two drivers. See :ref:`adaptivity-objective`.
+   * - ``MeshAdaptation``
+     - ``false``
+     - Solve on the configured mesh, decide from the per-cell modal decay whether
+       an end of the domain wants grading, regrade if so, then adapt the degree.
+       Steady solves only; needs ``PolynomialDegree`` of at least 3, and implies
+       ``DegreeAdaptation``. See :ref:`adaptivity-driver`.
+   * - ``MeshAdaptationThreshold``
+     - ``2.0``
+     - How much rougher than the interior an end must look before it is graded,
+       as a ratio of decay rates. Must exceed 1.
+   * - ``MeshAdaptationNeighbourMargin``
+     - ``0.2``
+     - How much rougher than its wider neighbour an already graded end must look
+       before it is graded further: neighbour / end above 1 + this. Must be
+       positive.
+   * - ``MeshAdaptationAttempts``
+     - ``4``
+     - Graded meshes that may be tried before staying on the ungraded one.
+       Minimum 1.
    * - ``RebuildPhysicsOnRegrid``
      - ``false``
      - Let an adaptation driver destroy the physics case and build a new instance
@@ -672,7 +805,7 @@ for the test and :ref:`adaptivity-objective` for the adaptation.
 Coupling to a magnetic-field model
 ----------------------------------
 
-These four are read whether or not a model is attached, and do nothing at all
+These five are read whether or not a model is attached, and do nothing at all
 without one — ``FieldModel``, under *Problem definition* above, is what turns
 the coupling on.
 
@@ -776,6 +909,12 @@ warn::
      - ``aggressiveTimesteps``
      - ``Runner.configure``
 
+The keys that were renamed on both surfaces keep their old spellings in the same
+way: ``Polynomial_degree``, ``Grid_size``, ``Grid_points``, ``Lower_boundary``,
+``Upper_boundary``, ``Lower_Boundary_Fraction``, ``Upper_Boundary_Fraction``,
+``High_Grid_Boundary`` (now ``GradedGridBoundary``), ``Relative_tolerance`` and
+``Absolute_tolerance``.
+
 Giving a key under both spellings at once is an error rather than a silent
 preference for one of them.
 
@@ -785,7 +924,7 @@ What is still asymmetric
 Three things, all deliberate:
 
 * ``TransportSystem`` and ``PhysicsPlugins`` select the physics case. A
-  ``Runner`` is handed the object instead, so passing either to ``configure``
+  ``Runner`` is built with the case instead, so passing either to ``configure``
   is an **error naming the reason**, rather than being accepted and ignored.
 * ``t_final`` is required in a config file, which has nothing else to supply the
   end time with. It is optional in a dict: ``Runner.run(tFinal)`` overrides it,
@@ -811,8 +950,9 @@ A configuration error is an exception, not a return code:
 
 Conditions that are not about the configuration's *contents* keep reporting as
 they did. ``runManta`` — the binary, and ``manta.run`` — logs an error and
-returns 1 for a config file that does not exist, an unrecognised
-``TransportSystem``, or a restart file that will not open; that number is the
+returns 1 for a config file that does not exist, a plugin that will not load, a
+``TransportSystem``, ``FieldModel`` or ``EquilibriumModel`` that cannot be built,
+or a restart file that will not open; that number is the
 binary's exit status and ``manta.run``'s return value. ``Runner.configure``,
 which has no exit status to hand back, raises ``RuntimeError`` for the restart
 file too.

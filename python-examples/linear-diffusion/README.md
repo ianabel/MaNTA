@@ -10,14 +10,13 @@ here needs JAX.
     cd python-examples/linear-diffusion
     manta run.conf
 
-Writes `run.nc` and `run.restart.nc` beside the config. The output stem comes
-from the *config's* name rather than from any `OutputFilename` key, so every
-example in this tree produces `run.nc`.
+Writes `run.nc` and `run.restart.nc` beside the config. The output stem
+comes from the *config's* name unless an `OutputFilename` key gives another.
 
 ## What to look at
 
 `linear_diffusion.py` declares its one variable through `manta.numbered_spec(1)`
-and writes `SigmaFn`, `Sources` and all four derivative hooks by hand. A case
+and writes `SigmaFn`, `Sources` and all five derivative hooks by hand. A case
 that would rather not write those by hand should look at `../jax-diffusion/`,
 where `jax.grad` supplies them.
 

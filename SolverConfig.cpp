@@ -1251,8 +1251,6 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
             "Running until steady state achieved (default tolerance) or end time reached.");
         system.setSteadyStateTermination(true);
     }
-
-    // Zero is off, and the setter rejects anything negative.
 }
 
 FieldCouplingMode chooseFieldCoupling(SolverConfig const &config, SystemSpec const &spec,
@@ -1275,7 +1273,7 @@ FieldCouplingMode chooseFieldCoupling(SolverConfig const &config, SystemSpec con
             return FieldCouplingMode::Coupled;
 
         // The reduced mode runs the field as an equilibrium, so what that
-        // cannot carry it cannot either -- and it has no adjoint yet.
+        // cannot carry it cannot either.
         if (fieldHasDynamics)
             throw std::invalid_argument(
                 "FieldCoupling = \"reduced\" runs the field as an equilibrium of the transport "

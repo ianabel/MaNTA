@@ -20,9 +20,9 @@ class MyCase(manta.TransportSystem):
 
 `super().__init__(spec)` and `super().__init__(variables=[...])` also work, for a
 case whose shape depends on its config. `nVars`/`nScalars`/`nAux` are read-only.
-**Only `SigmaFn` and `Sources` are required**: an absent derivative hook means
-that block is identically zero, which is what the zeroed out-parameter already
-gives. Four pieces to know:
+**Only `SigmaFn`, `Sources` and the boundary and initial values are required**:
+an absent derivative hook means that block is identically zero, which is what the
+zeroed out-parameter already gives. Four pieces to know:
 
 * **Trampolines.** `PyTransportSystem` / `PyAdjointProblem` dispatch each virtual
   to a Python override. `PyTransportSystem::initializeOverrides` probes the
@@ -38,11 +38,11 @@ gives. Four pieces to know:
   makes one name's miss answer for the next.
 * **State is a view, GlobalState is a dict.** A pointwise `State` reaches Python
   as a non-owning window onto solver memory (`PyState.hpp`) with named fields —
-  `s.u`, `s.q`, `s.sigma`, `s.sigmaHat`, `s.phi`, `s.scalars` — each indexable by
-  position or by declared name. It is valid only inside the call; `np.array(v,
-  copy=True)` to keep anything, and note that `__array__` has to honour `copy`
-  or numpy hands back a view of a destroyed temporary. There is no way to build
-  one from Python, which is why the tests drive the pointwise path through the
+  `s.u`, `s.q`, `s.sigma`, `s.sigmaHat`, `s.phi`, `s.scalars`,
+  `s.udot`, `s.geom` — each indexable by position or by declared name. It is
+  valid only inside the call; `np.array(v, copy=True)` to keep anything, and
+  note that `__array__` has to honour `copy` or numpy hands back a view of a
+  destroyed temporary. There is no way to build one from Python, which is why the tests drive the pointwise path through the
   batched entry point. `GlobalState` still crosses as a `dict` of
   `(nPoints, nVars)` arrays — what the JAX path wants — and **its caster
   transposes in both directions** (C++ stores `(nVars, nPoints)`), so a
@@ -67,9 +67,9 @@ gives. Four pieces to know:
 * **`PyRunner`** (`configure(dict)` / `run` / `run_ss` / `getSolution` / `G` /
   `getAdjointGradients`) is the API the optimisation drivers use, and the only
   route supporting repeated configure/run cycles in one process — it works by
-  building a *fresh* `SystemSolver` in every `configure()` (`PyRunner.cpp:117`),
-  which is load-bearing. Its parameter table is
-  declarative and lives at the top of `PyRunner.cpp`.
+  building a *fresh* `SystemSolver` in every `configure()` (`PyRunner.cpp:231`),
+  which is load-bearing. Its keys are `ConfigSchema.cpp`'s, the table a config
+  file is read by.
 
   **A steady solve can be driven in slices from here too**, which is what makes
   the resumable continuation above reachable from Python: `start_steady` /
@@ -184,7 +184,7 @@ three properties of the subpackage are load-bearing rather than stylistic:
 * **`manta/jax/__init__.py` must not import `ffi_runner` eagerly.** That module
   registers XLA FFI targets at module scope, and the bindings it looks for —
   `runner_ffi_ops`, `runner_ffi_ops_cuda` — are `#ifdef XLA_FFI`
-  (`Python.cpp:361`). Eager, it would take `from manta.jax import State` down on
+  (`Python.cpp:1133`). Eager, it would take `from manta.jax import State` down on
   every default build. A module-level `__getattr__` serves `FFIRunner`,
   `Platform` and the two `register_ffi_*` helpers instead, and the module itself
   raises an `ImportError` naming the flag rather than an `AttributeError` from

@@ -61,7 +61,9 @@ What you implement
 
 Batched versions of most of these exist alongside the pointwise ones, with
 default implementations that loop; the same pointwise/batched split as in
-:doc:`physics_interface`.
+:doc:`physics_interface`. That is C++: a Python adjoint problem writes the batched
+forms (``gFn``, ``dgFndp``, ``dg``, ``dSigma``, ``dSources``, ``dAux``), and the
+pointwise ones raise.
 
 .. _adjoint-boundary-parameters:
 
@@ -372,8 +374,9 @@ the end of the run:
   the :math:`u^\star`-based objective under ``Superconvergent``, the one
   ``G_p`` differentiates;
 * the groups ``G<i>_p`` and ``G<i>_boundary``, holding the gradient with respect
-  to each named parameter: a scalar each, or with spatial parameters an array on
-  the group's dimension ``node`` beside the node positions ``x``;
+  to each internal parameter, under its ``getName``, and to each boundary
+  parameter, as ``p0``, ``p1``, ...: a scalar each, or with spatial parameters an
+  array on the group's dimension ``node`` beside the node positions ``x``;
 * the adjoint state beside the solution: ``z<i>_u``, ``z<i>_q`` and
   ``z<i>_sigma`` in each variable's group, sampled on the output grid like the
   solution and with no time dimension; ``<aux>_z<i>`` beside each auxiliary
@@ -398,6 +401,10 @@ Limitations
 -----------
 
 * Anything indexed per auxiliary variable is sized ``nAux``, not ``nVars``.
+* An adjoint is refused with ``tauScaling = "Diffusive"``; with global scalars
+  beside a field or equilibrium model; through a black-box equilibrium
+  (``FieldCoupling = "consistent"``); and under ``FieldCoupling = "reduced"`` when
+  a boundary value reads the geometry. See :doc:`field_coupling`.
 
 The corrected objective and its error bar
 -----------------------------------------
@@ -527,8 +534,8 @@ and ``objectiveEstimate()`` reports :math:`\eta_{\text{disc}}` as
 ``continuum``. In C++ it is ``lastObjectiveEstimate().discretisation``, and the
 solve prints one line per objective with all three numbers. It needs
 ``solveAdjoint`` and ``EstimateObjectiveOnFinish``, and is refused under a time
-march, with global scalars or a field model, under a ``Diffusive`` tau, and at
-:math:`k = 0`.
+march, with global scalars or a field or equilibrium model, under a
+``Diffusive`` tau, and at :math:`k = 0`.
 
 How it is made
 ''''''''''''''

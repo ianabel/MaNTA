@@ -43,8 +43,9 @@ Raised 2026-12-26, from the geometry-I/O survey (GEOMETRY-IO-PLAN.md §10.6).
   controller scalars in the configurations that want them. It is larger than
   anything in GEOMETRY-IO-PLAN -- it means making the bordered solve carry the
   scalar rows' coupling through geometry, in the forward operator and in its
-  transpose -- and GEOMETRY-IO-PLAN step 8 does not touch it. Until 2026-12-26
-  it was recorded nowhere.
+  transpose -- and GEOMETRY-IO-PLAN step 8 does not touch it. It stops at the
+  same place as a boundary datum's geometry does at tier 1 (GEOMETRY-IO-PLAN
+  §10.7), and one extended adjoint coupling variable would lift both.
 
 
 Finish the general boundary ends: the autodiff and manta.jax layers.
@@ -187,9 +188,9 @@ Found 2026-08-23. docs/dev/build.md has the summary; this is the reproduction.
     worth reading first even though the failing DOF is a trace rather than a
     scalar.
 
-  Until then the build warns when it sees g++-14 (cmake/MantaCompilerFlags.cmake),
-  and CI's two gcc 14 legs should be treated as capable of failing for reasons
-  unrelated to the change under review.
+  Until then the build warns below g++ 14.3 (cmake/MantaCompilerFlags.cmake), and
+  a failure on one of CI's two gcc 14 legs alone may be this rather than the
+  change under review.
 
 Left undone deliberately rather than overlooked, each with its reason:
 
@@ -344,8 +345,8 @@ Raised 2026-12-15 by MEQ, built 2026-12-20.
 
   - The adapts are logged and counted, not written to the netCDF file. MEQ's
     item 3 asks for time, generation and the error estimate before and after,
-    per slice. That waits on the output rework (GEOMETRY-IO-PLAN.md steps 3
-    and 4), as MaNTA's 2026-12-15 reply told MEQ; until then the record is the
+    per slice. That waits on the model's own output group (GEOMETRY-IO-PLAN.md
+    step 3), as MaNTA's 2026-12-15 reply told MEQ; until then the record is the
     model's own, meq.manta's coupling.adapts.
   - equilibriumSolves and outputEquilibriumSolves are counted and reachable
     through getEquilibriumSolves(), but never printed. MEQ's acceptance for
@@ -361,14 +362,30 @@ Raised 2026-12-15 by MEQ, built 2026-12-20.
 
 
 Field-model loose ends.
-Raised 2026-08-16 in the self-consistent field work, and not rechecked since.
+Raised 2026-08-16 in the self-consistent field work; rechecked 2026-12-28.
 
   * Coverage. Every field-Jacobian fixture has nVars = 1, so the nVars factors
-    in the coupling blocks are untested. ManufacturedCoupledDiffusion's twin in
-    CoupledResidualTests.cpp has no dSigmaFn_dGeometry, so its A1 is zero; an
-    A1 check written against it would pass vacuously.
-  * Resources on throw paths. solveCoupledJacExact leaks nField + 2 N_Vectors
-    on a throw, solveCoupledJacIterative leaks its work vector if
-    solveTransportJac throws, and CoupledFixture's defaulted move constructor
-    relies on NRVO to avoid a double free. Decide together whether a leak on a
-    path that ends the run is acceptable, and make all three follow that.
+    in the coupling blocks are untested.
+  * CoupledFixture (CoupledResidualTests.cpp) owns raw N_Vectors and defaults its
+    move constructor, so it relies on NRVO to avoid a double free.
+
+
+The objective estimate in a sliced or failed solve.
+Raised 2026-12-28, from checking docs/running.rst against the code, by reading;
+none of it has been reproduced.
+
+  * manta.SteadySolve(estimate=False) never produces an estimate. Its docstring
+    and docs/running.rst say the last slice makes the one that counts, but
+    PyRunner::runSlice turns it off for every slice and finish_steady makes none;
+    a driver has to end on continue_steady(True).
+  * The same line sets EstimateObjectiveOnFinish from the slice's argument, so
+    the key is ignored in a sliced solve, and estimate=False beside
+    AdaptationTarget = "Objective" should throw when a level closes.
+  * steadyStats()["degree"] on a Refined slice is the next level's, beside the
+    closed level's counts.
+  * estimateObjective() is unguarded when a solve ends (SteadyState.cpp, both
+    finish lambdas): if the case throws at the final state, that replaces the
+    solve's own error before the stats are recorded.
+  * The discretisation estimate evaluates the physics at the enriched nodes
+    without the NonNegative clamp (DiscretisationEstimate.cpp), which
+    SystemSolver.hpp and docs/dev/solver.md say it applies.

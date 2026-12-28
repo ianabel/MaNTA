@@ -1292,9 +1292,9 @@ void SystemSolver::integrate(double tFinal)
 			// path that is the last *accepted* one, since a rejected step
 			// restores uPrev before damping; on a hard KINSol failure it is
 			// whatever KINSOL left, which is the honest thing to show. dYdt is
-			// still the t0 derivative either way -- solveSteadyState only zeroes
-			// it on success -- so a diagnostic hook differentiating it here is
-			// reading the initial condition's rate of change, not this state's.
+			// zero either way, since a steady solve never computes one, so a
+			// diagnostic hook reading it here learns nothing of how far from
+			// steady this state is.
 			//
 			// Written exactly as a converged one is. Nothing in the file
 			// distinguishes the two; the exception and the exit status do.
@@ -1545,11 +1545,6 @@ void SystemSolver::finishRun()
 	// the model's own record -- meq.manta's coupling.adapts -- is the detail.
 	if (equilibriumAdapts > 0)
 		std::println("Equilibrium mesh adapts                :{}", equilibriumAdapts);
-
-	// Beside it rather than only in the warning, because a run writes many
-	// slices and only the first failure is reported in full: a reader who
-	// finds fill values in one group needs to know how much of the file they
-	// cover without counting them.
 
 	// The adjoint solve is allowed to fail, and its failure must not take the
 	// forward run's output with it.

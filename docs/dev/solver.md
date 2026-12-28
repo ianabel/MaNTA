@@ -53,7 +53,7 @@ called separately:
   independent reasons not to:
 
   * **A steady solve skips it outright.** `solveSteadyState` drives the whole
-    residual to zero from `Y` with KINSOL, so a correction made first is
+    residual to zero from `Y`, so a correction made first is
     discarded by the first accepted continuation step. The gate is
     `solvesForSteadyState()`, so `SteadyStateSolver = "TimeMarch"` and a plain
     transient both keep the call.
@@ -69,9 +69,9 @@ called separately:
     start at rtol 1e-6 that floor is the whole of the saving: 2 residual
     evaluations of 89 and 2 builds of 21.
 
-    **Only the copy path.** A restart onto a *different* degree is projected —
-    `setInitialConditions` transfers `u`, `q`, aux and the scalars and then
-    rebuilds `sigma` and the trace — so what it hands IDA is a guess like any
+    **Only the copy path.** A restart onto a *different* degree or mesh is
+    projected — `setInitialConditions` transfers `u`, `q`, aux and the scalars
+    and then rebuilds `sigma` and, if the mesh changed, the trace — so what it hands IDA is a guess like any
     other, and skipping there is a broken run rather than a saving: `AuxVarTest`
     resuming at a lower degree fails with `IDA_ERR_FAIL` when `IDACalcIC` is
     skipped and completes when it runs. `restartWasProjected` carries that from
@@ -139,8 +139,8 @@ a failure of method, and `continueSteadyState()` resumes from the state *and* th
 pseudo-time step SER climbed to. `integrate()`'s tail is factored as
 `writeSteadyState()` + `finishRun()` so a sliced solve ends the same way an
 unsliced one does; `finishRun` is shared with the time-marching branch and closes
-the output files, so it runs once per run. A second `solveSteadyState()` would resume from
-neither — `SteadyState.cpp` re-enters at `PseudoTransientInitialStep` unless the
+the output files, so it runs once per run. A second `solveSteadyState()` starts
+from the state but not the step — `SteadyState.cpp` re-enters at `PseudoTransientInitialStep` unless the
 `resume` flag says otherwise — and re-climbing the ramp is the whole solve rather
 than a margin on it: a `NonlinearDiffusion` needing 15 continuation steps takes
 the same 15 in slices of three when each resumes, and does not converge in 40
@@ -328,7 +328,7 @@ died in the error test or the nonlinear solve — for no code change at all. Wri
 to a file rather than to `stderr` if a test is running, because `CapturedOutput`
 redirects the standard descriptors.
 
-Two return codes worth being able to read without looking them up:
+Four return codes worth being able to read without looking them up:
 
 * **`IDA_ERR_FAIL` (-3) on the *first* step means the initial condition violates
   the algebraic constraints.** It takes ten error-test failures in one step attempt
@@ -575,7 +575,7 @@ measurement too.** `DGSoln::copy` brings `sigma` across with everything else and
 `ApplyDirichletBCs` touches only `lambda`, so `assignSigmaFromFlux` would rebuild it
 from bit-identical inputs — at the price of a full `ComputePhysics` over every
 node, which is *exactly one residual evaluation's worth of physics*
-(`residual` makes the same call, `SystemSolver.cpp:1329`). It also evaluates
+(`residual` makes the same call). It also evaluates
 `Sources` for every variable and `AuxG` for every auxiliary one and drops both,
 since only the flux is used. On a copy-path restart, which now skips
 `IDACalcIC` entirely, that was half of all the physics `initialize()` did.

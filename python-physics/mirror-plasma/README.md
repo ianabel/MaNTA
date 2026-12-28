@@ -2,9 +2,9 @@
 
 A four-channel mirror-plasma transport model written against `manta.jax`, with
 an auxiliary variable for the ambipolar potential and an optional voltage
-controller carried as three global scalars. It is the Python counterpart of the
-C++ `PhysicsCases/MirrorPlasma.cpp`, not a binding of it — the two are
-independent implementations.
+controller carried as three global scalars. It is the only mirror plasma here:
+the C++ `PhysicsCases/MirrorPlasma.cpp`, an independent implementation, has been
+removed.
 
 **This is work in progress.** See "State of it" below before drawing
 conclusions from a run.
@@ -24,8 +24,9 @@ conclusions from a run.
     python landreman.py       # once, writes land.pkl; --no-plot skips the figure
     python run.py
 
-`run.py` integrates `configs.CMFX` to t = 2 on 32 cells at polynomial degree 5
-and writes `mirror.nc` and `mirror.restart.nc` beside itself.
+`run.py` integrates `configs.Fusion` to t = 20 on 43 Chebyshev-spaced cells at
+polynomial degree 7, with `Superconvergent`, and writes `mirror.nc` and
+`mirror.restart.nc` beside itself.
 
 This example is not config-driven — there is no `run.conf` and the `manta`
 console script does not apply. It builds a `manta.Runner` in Python, which is
@@ -65,7 +66,7 @@ needs `desc` and `optimistix`, which that suite does not. Run it directly:
 
     cd python-physics/mirror-plasma && pytest test_mirror.py
 
-8 tests and 12 subtests, all passing.
+It has 9 tests, several of them with subtests.
 
 ## State of it
 
@@ -110,6 +111,5 @@ every field, at both ends of the domain and at cell boundaries.
 ## A note on variable order
 
 `Channel` here is `(Density, AngularMomentum, IonEnergy, ElectronEnergy)`. The
-C++ `MirrorPlasma`'s is `(Density, IonEnergy, ElectronEnergy, AngularMomentum)`.
-Nothing is shared between the two cases, so this is not a bug — but do not carry
-an index from one to the other.
+removed C++ `MirrorPlasma`'s was `(Density, IonEnergy, ElectronEnergy,
+AngularMomentum)`, so do not carry an index over from its output.

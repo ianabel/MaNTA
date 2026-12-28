@@ -18,7 +18,7 @@ the surfaces: `TomlConfigSource` (in `SolverConfig.cpp`) and `DictConfigSource`
 * **`ConfigSchema.hpp`, `SolverConfig.hpp` and their `.cpp` files must stay
   pybind11-free.** They link into `MaNTA`, `libmanta.so` and `Tests/UnitTests`.
   `DictConfigSource` is the python-side half and lives in a header `PyRunner.cpp`
-  alone includes. Neither header is in `INSTALL_HEADERS`, and neither belongs
+  alone includes. Neither header is in `MANTA_INSTALL_HEADERS`, and neither belongs
   there: an out-of-tree case is handed the parsed `toml::value` and reads its own
   table through toml11, never through the solver's schema.
 * **`applySolverConfig` is the single point at which a configuration reaches the
@@ -31,7 +31,8 @@ the surfaces: `TomlConfigSource` (in `SolverConfig.cpp`) and `DictConfigSource`
   (`Toml`, `Dict`). Requiredness differs by reader for exactly three keys:
   `t_final` and `TransportSystem` are required of a config file only,
   `OutputFilename` of a dict only — a file falls back to its own stem.
-* **Presence, not value, is the signal for `t_final` and `SteadyStateTolerance`**,
+* **Presence, not value, is the signal for `t_final`, `SteadyStateTolerance`,
+  `Superconvergent`, `SuppressAlgebraicError` and `GeometryOutputSlots`**,
   which are `std::optional` in `SolverConfig`. A present `SteadyStateTolerance`
   arms steady-state termination on both surfaces; `run_ss()` arms it regardless,
   falling back to `1e-3`. `Runner.run()` with no argument uses `t_final`, and
@@ -39,7 +40,7 @@ the surfaces: `TomlConfigSource` (in `SolverConfig.cpp`) and `DictConfigSource`
 * **An unknown key is an error, with the nearest schema entry suggested.** The
   sweep sees `[configuration]` only — a physics case's own table is read by the
   case and checked against nothing. The three `PythonModule*` keys are in the
-  schema as `Category::Cli` purely so the eight config files carrying them are
+  schema as `Category::Cli` purely so the config files carrying them are
   not rejected; the solver never reads them. Conversely `TransportSystem` and
   `PhysicsPlugins` are `Category::ProblemSelection` and are an *error* in a dict,
   rather than being accepted and ignored.
@@ -58,13 +59,13 @@ the surfaces: `TomlConfigSource` (in `SolverConfig.cpp`) and `DictConfigSource`
   `main()` catches it and prints one line for the command line.
   `PyRunner::configure` re-throws it as `std::runtime_error` so that surface goes
   on raising `RuntimeError`, which is what it always has. "Could not start"
-  conditions — no such config file, an unknown `TransportSystem`, an unopenable
-  restart file — still make `runManta` log and return 1.
+  conditions — no such config file, a plugin that will not load, a physics case or
+  geometry source that cannot be built, an unopenable restart file — still make `runManta` log and return 1.
 * **`UpperCamelCase` is the convention for new configuration keys, and for
   renames of existing ones.** It is what the schema already mostly is — measured
-  over `--list-options`, 23 keys are `UpperCamel` against 3 `lowerCamel`
-  (`initialTimestep`, `solveAdjoint`, `zeroFlux`), 2 bare lower-case (`restart`,
-  `tau`) and the remaining stragglers with underscores. So a new key should be
+  over `--list-options`, 84 keys are `UpperCamel` against 6 `lowerCamel`
+  (`initialTimestep`, `solveAdjoint`, `zeroFlux`, `tauScaling`, `tauUpdate`,
+  `tauFloor`), 2 bare lower-case (`restart`, `tau`) and 3 with underscores. So a new key should be
   `MaxDegreeIncrement`, not `max_degree_increment` or `maxDegreeIncrement`.
 
   **The rest is not being regularised wholesale.** `delta_t`, `t_initial` and

@@ -7,7 +7,7 @@ residual row each, and `nGeometry` derived *geometry slots* `g_s(psi, x, t)`.
 It follows the physics-case pattern throughout — a validated spec, a
 process-global registry with the same two throws, its own toml table, selected
 by name from the config. `docs/field_coupling.rst` is the interface document and
-`--list-options` prints the five keys; what follows is what neither says.
+`--list-options` prints the keys; what follows is what neither says.
 
 **The geometry slots are the only channel into the transport physics**, and they
 are not unknowns: they are a function of `(psi, x)` evaluated at the physics
@@ -250,8 +250,8 @@ because the adjoint always runs at `cj = 0`, where the coupling is stiffest.
 neither is implemented.
 
 The refusals, each at the earliest point the combination is known:
-a field model on a case whose `SystemSpec::readsGeometry` is false
-(`setFieldModel` — the geometry slots are the field's only channel, so it
+a field or equilibrium model on a case whose `SystemSpec::readsGeometry` is false
+(`checkGeometrySource` — the geometry slots are the field's only channel, so it
 could not reach the solution; `PlainDiffusion` in `CoupledResidualTests.cpp`
 declares it while reading nothing, on purpose, to hold the transport rows blind
 for the layout tests, and `PlainDiffusion(false)` is what the refusal is tested
@@ -264,8 +264,8 @@ because left to IDA it is `IDA_LINESEARCH_FAIL`); a restart whose file's
 exist because the spec's names are now netCDF names** — a name netCDF would
 reject, and a DOF sharing a name with a geometry slot, both in
 `FieldModelSpec::validate()`; a group name colliding with a transport variable,
-an aux variable or one of `Grid`/`RestartData`/`x`/`t`/`nVariables`, in
-`setFieldModel`, which is the earliest point that knows both. Left to netCDF
+an aux variable, a scalar or one of `Grid`/`RestartData`/`x`/`t`/`nVariables`, in
+`checkGeometrySource`, which is the earliest point that knows both. Left to netCDF
 these are an `NcBadName` or `NcNameInUse` out of `ncGroup.cpp` at the *first
 write*, naming netCDF's source and a line number and neither MaNTA nor the
 spec. The DOF-versus-slot one is new with this layout: the two lists used to be
@@ -457,10 +457,12 @@ is what says so.
 `WriteGeometry`.** `GeometryPlan`'s `AtOutput` site lists the output points, and
 the condition on it is `writeOutput && nOut > 1`. Reaching for `writeGeometry`
 there is the obvious mistake and it is wrong:
-`AutodiffTransportSystem.cpp`'s diagnostics writers call `fillGeometry` one
-point at a time, at each output-grid point, through the pointwise geometry
-provider, whenever a slice is written. `WriteGeometry` governs the *model's own
-slots*, not whether anything evaluates geometry there. A model that freezes only
+`AutodiffTransportSystem.cpp`'s diagnostics writers call `fillGeometry` at each
+output-grid point whenever a slice is written. The first such call fills the
+whole slice's table (`TransportSystem::OutputSlice`) through one call of the
+geometry provider, and the rest are served from it. A case's declared outputs
+read every slot there too (`outputGeometrySlotsWanted`). `WriteGeometry` governs
+the *model's own slots*, not whether anything evaluates geometry there. A model that freezes only
 the announced points therefore has to be told about the output grid even on a
 `WriteGeometry = false` run, and
 `every_geometry_call_is_announced` plus `test_write_geometry_off_does_not_stop_the_case_asking_at_the_output_points`

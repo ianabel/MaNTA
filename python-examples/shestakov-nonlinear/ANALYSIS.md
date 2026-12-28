@@ -4,14 +4,15 @@
 *why*, because two of the things the README used to assert turned out to be
 wrong, and because several obvious-looking improvements to the case are
 improvements to MaNTA's **score** rather than to MaNTA. Every number here is
-produced by `diagnostics.py`, which prints the eight sections cited below.
+produced by `diagnostics.py`, which prints the nine sections cited below. The tables are
+as first measured; where a re-run on 2026-12-28 disagrees, the text says so.
 
 **The case is deliberately not tuned.** Shestakov's problem is the one in the
 paper, and the point of having it in the tree is to record what MaNTA does on it
 as stated. Where a change to the initial condition or the mesh would improve the
 numbers, that is written down here as a measurement rather than applied to
 `run.conf`. The one deviation the case does make — `n(Lx) = 0.01` against
-Shestakov's `0` — is forced, and section 5 below says why it cannot be removed.
+Shestakov's `0` — is forced under time marching, and section 7 below says why.
 
 ## Summary
 
@@ -23,17 +24,17 @@ Shestakov's `0` — is forced, and section 5 below says why it cannot be removed
   ones agree to four significant figures — but it sets the cost within a factor
   of three and decides whether `SuppressAlgebraicError` is needed.
 * The shipped initial condition is **1080× too large in the flux** near the
-  wall. That is what makes the flag load-bearing at `n_b = 0.01`, not the
-  formulation. It is also what lets that IC reach `n_b = 0` where every better
+  wall. That is what made the flag load-bearing at `n_b = 0.01`, not the
+  formulation (section 2 has what a re-run finds). It is also what lets that IC reach `n_b = 0` where every better
   one fails.
-* `n_b = 0` is out of reach for a reason no initial condition or mesh can
-  address.
+* `n_b = 0` is out of reach of time marching for a reason no initial condition
+  or mesh can address. A direct steady solve reaches it (section 7).
 * Imposing the axis condition on `sigma` rather than on `q` — one existing
   config key — **confirms the diagnosis and removes the offset to round-off**,
   taking the error down by two to three orders. It also exposes two things it had
   been masking: the source kink costs as much as the axis term did whenever it
   falls inside a cell, and a *pure* flux condition leaves `q(0)` weakly
-  determined, so some resolutions stop converging. Hence a mixed row rather than
+  determined, so some resolutions stopped converging (they converge now). Hence a mixed row rather than
   a flux switch (section 8).
 
 ## 1. The initial condition (`diagnostics.py 1`)
@@ -97,6 +98,9 @@ condition's business, and section 6 explains why. Cost varies by 3×. And the
 wall amplitude alone decides whether the flag is needed: with it corrected, both
 `n_b = 1e-2` and Shestakov's own Section 2.2 value of `1e-3` run with
 `SuppressAlgebraicError` **off**.
+
+Re-run on 2026-12-28, A and E also run at `n_b = 1e-2` with the flag off (489 and
+369 visits), though A still fails at `k = 3`; at `1e-3` both still fail.
 
 So the claim that this problem "cannot be integrated at all" without the flag is
 a property of the shipped initial condition, not of MaNTA. Conversely the shipped
@@ -166,6 +170,9 @@ is W2 with no flat region, i.e. the exact outer branch continued to the axis.
 at `n_b = 1e-2` — and the only family that runs with the flag off at every
 `n_b > 0`. The error is unchanged, again.
 
+Re-run on 2026-12-28, W1 at `a = 0.1` also runs at `n_b = 1e-2` with the flag off
+(461 visits), and still fails at `1e-3`.
+
 Two side notes. W1 never pays, and cannot: reaching the correct wall flux from
 `n(0) = 1` would need `(1 - n_b^(1/3))/c = 5.07 > Lx`, so no single `w`-linear
 ramp connects Shestakov's axis value to the physical wall slope over a unit
@@ -231,7 +238,7 @@ the fit.
 
 1. `sigma_hat = D q` with `D(0) = 0`, so the Neumann condition `q(0) = 0` says
    nothing about the flux — *any* `q` gives zero flux there. This is the trap
-   recorded in `CLAUDE.md` as "a Neumann boundary fixes `q`, not the flux" in
+   recorded in `docs/physics_interface.rst` as "a Neumann boundary fixes `q`, not the flux" in
    its second guise: in `../jardin-critical-gradient/` the value was wrong, here
    it is right but powerless.
 2. `q_e ~ -C x^(1/3)`, whose derivative is unbounded, so no polynomial resolves
@@ -293,7 +300,7 @@ config file.
 
 ## 7. `n_b = 0` (`diagnostics.py 2`, `4`)
 
-Shestakov's Section 2.1 value remains out of reach, and now for a stated reason
+Shestakov's Section 2.1 value remains out of reach of time marching, and now for a stated reason
 rather than an observation. With `n(Lx) = 0` exactly, `d(sigma_hat)/du =
 -2 sigma_hat/u` diverges as the wall is approached, and no initial condition or
 mesh removes a divergent Jacobian entry at a Dirichlet node. Tried and failed:
@@ -303,7 +310,12 @@ well (16 cells) — most failing inside `IDACalcIC`. The shipped IC reaches it a
 exactly one resolution, and only because it starts three orders of magnitude
 away from the singular region.
 
-The two things that would close the gap are the ones `README.md` already names:
+A direct steady solve does not have this problem in practice: `Newton` and
+`PseudoTransient` converge at `n_b = 0` at all five of the README's resolutions,
+to errors of 1e-2 to 6e-2, from the shipped start and from the wall-matched one
+(`../paper-figures/shestakov_wall_zero.py`).
+
+The two things that would close the gap for time marching are the ones `README.md` already names:
 a positivity-preserving discretisation, or a lagged-diffusivity iteration that
 never forms the divergent derivative. Both are properties of the scheme.
 
@@ -314,7 +326,7 @@ condition constrains nothing about the flux where the flux degenerates, so
 `Gamma_h` is free to vanish at the innermost collocation node instead of at
 `x = 0`. That is testable without touching MaNTA. `zeroFlux = true` imposes the
 case's boundary value on `sigma` rather than on `q`
-(`SystemSolver.cpp:406-410`), and nothing here had tried it.
+(`effectiveBoundaryCondition` in `SystemSolver.hpp`), and nothing here had tried it.
 
 | cells | k | on `q` (shipped) | on `sigma` | offset/`Gamma_wall` | `sigma(0)` |
 |------:|--:|-----------------:|-----------:|--------------------:|-----------:|
@@ -373,6 +385,9 @@ at `5e-5` monotonically, and some resolutions stop converging:
 | 20 | 1, 3, 4 | converge |
 | 20 | 2, 5 | `IDA_CONV_FAIL` |
 
+Re-run on 2026-12-28, 18, 20 and 60 cells at `k = 2` and 20 at `k = 5` all converge. The weak determination
+of `q(0)` is a property of the flux and stands; the failures as measured were:
+
 Deterministic — 20 cells fails three times out of three. What it is *not*: a
 step-size problem (`h` falls `1.9e-5 → 2.9e-7` across five attempts and Newton
 fails at ten iterations on every one, which is the signature of a state that
@@ -386,10 +401,10 @@ survives). It is a near-degenerate direction whose effect is mesh-dependent.
 Which is an argument for the *mixed* form rather than a flux switch. A row
 `b q + d sigma = c` with a small `b` keeps a non-vanishing `q`-derivative in the
 boundary row while `d` still pins the flux; a pure `d` cannot, because the
-physics has arranged for its only lever to vanish at the answer. That is
-`FEATURES.md`'s first item, and this section is its measurement.
+physics has arranged for its only lever to vanish at the answer. That row
+now exists, as `manta.Mixed`, and this section is the measurement behind it.
 
-**None of this is in `run.conf`.** As with section 6, what section 9 establishes
+**None of this is in `run.conf`.** As with section 6, what this section establishes
 is a diagnosis and a direction for MaNTA, not a setting for this benchmark.
 
 ## What this corrected in `README.md`
@@ -403,7 +418,7 @@ is a diagnosis and a direction for MaNTA, not a setting for this benchmark.
   worse, because the local error is amplified into a global flux deficit. And
   `(k+1)^-2` is a node position, not a regularity exponent.
 * The kink at `x = d` is **exonerated for the resolutions used here**: it lies on
-  a cell boundary at all of 10/20/40/80 cells and costs nothing there. Section 9
+  a cell boundary at all of 10/20/40/80 cells and costs nothing there. Section 8
   qualifies this — on a mesh where it falls *inside* a cell it costs about as
   much as the axis term did, which is why the two could not be separated until
   the axis term was removed.

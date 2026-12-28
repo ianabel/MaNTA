@@ -73,7 +73,7 @@ directories rather than reimplemented here.
 Visits per point, and the relative L1 error (worst channel) at the finest
 resolution run. MaNTA runs from 4 cells at `k = 2` up to 8 cells at `k = 5`;
 ASTRA on 10–160 cells; TGYRO on 4–32 radii. MaNTA's visits do not change with
-resolution, and ASTRA's and TGYRO's barely do.
+resolution, and ASTRA's and TGYRO's barely do. MaNTA's visits here and below were measured before a steady solve evaluated the residual at the state it returns, which adds one to each.
 
 | problem | MaNTA Newton | MaNTA PseudoTransient | ASTRA scheme | TGYRO, `dz = 0.1` | TGYRO, `dz = 0.01` |
 |---|---|---|---|---|---|
@@ -133,6 +133,6 @@ and TGYRO at 16 radii:
 | 100 | 7 | 9 | 75 | 72 |
 
 The errors do not move with `D`. A time march pays for the slow channel:
-ASTRA's cost grows as the density slows, and MaNTA's own `TimeMarch` fails at
-`D = 100` (`../thermodiffusive-pinch/`). A method that solves for the steady
+ASTRA's cost grows as the density slows, and MaNTA's own `TimeMarch` costs most
+at `D = 100` (`../thermodiffusive-pinch/`). A method that solves for the steady
 state directly does not care.

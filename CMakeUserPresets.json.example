@@ -28,7 +28,7 @@
         "SUNDIALS_ROOT": "$env{HOME}/projects/sundials/install",
 
         "//compiler": [
-          "g++ 15 or newer, or clang++ 18 or newer. Avoid g++ 14: it miscompiles",
+          "g++ 15 or newer, or clang++ 18 or newer. Avoid g++ 14 before 14.3: it miscompiles",
           "this tree at the release flags and the symptom is a wrong number.",
           "The configure step warns if it sees one."
         ],

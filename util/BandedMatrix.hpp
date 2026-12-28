@@ -8,8 +8,7 @@
 // Newton iteration. That matrix is block-tridiagonal -- cell i couples only the
 // two faces it owns -- and it was being handed to a *dense* Eigen::FullPivLU,
 // which is O(n^3) in a quantity the method exists to make O(n). Measured before
-// the change: 91% of a 400-cell k=3 run and 73% of a 200-cell k=4 one. TODO has
-// the full breakdown.
+// the change: 91% of a 400-cell k=3 run and 73% of a 200-cell k=4 one.
 //
 // **LAPACK does the work when there is one.** `dgbtrf` and `dgbtrs` are called
 // directly on the array below, with no copy and no repacking, because the

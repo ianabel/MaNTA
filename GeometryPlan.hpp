@@ -42,7 +42,7 @@
       maintain. So a point set appears only under the configuration that
       actually asks for it -- the basis nodes only under Superconvergent, where
       they are distinct from the physics nodes; the faces only under a tau
-      scaling that evaluates them; the output grid only with WriteGeometry on.
+      scaling that evaluates them; the output grid only with WriteOutput on.
 
     SystemSolver::geometryPlan() builds one, and initialize() hands it to the
     source through prepareGeometry before the first Solve of the run.
@@ -59,7 +59,8 @@ enum class GeometryCadence
     EverySolve,
 
     /// The output grid: asked only when a slice or a restart file is written,
-    /// and only with WriteGeometry on. Separated from EverySolve precisely so a
+    /// and only with WriteOutput on -- whatever WriteGeometry says, since a
+    /// case's own diagnostics read geometry there. Separated from EverySolve precisely so a
     /// model does not pay for them on every residual -- 301 extractions a Solve
     /// is what announcing them without a cadence would cost.
     AtOutput,

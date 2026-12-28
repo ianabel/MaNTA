@@ -304,9 +304,9 @@ class SystemSolver
         //
         // This is the setting the per-step diagnostics above *measure*: the
         // "jac" and "solves" columns are builds against reuses, and their ratio
-        // is what this controls. AdjointPoster at k = 3 pays 7 builds for 35
-        // solves at the default; that is this number, not a property of the
-        // problem.
+        // is what this controls. AdjointPoster at k = 3 pays 7 builds for 36
+        // solves at 10 under SteadyStateTest = Residual; that is this number, not a
+        // property of the problem.
         //
         // The three costs are not comparable, and that ordering is why this is a
         // key rather than a constant. A Jacobian *solve* is always cheap -- a
@@ -369,8 +369,8 @@ class SystemSolver
         //
         // Off by default because it changes what convergence *means* for every
         // existing steady run, not because it is worse. Note one honest
-        // limitation: KINSOL takes separate u_scale and f_scale, and both get the
-        // same vector here, as they already did when both were ones. The residual
+        // limitation: KINSOL takes separate u_scale and f_scale, and f_scale here is
+        // its mesh weights times the same error weights. The residual
         // does not carry the solution's units, so a properly derived f_scale
         // would be a different vector; this is an improvement on unit scaling
         // rather than the last word on it.
@@ -1905,7 +1905,7 @@ class SystemSolver
 
         // The smallest number of cells worth a parallel region.
         //
-        // Much lower than TransportSystem::physicsGrain because the iteration is
+        // Much lower than parallel_for's own default because the iteration is
         // much bigger: one dense factorisation or two dense solves of a
         // (3 nVars + nAux)(k+1) square, tens of microseconds by k = 4 against a
         // few for a fork and join. A floor of 32 would turn parallelism off
@@ -3368,10 +3368,6 @@ class SystemSolver
         // name no slot has.
         void resolveGeometryOutputSlots();
 
-        // Written states whose geometry the model could not supply, and which
-        // therefore carry fill values. Reported once in the run summary; only
-        // the first is warned about in full. Reset in initialize().
-
         // MEQ's AS-4: offer the model a safe point to move its own mesh at.
         //
         // **Only from a safe point** -- an accepted step at an output time
@@ -3455,7 +3451,7 @@ class SystemSolver
         // eigendirection and leaves the rest, which is why the caller still needs
         // the exact fallback. Anderson acceleration -- equivalently GMRES on the
         // Schur complement, since the map is affine -- is the depth-m
-        // generalisation and is in TODO.
+        // generalisation, and is FieldSolve = krylov (couplingKrylov).
         static Vector ironsTuck(const Vector &g, const Vector &delta, const Vector &deltaPrev);
 
         AdjointProblem *adjointProblem = nullptr;

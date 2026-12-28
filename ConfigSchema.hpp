@@ -35,7 +35,7 @@ enum class Category { Solver, ProblemSelection, FieldSelection, Cli };
 
 // Who is asking. Distinct from Category -- one says what a key is, the other
 // says which reader is loading it. Only requiredness differs between them, and
-// only for TransportSystem.
+// only for TransportSystem, t_final and OutputFilename.
 enum class Reader { Toml, Dict };
 
 using Value = std::variant<bool, int, unsigned, double, std::string,

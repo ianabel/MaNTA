@@ -18,7 +18,7 @@ Install first, from the repository root:
 
 | Directory | What it is | Needs | Status |
 |---|---|---|---|
-| `mirror-plasma/` | Centrifugal mirror: four channels, ambipolar potential, voltage controller | `manta[jax]`, `optimistix` (`desc` for its tests) | Runs without the controller; see its README |
+| `mirror-plasma/` | Centrifugal mirror: four channels, ambipolar potential, voltage controller | `manta[jax]`, `optimistix` (`desc` for its tests) | See its README |
 | `stellarator/` | Stellarator neoclassical transport coupled to DESC and yancc | `manta[jax]`, `desc`, `yancc`, `interpax` | Unverified; see its README |
 
 Neither is driven by the `manta` console script. Both build a runner in Python —
@@ -27,10 +27,8 @@ it puts the solver inside a JAX computation through `manta.jax.FFIRunner`.
 
 ## What is *not* here
 
-The C++ physics cases, including the C++ `MirrorPlasma`, are in
-`../PhysicsCases/`. The Python `mirror-plasma` here is an independent
-implementation of the same physics, not a binding of that one, and the two do
-not share a variable ordering — see its README.
+The C++ physics cases are in `../PhysicsCases/`. There is no C++ mirror plasma
+any more: `mirror-plasma` here is the implementation.
 
 ## Dependencies
 
