@@ -161,7 +161,14 @@ SystemSolver::FluxBalance SystemSolver::fluxBalanceAt(N_Vector Yvec, Time tEval)
 
     const DGSoln Y(nVars, grid, k, N_VGetArrayPointer(Yvec), nScalars, nAux, nField);
     const Index nc = nCells, nFaces = 2 * nc;
-    const FaceStates faces = faceStates(Y, tEval);
+    FaceStates faces = faceStates(Y, tEval);
+    // The case is never handed a negative value of a NonNegative variable, and no
+    // bound constrains the trace (clampForPhysics does this at the nodes).
+    for (Index v : clampedVars)
+    {
+        auto u = faces.states.Variable().row(v);
+        u = u.cwiseMax(0.0).eval();
+    }
     const PhysicsOutput atFaces = problem->ComputePhysics(faces.states, faces.points, tEval);
 
     // The flux where an anchoring end fixes the gradient: the case's own flux at
@@ -239,13 +246,17 @@ SystemSolver::FluxBalance SystemSolver::fluxBalanceAt(N_Vector Yvec, Time tEval)
             out.model(v, p) = atFaces[0][v](p);
 
         const double peak = out.needed.row(v).cwiseAbs().maxCoeff();
-        if (peak <= NO_FLUX * through)
+        // Without an anchor the needed flux is itself a number the solve computed,
+        // so where there is none it is noise and not zero: the variable's absolute
+        // tolerance is then the least flux to be relative to.
+        const double absTol = atol[atol.size() == 1 ? 0 : v];
+        const double least = std::max(fluxBalanceFloor * peak, anchor ? 0.0 : absTol);
+        if (anchor && peak <= NO_FLUX * through)
         {
             // Nothing for the ratio to be relative to. A flux inside the run's
             // absolute tolerance for this variable is none.
-            const double abs = atol[atol.size() == 1 ? 0 : v];
             for (Index p = 0; p < nFaces; ++p)
-                out.ratio(v, p) = std::abs(out.model(v, p)) <= abs
+                out.ratio(v, p) = std::abs(out.model(v, p)) <= absTol
                                       ? 0.0
                                       : std::numeric_limits<double>::infinity();
         }
@@ -253,13 +264,13 @@ SystemSolver::FluxBalance SystemSolver::fluxBalanceAt(N_Vector Yvec, Time tEval)
             for (Index p = 0; p < nFaces; ++p)
                 out.ratio(v, p) =
                     (out.needed(v, p) - out.model(v, p)) /
-                    std::max(std::abs(out.needed(v, p)), fluxBalanceFloor * peak);
+                    std::max(std::abs(out.needed(v, p)), least);
 
         for (Index p = 0; p < nFaces; ++p)
         {
             const double r = std::abs(out.ratio(v, p)), scaled = r / fluxBalanceTarget(v);
             // Written so that a NaN is the worst there is, and stays so.
-            if (!(r <= out.value))
+            if (!std::isnan(out.value) && !(r <= out.value))
                 out.value = r;
             if (!std::isnan(worst) && !(scaled <= worst))
             {
@@ -351,7 +362,19 @@ SystemSolver::FluxVerdict SystemSolver::judgeFluxBalance(bool atStart)
     if (fbJudged && sameState(fbState, nlsU))
         return FluxVerdict::Continue;
 
-    FluxBalance const &b = fluxBalanceHere(nlsU);
+    // The faces are points no residual evaluates, so a case can fail there at an
+    // iterate the solve is right to go on from. Such a state is not judged, and
+    // the solve reports the failure if the converged state has it too.
+    try
+    {
+        fluxBalanceHere(nlsU);
+    }
+    catch (std::exception const &)
+    {
+        clearFluxHistory();
+        return FluxVerdict::Continue;
+    }
+    FluxBalance const &b = fbNow;
     fbJudged = true;
 
     Matrix scaled = b.ratio;
@@ -376,7 +399,9 @@ SystemSolver::FluxVerdict SystemSolver::judgeFluxBalance(bool atStart)
                   target * aux.row(a).cwiseAbs().maxCoeff()))
                 auxSettled = false;
 
-    fbPasses = b.test <= 1.0 && auxSettled ? fbPasses + 1 : 0;
+    // Nor does it see the case's flux inside the cells, where a NaN would be the
+    // residual's.
+    fbPasses = b.test <= 1.0 && auxSettled && std::isfinite(fluxSourceNorm) ? fbPasses + 1 : 0;
 
     // Levelled off: judged on whole undamped corrections alone, and only while
     // they contract, since a small dt, a guard or a slow solve also leaves the
@@ -392,13 +417,13 @@ SystemSolver::FluxVerdict SystemSolver::judgeFluxBalance(bool atStart)
         if (fbPrevScaled.size() > 0)
             for (Index v = 0; v < nVars; ++v)
             {
+                // Every variable has to have stopped changing, against the
+                // largest still above its target.
                 const double r = scaled.row(v).cwiseAbs().maxCoeff();
-                if (r <= 1.0)
-                    continue;
                 const double d = (scaled.row(v) - fbPrevScaled.row(v)).cwiseAbs().maxCoeff();
                 if (!(d <= change))
                     change = d;
-                if (!(r <= largest))
+                if (!(r <= 1.0) && !(r <= largest))
                     largest = r;
             }
         const bool level = !nlsStepModified && fbPrevScaled.size() > 0 && largest > 0.0 &&

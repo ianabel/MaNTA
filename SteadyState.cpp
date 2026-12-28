@@ -1075,9 +1075,9 @@ void SystemSolver::solveSteadyState(bool resume)
     // on its first iteration. an_adapt_between_slices_leaves_no_stale_jacobian
     // pins that invariant, so making callLSetup conditional breaks there rather
     // than quietly serving the old generation's Jacobian.
-    if (resume)
-        adaptEquilibrium(y, t0);
-    // Which may have moved the geometry under a balance measured at this state.
+    if (resume && adaptEquilibrium(y, t0))
+        clearFluxHistory(); // judged on the geometry this replaced
+    // The model may have moved it under a balance measured at this state, too.
     if (equilibriumModel)
     {
         fbState.clear();
@@ -1892,7 +1892,10 @@ void SystemSolver::solveSteadyStateNewtonStep(bool resume)
                 // from the case into a failed step. Here there is no step left.
                 try
                 {
-                    rec.fluxBalanceTest = fluxBalanceHere(Y).test;
+                    FluxBalance const &b = fluxBalanceHere(Y);
+                    if (!b.model.allFinite() || !b.needed.allFinite())
+                        throw std::runtime_error(describe(b) + ", which is not finite");
+                    rec.fluxBalanceTest = b.test;
                 }
                 catch (std::exception const &e)
                 {

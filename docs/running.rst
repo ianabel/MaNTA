@@ -1023,7 +1023,18 @@ the profile is right.
 the largest :math:`|r|` over the faces is within ``FluxBalanceTolerance``, one value
 or one per variable, at two states running. The state returned is the second of them,
 so the number reported is the number that passed. With auxiliary variables, a pass
-also needs their last change to be within the smallest tolerance.
+also needs their last change to be within the smallest tolerance. If ``NewtonStep``'s
+own test passes first, the converged state is judged once.
+
+A variable that needs no flux anywhere has nothing to be relative to. It passes while
+the case's flux is within its ``AbsoluteTolerance``, and otherwise its ratio is
+infinite. Where neither end gives the flux, that tolerance is instead the least flux
+the difference is taken relative to.
+
+The faces are points no other part of the solve evaluates, the ends of the domain
+among them, so a case that divides by :math:`x` can fail there and nowhere else. A
+solve whose converged state cannot be judged for that reason ends in an error; a
+measure reports ``nan``, or nothing if the case threw.
 
 .. code-block:: toml
 
@@ -1034,8 +1045,8 @@ also needs their last change to be within the smallest tolerance.
 **A target the mesh cannot meet ends** ``MeshLimited``: ``NewtonStep``'s test passes
 with the balance still above it, or the balance stops changing while the Newton
 corrections go on contracting. The run returns normally, with a warning that names
-the variable and the face. Refine the mesh there or raise the degree; more
-iterations will not help.
+the variable and the face. Refining the mesh there or raising the degree is what
+lowers it, and more iterations will not.
 
 ``MeasureFluxBalance = true`` reports the balance at the end of a steady solve under
 any test, for one flux evaluation on both faces of every cell. The test costs that
@@ -1085,6 +1096,14 @@ On the examples in the tree, at :math:`k = 3` on 10 cells, in Jacobian builds:
      - 17
      - 14
      - 17, ``MeshLimited`` at 0.037
+
+Shestakov's steady flux is known in closed form, and there the estimate is the true
+error to three figures at every mesh tried. It is also a case refinement does not
+cure. With its plain Neumann axis the scheme leaks a flux of order :math:`h` through
+the axis, and the flux needed at the first face is of order :math:`h` too, so their
+ratio stays at 0.036 from 20 cells to 80 at :math:`k = 3`; :math:`k = 5` halves it.
+Declaring the axis zero-flux stops the leak, and moves the worst face to the axis
+itself, where the error does fall with :math:`h`.
 
 What it does not tell you:
 

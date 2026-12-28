@@ -38,6 +38,9 @@ struct CaseOptions
     bool aux = false;         // the source's u^2 carried by an auxiliary variable
     bool geometry = false;    // the flux and the source carry a metric factor
     bool slowAux = false;     // the same constraint cubed, which Newton solves slowly
+    bool pinnedChannel = false; // the dead channel held at both ends, from a start that is not flat
+    bool nonNegative = false;
+    bool mirrored = false; // a slab held at x = 0, its flux of 0.05 given at x = 1
     double exchange = 0.0;    // a second channel heated only by exchange with the first
 };
 
@@ -49,7 +52,16 @@ SystemSpec specFor(CaseOptions const &o)
                                                     : BoundaryCondition(BoundaryKind::Neumann);
     s.variables = {{"T", "", "", axis, BoundaryKind::Dirichlet}};
     if (o.deadChannel || o.exchange > 0.0)
-        s.variables.push_back({"n", "", "", axis, BoundaryKind::Dirichlet});
+        s.variables.push_back({"n", "", "",
+                               o.pinnedChannel ? BoundaryCondition(BoundaryKind::Dirichlet) : axis,
+                               BoundaryKind::Dirichlet});
+    if (o.nonNegative)
+        s.variables[0].bound = VariableBound::NonNegative;
+    if (o.mirrored)
+    {
+        s.variables[0].lower = BoundaryKind::Dirichlet;
+        s.variables[0].upper = BoundaryCondition::mixed(0.0, 0.0, 1.0);
+    }
     if (o.aux)
         s.aux = {{"w", "", ""}};
     if (o.geometry)
@@ -62,12 +74,16 @@ class StiffCase : public TransportSystem
 public:
     explicit StiffCase(CaseOptions const &opt) : TransportSystem(specFor(opt)), o(opt) {}
 
-    Value LowerBoundary(Index, Time) const override { return o.dirichletAxis ? 1.5 : 0.0; }
-    Value UpperBoundary(Index, Time) const override { return 0.2; }
+    Value LowerBoundary(Index i, Time) const override
+    {
+        return o.dirichletAxis ? 1.5 : o.mirrored ? 0.2 : (i == 1 && o.pinnedChannel) ? 0.2 : 0.0;
+    }
+    // d multiplies the stored sigma, minus the flux.
+    Value UpperBoundary(Index, Time) const override { return o.mirrored ? -0.05 : 0.2; }
 
     // A Dirichlet lower end is not an axis: a slab, whose flux does not vanish.
     double metric(const State &s) const { return o.geometry ? s.geom()(0) : 1.0; }
-    double area(double x) const { return o.dirichletAxis ? 1.0 : x; }
+    double area(double x) const { return o.dirichletAxis || o.mirrored ? 1.0 : x; }
     static double softplus(double q, double *d = nullptr)
     {
         const double z = (-q - 1.0) / 0.1;
@@ -80,6 +96,7 @@ public:
     Value SigmaFn(Index i, const State &s, Position x, Time) override
     {
         ++fluxCalls;
+        leastU = std::min(leastU, s.u(0));
         if (x == 0.0 && ++axisCalls == throwAtAxisCall)
             throw std::runtime_error("no flux on the axis");
         return flux(i, metric(s), s.u(i), s.q(i), x);
@@ -87,6 +104,10 @@ public:
     double flux(Index i, double g, double u, double q, double x) const
     {
         const double c = (i == 1 && o.deadChannel) ? 0.0 : o.stiffness;
+        if (i == 1 && o.pinnedChannel)
+            return 0.2 * q;
+        if (nanOnAxis && x == 0.0)
+            return std::nan("");
         return g * area(x) * (0.2 + c * softplus(q)) * q * (1.0 + o.uDependence * u);
     }
     Value Sources(Index i, const State &s, Position x, Time) override
@@ -104,6 +125,11 @@ public:
         const double q = s.q(i), f = softplus(q, &d);
         const double c = (i == 1 && o.deadChannel) ? 0.0 : o.stiffness;
         v.setZero();
+        if (i == 1 && o.pinnedChannel)
+        {
+            v[1] = 0.2;
+            return;
+        }
         v[i] = metric(s) * area(x) * (0.2 + c * f - c * d * q) * (1.0 + o.uDependence * s.u(i));
     }
     void dSigmaFn_du(Index i, VectorRef v, const State &s, Position x, Time) override
@@ -149,7 +175,7 @@ public:
     Value InitialValue(Index i, Position x) const override
     {
         if (i == 1 && o.deadChannel)
-            return 0.2;
+            return 0.2 + (o.pinnedChannel ? 0.1 * x * (1.0 - x) : 0.0);
         if (o.dirichletAxis)
             return 1.5 - 1.3 * x;
         return 0.2 + 1.2 * (1.0 - x * x);
@@ -157,12 +183,14 @@ public:
     Value InitialDerivative(Index i, Position x) const override
     {
         if (i == 1 && o.deadChannel)
-            return 0.0;
+            return o.pinnedChannel ? 0.1 * (1.0 - 2.0 * x) : 0.0;
         return o.dirichletAxis ? -1.3 : -2.4 * x;
     }
 
     CaseOptions o;
     double auxStart = 1.0;
+    double leastU = 1.0;
+    bool nanOnAxis = false;
     long fluxCalls = 0, sourceCalls = 0;
     long axisCalls = 0, throwAtAxisCall = -1; // x = 0 is a face and no physics node
 };
@@ -390,6 +418,69 @@ BOOST_AUTO_TEST_CASE(an_unsourced_channel_passes)
     BOOST_TEST(b.ratio.row(1).cwiseAbs().maxCoeff() == 0.0);
     BOOST_TEST(b.variable == 0);
     BOOST_TEST(std::isfinite(b.value));
+}
+
+// With no end that gives the flux, a channel with none needs round-off of it.
+BOOST_AUTO_TEST_CASE(an_unsourced_channel_with_no_anchor_passes)
+{
+    Run run({.problem = {.deadChannel = true, .pinnedChannel = true},
+             .test = SystemSolver::SteadyTest::FluxBalance,
+             .target = {0.05}});
+    run.solve();
+    BOOST_TEST((run.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    BOOST_TEST(run.balance().ratio.row(1).cwiseAbs().maxCoeff() < 0.05);
+}
+
+BOOST_AUTO_TEST_CASE(a_flux_that_is_nan_at_a_face_is_never_a_number)
+{
+    Options o{};
+    Run measured(o);
+    measured.problem.nanOnAxis = true;
+    measured.solve();
+    BOOST_TEST((measured.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    BOOST_TEST(std::isnan(measured.balance().value));
+
+    o.test = SystemSolver::SteadyTest::FluxBalance;
+    o.target = {0.05};
+    Run tested(o);
+    tested.problem.nanOnAxis = true;
+    CapturedOutput quiet;
+    tested.sys->initialize();
+    BOOST_CHECK_THROW(tested.sys->solveSteadyState(), std::runtime_error);
+    BOOST_TEST((tested.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::SolverFailed));
+}
+
+// A trace is not held to a bound, and the case is never handed what it broke.
+BOOST_AUTO_TEST_CASE(a_nonnegative_variable_is_clamped_at_the_faces)
+{
+    Run run({.problem = {.nonNegative = true}});
+    run.solve();
+    N_VScale(1.0, run.sys->Y, run.sys->nlsU);
+    DGSoln moved(1, run.grid, 3, N_VGetArrayPointer(run.sys->nlsU), 0, 0, 0);
+    moved.lambda(0)(4) = -1e-3;
+    run.problem.leastU = 1.0;
+    run.sys->fluxBalanceAt(run.sys->nlsU, 0.0);
+    BOOST_TEST(run.problem.leastU == 0.0);
+}
+
+BOOST_AUTO_TEST_CASE(the_upper_end_anchors_and_every_test_measures)
+{
+    Options o{.problem = {.mirrored = true}};
+    Run newton(o);
+    newton.solve();
+    o.test = SystemSolver::SteadyTest::Residual;
+    Run kinsol(o);
+    kinsol.solve();
+    for (Run *run : {&newton, &kinsol})
+    {
+        const auto b = run->balance();
+        BOOST_REQUIRE(b.valid);
+        // Flux 0.05 is given at x = 1, and the source lies below it.
+        BOOST_TEST(b.needed(0, b.needed.cols() - 1) == 0.05, boost::test_tools::tolerance(1e-10));
+        const double inside = 2.0 * 0.35 * 0.35 * (1.0 - std::exp(-1.0 / (0.35 * 0.35)));
+        BOOST_TEST(b.needed(0, 0) == 0.05 + inside, boost::test_tools::tolerance(1e-4));
+        BOOST_TEST(b.model(0, 0) == b.needed(0, 0), boost::test_tools::tolerance(0.05));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(the_measure_costs_one_face_sweep)
