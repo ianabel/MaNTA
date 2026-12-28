@@ -46,7 +46,7 @@ def load_and_rescale(name):
 #     "A": ("stellarator_opteq_aux_high_col.nc", eqs_high[-1], {"n0": 1e20, "T0": 1000.0}),
 #     "B": ("stellarator_opteq_aux.nc", eqs_low[-1], {"n0": 1e19, "T0": 1000.0}),
 # }
-eqs_itg = desc.io.load("eq_aux_itg_all_equilibria.h5")
+eqs_itg = desc.io.load("eq_aux_itg_mdke_all_equilibria.h5")
 eqs_itg_no_nc = desc.io.load("eq_aux_itg_test_all_equilibria.h5")
 
 # The MaNTA run behind each optimisation: its last objective evaluation, on

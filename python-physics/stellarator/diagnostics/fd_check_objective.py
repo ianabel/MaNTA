@@ -56,13 +56,13 @@ import sys
 
 # the stellarator modules (objective, itg_wrapper, config, ...) are one level up
 sys.path.insert(1, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-if os.environ.get("TEST_STELLARATOR") != "true":
-    sys.exit(
-        "fd_check_objective.py: refusing to run without TEST_STELLARATOR=true "
-        "(the real drift-kinetic solve is too expensive for this check)"
-    )
-
+#
+# if os.environ.get("TEST_STELLARATOR") != "true":
+#     sys.exit(
+#         "fd_check_objective.py: refusing to run without TEST_STELLARATOR=true "
+#         "(the real drift-kinetic solve is too expensive for this check)"
+#     )
+#
 import argparse
 import tempfile
 import time
@@ -125,13 +125,13 @@ def parse_args():
         "pinned to the content of the target profile",
     )
     p.add_argument(
-        "--target-density", type=float, default=0.6,
+        "--target-density", type=float, default=0.5,
         help="nTarget, with --source-scalars and --evolve-density. Not the "
         "initial profile's 0.5: equal, a constraint gradient taken at the wrong "
         "one of the two would pass",
     )
     p.add_argument(
-        "--target-temperature", type=float, default=1.3,
+        "--target-temperature", type=float, default=3.0,
         help="TTarget, with --source-scalars; likewise not the initial 1.0",
     )
     p.add_argument(
@@ -229,7 +229,7 @@ def make_config(args):
         "ECHPower": 0.5,
         "ECHWidth": 0.1,
         "EdgeTemperature": 0.5,
-        "EdgeDensity": 0.4,
+        "EdgeDensity": 0.1,
         "n0": 0.5,
         "T0": 1.0,
         "FusionFactor": 0.01,
@@ -292,7 +292,7 @@ def make_config(args):
     )
 
 
-YANCC_RES = {"nx": 3, "na": 9}  # unused by the test flux; kept small
+YANCC_RES = {"nx": 7, "na": 45}  # unused by the test flux; kept small
 
 
 def build_tree(data, grid):

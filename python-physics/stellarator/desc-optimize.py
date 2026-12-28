@@ -859,12 +859,14 @@ if jax.process_index() == 0:
     # last: the only plot that costs anything, and the rest are saved by now
     rho_ripple = np.linspace(0.05, 1.0, 20)
     fig, ax = plt.subplots()
-    for _eq, name, style in (
-        (eq_init, "Initial", paper_style.INITIAL),
-        (eq, "Optimized", final_style),
-    ):
-        eps = aux_setup.effective_ripple(_eq, rho_ripple)
-        ax.semilogy(rho_ripple, eps, label=name, **style)
+
+    with jax.default_device(jax.local_devices(backend="cpu")[0]):
+        for _eq, name, style in (
+            (eq_init, "Initial", paper_style.INITIAL),
+            (eq, "Optimized", final_style),
+        ):
+            eps = aux_setup.effective_ripple(_eq, rho_ripple)
+            ax.semilogy(rho_ripple, eps, label=name, **style)
     paper_style.ripple_axes(ax)
     ax.legend()
     fig.tight_layout()

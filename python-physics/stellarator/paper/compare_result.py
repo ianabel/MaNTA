@@ -189,6 +189,8 @@ for r, style in zip(runs, styles):
     for ax, key in ((ax_T, "Te"), (ax_Er, "Er"), (ax_jb, "jb")):
         if r[key] is not None:
             ax.plot(r["x"], r[key], **style)
+    if r["jb"] is not None:
+        ax_jb.plot(r["x"], r["jb"], **style)
 
 ax_T.set_ylabel(r"$T$ (keV)")
 ax_Er.set_ylabel(r"$E_r$ (kV/m)")

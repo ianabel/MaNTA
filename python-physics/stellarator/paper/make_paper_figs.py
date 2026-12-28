@@ -32,12 +32,14 @@ desc.plotting._set_tight_layout = lambda fig: None
 eq_names = ["eq_aux_high_col", "eq_aux"]
 # eq_names = [f"eq_random{i}" for i in range(0, 5)]
 # print(eq_names)
-# eq_names = ["eq_aux_itg_test", "eq_aux_itg"]
+# eq_names = ["eq_aux_itg_test", "eq_aux_itg_mdke2"]
 output_name = "nc_regimes"  # eq_names[0]
+# output_name = "itg"
 # output_name = "random"  # eq_names[0]
 # a title over each row, one per eq_names entry; None for no titles
 row_titles = None
-# row_titles = ["ITG w/o neoclassical", "ITG w/ neoclassical"]
+row_titles = ["Config A", "Config B"]
+# row_titles = ["ITG only", "ITG w/ neoclassical"]
 # row_titles = [f"NFP = {i}" for i in range(2, 7)]
 
 if row_titles is not None and len(row_titles) != len(eq_names):
@@ -114,7 +116,7 @@ for eqs, label, ax, c, marker in zip(
     )
     paper_style.final_on_top(ax[0], c)
     plot_boozer_surface(
-        eqs[-1], rho=0.4, fieldlines=4, ax=ax[1], fill=False, ncontours=20
+        eqs[-1], rho=1.0, fieldlines=4, ax=ax[1], fill=False, ncontours=20
     )
 
 

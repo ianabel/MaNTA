@@ -93,6 +93,20 @@ CONFIGS = {
     # random_equilibria2.h5 holds one per NFP in generate_random_eqs.py's
     # NFPS = (2, 3, 4, 5, 6): eq_random<i> is NFP = NFPS[i]
     **{f"eq_random{i}": _random(i) for i in range(5)},
+    "W7-X_scan": {
+        "description": "NBI-heated ions at n = 5, T = 3 from the default surface",
+        "eq_in": "W7-X",
+        "target_density": 1.0,
+        "target_temperature": 3.0,
+        "heating_channel": "Ion",
+        "target_ramp_steps": 1,
+        "initial_profile": {
+            "temperature": 1.2,
+        },
+        "grid": {
+            "nodes": 0.5 * 0.9 * (1 + cheb.chebpts2(10)),
+        },
+    },
     "eq_aux_high_col": [
         {
             "description": "NBI-heated ions at n = 5, T = 3 from the default surface",
@@ -110,7 +124,7 @@ CONFIGS = {
         {
             "yancc": {"ntheta": 33, "nzeta": 33, "na": 55},
             "desc": {"free_modes": 8, "max_it": 10},
-            "stellarator": {"batch_size": 24, "nchunks": 2},
+            "stellarator": {"batch_size": 16, "nchunks": 3},
             "pressure_consistency": {
                 "enabled": True,
                 "weight": 1.0,
@@ -313,6 +327,7 @@ CONFIGS = {
         "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
         "target_temperature": 10.0,
         "grid": {"npoints": 6, "atol": 1e-4},
+        "itg_field_lines": 8,
         # straight to the target, no intermediate rungs
         "target_ramp_steps": 4,
         # the fixed density profile: 1e20 on the axis, half at the edge. A
@@ -328,7 +343,39 @@ CONFIGS = {
         "objective": {
             "manta_chunk_fraction": 0.2,
             "iota_bounds": (0.25, None),
-            "iota_weight": 20.0,
+            "iota_weight": 100.0,
+        },
+    },
+    "eq_aux_itg_test_eps": {
+        "description": "ITG on, density fixed, T = 10 keV; under the test flux",
+        "test_flux": True,
+        "eq_in": "precise_QH",
+        # a tenth of the default, so the ITG term carries the heat and sets
+        # the profile; at 0.25 the profile barely moved over the optimisation
+        "test_flux_D": 0.01,
+        "evolve_density": False,
+        "use_itg": True,
+        "itg_gate_width": 0.05,
+        "pressure_consistency": {"enabled": True, "beta_error_tol": 1e-2},
+        "target_temperature": 10.0,
+        "grid": {"npoints": 6, "atol": 1e-4},
+        # straight to the target, no intermediate rungs
+        "target_ramp_steps": 4,
+        # the fixed density profile: 1e20 on the axis, half at the edge. A
+        # quarter made a/Ln ~ a/LT outside rho 0.6 (20 at the edge, outside
+        # the network's training box), which stabilised the ITG
+        "stellarator": {"alpha": 6.0, "n0": 1.0, "EdgeDensity": 0.5},
+        # the fixed density profile: 1e20 on the axis, a quarter at the edge
+        "yancc": {
+            "ntheta": 17,
+            "nzeta": 17,
+        },
+        # iota held above 0.3, as desc-optimize-itg-flux.py does
+        "objective": {
+            "manta_chunk_fraction": 0.2,
+            "iota_bounds": (0.25, None),
+            "iota_weight": 100.0,
+            "ripple_bounds": (None, 6e-3),
         },
     },
     "eq_aux_itg_rs": [
