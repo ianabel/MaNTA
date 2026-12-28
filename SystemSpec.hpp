@@ -324,11 +324,28 @@ struct AuxSpec
 /// A `Profile` is a value at each output point, written on (t, x). Its value
 /// comes from ComputeOutputs, which is handed the state at those points with
 /// its geometry rows filled -- the state the physics would see there.
+///
+/// A `Total` is one number per written slice, a time series on (t) alone. Its
+/// value comes from ComputeOutputTotals, on the k+1 basis nodes with their
+/// geometry, and with the run's own quadrature weights -- which is a
+/// correctness matter and not a convenience: a constraint that integrated with
+/// a rule of its own was 8% off its own Jacobian (ScalarTestLD3, and the
+/// reasoning beside TransportSystem::ScalarG).
+enum class OutputKind
+{
+    Profile,
+    Total,
+};
+
 struct OutputSpec
 {
     std::string name;
     std::string description;
     std::string units;
+
+    // Trailing and defaulted, so every `{"n", "density", "m^-3"}` initialiser
+    // written before totals existed still declares a profile.
+    OutputKind kind = OutputKind::Profile;
 };
 
 struct SystemSpec

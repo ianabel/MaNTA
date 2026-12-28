@@ -101,25 +101,51 @@ it as behaviour to change deliberately rather than by accident. An explicit
 `RestartFile` is *not* filtered that way and is opened as given.
 
 **A case's declared outputs are a group MaNTA writes, not a hook that writes.**
-`SystemSpec::outputs` names them and `TransportSystem::ComputeOutputs` returns
-their values at the output grid; `NetCDFIO.cpp`'s `initialiseDeclaredOutputs`
-and `writeDeclaredOutputs` do the writing, beside the field group and under the
-same guards. Three things about them are load-bearing:
+`SystemSpec::outputs` names them; `TransportSystem::ComputeOutputs` returns the
+`Profile` ones at the output grid and `ComputeOutputTotals` the `Total` ones on
+the basis nodes; `NetCDFIO.cpp`'s `initialiseDeclaredOutputs` and
+`writeDeclaredOutputs` do the writing, beside the field group and under the
+same guards. Each hook's `out` is sized and indexed **within its own kind**, so
+a spec may interleave them. Five things about them are load-bearing:
 
-* **The state the hook is handed is built by the solver** (`outputStatesAt`),
-  the way `physicsNodesAt` builds the state at the physics nodes and differing
-  only in where it is evaluated: u\* under the superconvergent scheme, the
-  `NonNegative` clamp applied, the geometry rows filled, and `State::sigma` the
-  *physical* flux rather than the stored negated one.
+* **The state the profile hook is handed is built by the solver**
+  (`outputStatesAt`), the way `physicsNodesAt` builds the state at the physics
+  nodes and differing only in where it is evaluated: u\* under the
+  superconvergent scheme, the `NonNegative` clamp applied, the geometry rows
+  filled, and `State::sigma` the stored flux with `State::sigmaHat` negating it
+  into the physical one, as every other hook is handed it.
+* **A total is handed `ScalarG`'s state, not that one** (`totalStatesAt`):
+  `Y.evalOnNodes()`, so u and not u\*, unclamped, with the geometry of a write
+  (`geometryForOutput`, off the output equilibrium). The weights handed
+  alongside are the basis's, so `weights.dot(u)` is the exact integral of the
+  discrete solution; u\* is a degree higher and a rule built for degree k
+  integrates its degree-k interpolant instead. A case writing one quantity as a
+  scalar constraint and as a total gets one number, not two.
+* **A total is gated on `WriteOutput` and not on `OutputPoints`.** A profile
+  needs a grid to be written on; a total is a time series on `(t)`. So
+  `OutputPoints = 1`, which makes no grid, writes totals and no profiles -- and
+  the group is not created when there is nothing to put in it.
 * **The geometry at the output points is asked for once.** With outputs
   declared, `geometryForOutput` computes *every* slot rather than the file's
   chosen ones (`outputGeometrySlotsWanted`), because an output may read any of
   them, and the field group selects its rows out of the same matrix
   (`rowOfOutputSlot`). With no outputs declared it is what it was, which is
   what keeps `write_geometry_off_asks_nothing_for_output` true.
-* **`outputGridFor` is the one authority on the points.** The evaluation plan's
-  `Output` site, the geometry plan's `AtOutput` set and `SetOutputGrid` all
-  take them from it. Three copies of the arithmetic is how a case gets
+* **`outputGridFor` is the one authority on the output points, and
+  `basisNodesOf` on the basis nodes.** The evaluation plan's `Output` site, the
+  geometry plan's `AtOutput` grid set and `SetOutputGrid` take the first from
+  it; the `OutputTotals` site, the geometry plan's second `AtOutput` set and
+  `DGSoln::getPoints` agree on the second. A total's basis nodes are announced
+  to the model at `AtOutput` whenever one is declared, duplicate or not -- the
+  **basis-node widening**: without the superconvergent scheme they are the
+  physics nodes already, and with it a scalar constraint announces them, but a
+  case may declare a total with neither, and a model that refuses what it was
+  not promised would refuse the first write. Asking for the basis nodes after
+  the output grid costs one extra `OutputGeometry` call a slice, because
+  `geometryForOutput` caches one state; both writers take the totals last so it
+  is one per slice and not one per writer. Asking for the union instead is not
+  open: the plans announce two sets, and a union call is a set nothing
+  promised. Three copies of the arithmetic is how a case gets
   announced one set of points and asked at another — the lesson
   `DGSoln::getDoF()` is in CLAUDE.md for. `initialiseNetCDF` still takes an
   `nOut` argument, and now checks it against the member rather than using it.

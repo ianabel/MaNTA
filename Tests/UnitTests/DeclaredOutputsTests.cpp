@@ -27,6 +27,25 @@
 //    nothing it compiled for depends on them.
 //  * The negative control throughout: a case declaring no outputs has no
 //    group, no plan site, and no calls.
+//
+// And, for the totals (step 4b'):
+//
+//  * Their closed forms, exactly where an exact answer exists. The metric
+//    integral is a degree-2 polynomial a degree-2 rule integrates exactly, so
+//    it pins both the geometry at the basis nodes and the quadrature; the
+//    weights' own sum is the domain length, which pins them as a rule over the
+//    domain rather than a vector of something else; and the mass integral has
+//    only the discretisation error, whose rate with h is checked.
+//  * That the state a total is handed is ScalarG's -- u on the basis nodes --
+//    and not the output state. Under the superconvergent scheme u* differs
+//    from u, and the weights are the basis's: a total taken on u* would be a
+//    quadrature of nothing in particular.
+//  * That phiBoundary reaches the hook, which is what makes a total of a
+//    boundary value expressible at all.
+//  * The AtOutput geometry site and the OutputTotals evaluation site, and that
+//    a case declaring no totals gets neither.
+//  * That a total is written for a run with no output grid at all, where a
+//    profile cannot be.
 #include <boost/test/unit_test.hpp>
 
 #include <Eigen/Core>
@@ -114,12 +133,13 @@ public:
     /// initial condition that *is* the steady state, so every slice has the
     /// same closed form -- and the restart check wants this, so that the state
     /// in the file is distinguishable from the one a cold run would start at.
-    explicit ManufacturedOutputDiffusion(bool declareOutputs = true, bool startAway = false)
-        : TransportSystem(buildSpec(declareOutputs)), away(startAway ? 0.4 : 1.0)
+    explicit ManufacturedOutputDiffusion(bool declareOutputs = true, bool startAway = false,
+                                        bool declareTotals = false)
+        : TransportSystem(buildSpec(declareOutputs, declareTotals)), away(startAway ? 0.4 : 1.0)
     {
     }
 
-    static SystemSpec buildSpec(bool declareOutputs)
+    static SystemSpec buildSpec(bool declareOutputs, bool declareTotals)
     {
         SystemSpec s{.variables = {{"u", "the diffused quantity", "", BoundaryKind::Dirichlet,
                                     BoundaryKind::Dirichlet}},
@@ -129,8 +149,30 @@ public:
                          {"g_seen", "the geometry slot the output hook was handed", "1"},
                          {"flux", "State::sigmaHat, the flux SigmaFn returns", ""},
                          {"stored", "State::sigma, its negation", ""}};
+        // Declared after the profiles on purpose, and interleaved with one:
+        // each hook's `out` is indexed within its own kind, so a spec that
+        // mixes them is the case that would catch an implementation indexing
+        // by position in the whole list.
+        if (declareTotals)
+        {
+            s.outputs.push_back({"mass", "the integral of u over the domain", "",
+                                 OutputKind::Total});
+            s.outputs.push_back({"area", "the integral of the metric factor", "",
+                                 OutputKind::Total});
+            s.outputs.push_back({"n_again", "a profile declared after a total", ""});
+            s.outputs.push_back({"span", "the quadrature weights' own sum", "",
+                                 OutputKind::Total});
+            s.outputs.push_back({"flux_right", "sigma_hat at the upper end, through phiBoundary",
+                                 "", OutputKind::Total});
+        }
         return s;
     }
+
+    /// The closed forms of the totals, on [0, 1] with g = 1 + x^2.
+    static constexpr double MASS_EXACT = 2.0 / pi;       // Int sin(pi x) dx
+    static constexpr double AREA_EXACT = 4.0 / 3.0;      // Int 1 + x^2 dx
+    static constexpr double SPAN_EXACT = 1.0;            // the domain's length
+    static constexpr double FLUX_RIGHT_EXACT = -pi;      // sigma_hat(1) = pi cos(pi)
 
     /// The closed form, and the output derived from it.
     static double uExact(Position x) { return std::sin(pi * x); }
@@ -175,7 +217,24 @@ public:
         Time t;
     };
     mutable std::vector<Call> calls;
-    void forget() const { calls.clear(); }
+
+    /// What ComputeOutputTotals was handed, for the plan check and for the
+    /// check that the state is the nodal one.
+    struct TotalCall
+    {
+        std::vector<Position> points;
+        Time t;
+        Vector u;
+        Vector weights;
+        bool haveGeometry;
+    };
+    mutable std::vector<TotalCall> totalCalls;
+
+    void forget() const
+    {
+        calls.clear();
+        totalCalls.clear();
+    }
 
     void ComputeOutputs(MatrixRef out, GlobalState const &states, std::vector<Position> const &points,
                         Time t) const override
@@ -191,6 +250,25 @@ public:
             out(2, j) = s.sigmaHat(0);
             out(3, j) = s.sigma(0);
         }
+    }
+
+    void ComputeOutputTotals(VectorRef out, GlobalState const &states,
+                             std::vector<Position> const &points, Values const &weights,
+                             Matrix const &phiBoundary, Time t) const override
+    {
+        const Vector u = states.Variable().row(0).transpose();
+        const bool haveGeometry = states.GeometryMatrix().rows() > 0;
+        totalCalls.push_back({points, t, u, Vector(weights), haveGeometry});
+
+        out(0) = weights.dot(u);
+        out(1) = haveGeometry ? weights.dot(Vector(states.GeometryMatrix().row(0).transpose()))
+                              : NO_GEOMETRY;
+        out(2) = weights.sum();
+        // The stored flux negated, contracted with the last cell's basis
+        // functions at the upper end: sigma_hat there, which the nodal values
+        // cannot be read off directly -- the nodes are strictly interior.
+        out(3) = -ScalarHooks::boundaryValue(states.Flux().row(0), phiBoundary,
+                                             ScalarHooks::Upper);
     }
 
 private:
@@ -236,6 +314,29 @@ Slice readOutput(std::string const &file, std::string const &group, std::string 
     out.getVar("x").getVar(s.x.data());
     out.getGroup(group).getVar(name).getVar({tIndex, 0}, {1, nX}, s.values.data());
     return s;
+}
+
+/// One declared total, read back out of the file as the time series it is.
+std::vector<double> readTotal(std::string const &file, std::string const &group,
+                              std::string const &name)
+{
+    netCDF::NcFile out(file, netCDF::NcFile::FileMode::read);
+    netCDF::NcVar var = out.getGroup(group).getVar(name);
+    BOOST_REQUIRE_MESSAGE(!var.isNull(), "no total called " + name + " in group " + group);
+    std::vector<double> values(out.getDim("t").getSize());
+    var.getVar(values.data());
+    return values;
+}
+
+/// The names of a written variable's dimensions, in order.
+std::vector<std::string> dimsOf(std::string const &file, std::string const &group,
+                                std::string const &name)
+{
+    netCDF::NcFile out(file, netCDF::NcFile::FileMode::read);
+    std::vector<std::string> names;
+    for (auto const &d : out.getGroup(group).getVar(name).getDims())
+        names.push_back(d.getName());
+    return names;
 }
 
 size_t sliceCount(std::string const &file)
@@ -559,6 +660,305 @@ BOOST_AUTO_TEST_CASE(changing_only_output_points_is_not_a_regrid)
                                 SystemSolver::EquilibriumCoupling::Consistent);
     BOOST_TEST(!a.evaluatesAtTheSamePointsAs(refined.evaluationPlan()),
                "a new mesh no longer reads as a regrid");
+}
+
+// ------------------------------------------------------------- the totals --
+//
+// A total is one number a written slice, taken on the k+1 basis nodes with the
+// run's own quadrature weights. Three of the four declared here have an exact
+// closed form, which is the point: an integral that is only approximately
+// right cannot tell a correct rule from a plausible one.
+BOOST_AUTO_TEST_CASE(declared_totals_match_their_closed_form)
+{
+    constexpr Index k = 2;
+    std::vector<double> misses;
+
+    for (Index nCells : {4, 8, 16})
+    {
+        const std::string stem = "declared_totals_closed_form";
+        ManufacturedOutputDiffusion problem(true, false, /*declareTotals=*/true);
+        Grid grid(0.0, 1.0, nCells);
+        march(problem, grid, k, stem, 21, std::make_shared<FixtureGeometry>());
+
+        const size_t last = sliceCount(stem + ".nc") - 1;
+        const std::vector<double> mass = readTotal(stem + ".nc", "Outputs", "mass");
+        const std::vector<double> area = readTotal(stem + ".nc", "Outputs", "area");
+        const std::vector<double> span = readTotal(stem + ".nc", "Outputs", "span");
+
+        // The weights are a quadrature rule over this domain, not a vector of
+        // something else: their sum is its length.
+        BOOST_TEST(std::abs(span[last] - ManufacturedOutputDiffusion::SPAN_EXACT) < 1e-12,
+                   "the weights do not sum to the domain's length");
+
+        // Exact, and the discriminating one: g = 1 + x^2 is degree 2 and k is
+        // 2, so the nodal interpolant is g itself and the rule integrates it
+        // exactly. A hook handed no geometry returns a sentinel; one handed a
+        // geometry at the wrong points gets a different number.
+        BOOST_TEST(std::abs(area[last] - ManufacturedOutputDiffusion::AREA_EXACT) < 1e-12,
+                   "the metric integral is not exact, so the geometry at the basis nodes "
+                   "or the quadrature is wrong");
+
+        const double miss = std::abs(mass[last] - ManufacturedOutputDiffusion::MASS_EXACT);
+        BOOST_TEST_MESSAGE("nCells " << nCells << ": |mass - 2/pi| = " << miss);
+        misses.push_back(miss);
+
+        // A time series on (t) alone, beside profiles on (t, x) in the same
+        // group.
+        const std::vector<std::string> d = dimsOf(stem + ".nc", "Outputs", "mass");
+        BOOST_REQUIRE_EQUAL(d.size(), 1u);
+        BOOST_TEST(d[0] == "t");
+
+        removeOutput(stem);
+    }
+
+    for (size_t i = 1; i < misses.size(); ++i)
+    {
+        const double rate = std::log2(misses[i - 1] / misses[i]);
+        BOOST_TEST_MESSAGE("mass rate over halving " << i << ": " << rate);
+        BOOST_TEST(rate > 2.5);
+    }
+}
+
+// phiBoundary reaches the hook. Without it a total of a boundary value cannot
+// be written at all: MaNTA's nodes are Chebyshev points of the first kind and
+// are strictly interior, so sigma_hat(1) is not any nodal value.
+BOOST_AUTO_TEST_CASE(a_total_reads_the_boundary_through_phi_boundary)
+{
+    const std::string stem = "declared_totals_boundary";
+    ManufacturedOutputDiffusion problem(true, false, true);
+    Grid grid(0.0, 1.0, 16);
+    march(problem, grid, 3, stem, 21, std::make_shared<FixtureGeometry>());
+
+    const size_t last = sliceCount(stem + ".nc") - 1;
+    const std::vector<double> flux = readTotal(stem + ".nc", "Outputs", "flux_right");
+    const double want = ManufacturedOutputDiffusion::FLUX_RIGHT_EXACT;
+    BOOST_TEST_MESSAGE("flux_right = " << flux[last] << ", exact " << want);
+    BOOST_TEST(std::abs(flux[last] - want) < 1e-3);
+
+    removeOutput(stem);
+}
+
+// The state a total is handed is ScalarG's -- the nodal u -- and not the
+// output state. Under the superconvergent scheme u* differs from u, and the
+// weights handed alongside are the basis's: a total taken on u* would be a
+// quadrature of nothing in particular, and would differ from the same integral
+// written as a scalar constraint.
+BOOST_AUTO_TEST_CASE(a_total_is_handed_the_nodal_state_not_the_output_state)
+{
+    const std::string stem = "declared_totals_nodal";
+    ManufacturedOutputDiffusion problem(true, true, true);
+    Grid grid(0.0, 1.0, 8);
+    SystemSolver sys(grid, 2, &problem);
+    configure(sys, stem, 21);
+    sys.setSuperconvergent(true);
+    sys.setEquilibriumModel(std::make_shared<FixtureGeometry>(),
+                            SystemSolver::EquilibriumCoupling::Consistent);
+    {
+        CapturedOutput quiet;
+        sys.runSolver(T_FINAL);
+    }
+
+    BOOST_REQUIRE(!problem.totalCalls.empty());
+    auto const &call = problem.totalCalls.back();
+    BOOST_REQUIRE_EQUAL(call.u.size(), static_cast<Index>(call.points.size()));
+
+    // What the hook was handed is the solution's own nodal value at each point.
+    double worst = 0.0;
+    for (size_t j = 0; j < call.points.size(); ++j)
+        worst = std::max(worst, std::abs(call.u(static_cast<Index>(j)) -
+                                         sys.yJac.u(0)(call.points[j])));
+    BOOST_TEST_MESSAGE("worst |u_handed - u| = " << worst);
+    BOOST_TEST(worst < 1e-13, "the total was handed something other than the nodal u");
+
+    // And the check discriminates: u* is a different function at these points,
+    // by far more than the tolerance above.
+    BOOST_REQUIRE(sys.postprocessor != nullptr);
+    sys.postprocessor->computeUStar(sys.yJac);
+    double apart = 0.0;
+    for (auto x : call.points)
+        apart = std::max(apart, std::abs(sys.yJac.u(0)(x) - sys.postprocessor->uStar(0)(x)));
+    BOOST_TEST_MESSAGE("worst |u - u_star| = " << apart);
+    BOOST_REQUIRE_MESSAGE(apart > 1e-8, "u and u* agree here, so this check is vacuous");
+
+    removeOutput(stem);
+}
+
+// The OutputTotals site: announced, on the basis nodes, and never called
+// anywhere else. The geometry plan carries the same points at AtOutput, which
+// is the widening a total needs -- without it a model that refuses what it was
+// not promised refuses the first write.
+BOOST_AUTO_TEST_CASE(every_total_call_is_announced_to_the_case_and_to_the_model)
+{
+    const std::string stem = "declared_totals_plan";
+    constexpr Index nCells = 4, k = 2;
+    ManufacturedOutputDiffusion problem(true, false, true);
+    Grid grid(0.0, 1.0, nCells);
+    SystemSolver sys(grid, k, &problem);
+    configure(sys, stem, 17);
+    sys.setEquilibriumModel(std::make_shared<FixtureGeometry>(),
+                            SystemSolver::EquilibriumCoupling::Consistent);
+
+    const EvaluationPlan plan = sys.evaluationPlan();
+    BOOST_REQUIRE(plan.has(EvaluationKind::OutputTotals));
+    const std::vector<EvaluationSite> sites = plan.sitesOf(EvaluationKind::OutputTotals);
+    BOOST_REQUIRE_EQUAL(sites.size(), 1u);
+    BOOST_TEST((sites[0].entry == EvaluationEntry::ComputeOutputTotals));
+    BOOST_TEST((sites[0].cadence == EvaluationCadence::PerOutput));
+    BOOST_TEST(sites[0].batchSize() == nCells * (k + 1));
+
+    // The model is promised the same points, at the cadence of a write.
+    const GeometryPlan geometry = sys.geometryPlan();
+    bool announced = false;
+    for (auto const &g : geometry.sites)
+        if (g.cadence == GeometryCadence::AtOutput && g.points == sites[0].points)
+            announced = true;
+    BOOST_TEST(announced, "the basis nodes are not announced to the model at output");
+
+    {
+        CapturedOutput quiet;
+        sys.runSolver(T_FINAL);
+    }
+
+    BOOST_TEST(problem.totalCalls.size() >= 2u, "fewer calls than there are written slices");
+    for (auto const &c : problem.totalCalls)
+        BOOST_TEST(c.points == sites[0].points, boost::test_tools::per_element());
+
+    removeOutput(stem);
+}
+
+// The control. A case declaring profiles and no totals has neither site, makes
+// no call, and writes no time series -- so every check above is about the
+// totals and not about outputs in general.
+BOOST_AUTO_TEST_CASE(a_case_with_no_totals_has_no_totals_site)
+{
+    const std::string stem = "declared_totals_none";
+    ManufacturedOutputDiffusion problem;  // profiles only
+    Grid grid(0.0, 1.0, 4);
+    SystemSolver sys(grid, 2, &problem);
+    configure(sys, stem, 17);
+    sys.setEquilibriumModel(std::make_shared<FixtureGeometry>(),
+                            SystemSolver::EquilibriumCoupling::Consistent);
+
+    const EvaluationPlan plan = sys.evaluationPlan();
+    BOOST_TEST(!plan.has(EvaluationKind::OutputTotals));
+
+    const std::vector<Position> basisNodes = SystemSolver::basisNodesOf(grid, 2);
+    for (auto const &g : sys.geometryPlan().sites)
+        BOOST_TEST(!(g.cadence == GeometryCadence::AtOutput && g.points == basisNodes),
+                   "the basis nodes are announced at output for a case with no totals");
+
+    {
+        CapturedOutput quiet;
+        sys.runSolver(T_FINAL);
+    }
+
+    BOOST_TEST(problem.totalCalls.empty(), "ComputeOutputTotals was called on a case with none");
+    {
+        netCDF::NcFile out(stem + ".nc", netCDF::NcFile::FileMode::read);
+        BOOST_TEST(out.getGroup("Outputs").getVar("mass").isNull());
+    }
+    removeOutput(stem);
+}
+
+// A steady solve writes its totals, by the other path through Solver.cpp and
+// at physical t0.
+BOOST_AUTO_TEST_CASE(a_steady_solve_writes_its_totals)
+{
+    const std::string stem = "declared_totals_steady";
+    ManufacturedOutputDiffusion problem(true, false, true);
+    Grid grid(0.0, 1.0, 8);
+    SystemSolver sys(grid, 2, &problem);
+    configure(sys, stem, 21);
+    sys.setEquilibriumModel(std::make_shared<FixtureGeometry>(),
+                            SystemSolver::EquilibriumCoupling::Consistent);
+    sys.setSteadyMode(SystemSolver::SteadyMode::PseudoTransient);
+    sys.setSteadyStateTolerance(1e-10);
+    {
+        CapturedOutput quiet;
+        sys.runSolver(T_FINAL);
+    }
+
+    const size_t last = sliceCount(stem + ".nc") - 1;
+    BOOST_REQUIRE(last > 0);
+    const std::vector<double> area = readTotal(stem + ".nc", "Outputs", "area");
+    const std::vector<double> mass = readTotal(stem + ".nc", "Outputs", "mass");
+    BOOST_TEST(std::abs(area[last] - ManufacturedOutputDiffusion::AREA_EXACT) < 1e-12);
+    BOOST_TEST(std::abs(mass[last] - ManufacturedOutputDiffusion::MASS_EXACT) < 2e-3);
+
+    removeOutput(stem);
+}
+
+// A total is a function of the state, like a profile, so a restarted run's
+// first slice is computed from the file's state.
+BOOST_AUTO_TEST_CASE(a_restarted_run_writes_the_totals_of_its_file_state)
+{
+    const std::string first = "declared_totals_restart_src";
+    const std::string second = "declared_totals_restart_dst";
+    Grid grid(0.0, 1.0, 8);
+
+    ManufacturedOutputDiffusion problem(true, /*startAway=*/true, /*declareTotals=*/true);
+    march(problem, grid, 2, first, 21, std::make_shared<FixtureGeometry>());
+    const size_t last = sliceCount(first + ".nc") - 1;
+    BOOST_REQUIRE(last > 0);
+    const std::vector<double> mass = readTotal(first + ".nc", "Outputs", "mass");
+    BOOST_REQUIRE_MESSAGE(std::abs(mass[last] - mass[0]) > 1e-3,
+                          "the source run did not move, so this check is vacuous");
+
+    // Through the file and setRestartValues, the production path, which the
+    // profile restart check above takes too.
+    std::vector<double> Y, dYdt;
+    int order = 0;
+    {
+        netCDF::NcFile restart(first + ".restart.nc", netCDF::NcFile::FileMode::read);
+        restart.getGroup("Grid").getVar("PolyOrder").getVar(&order);
+        netCDF::NcGroup r = restart.getGroup("RestartData");
+        Y.resize(r.getDim("nDOF").getSize());
+        dYdt.resize(Y.size());
+        r.getVar("Y").getVar(Y.data());
+        r.getVar("dYdt").getVar(dYdt.data());
+    }
+
+    ManufacturedOutputDiffusion restarted(true, true, true);
+    restarted.setRestartValues(Y, dYdt, grid, order);
+    {
+        SystemSolver sys(grid, 2, &restarted);
+        configure(sys, second, 21);
+        sys.setEquilibriumModel(std::make_shared<FixtureGeometry>(),
+                                SystemSolver::EquilibriumCoupling::Consistent);
+        CapturedOutput quiet;
+        sys.runSolver(T_FINAL);
+    }
+
+    const std::vector<double> got = readTotal(second + ".nc", "Outputs", "mass");
+    BOOST_TEST_MESSAGE("restart: mass(t0) = " << got[0] << ", source's last = " << mass[last]
+                                              << ", source's first = " << mass[0]);
+    BOOST_TEST(std::abs(got[0] - mass[last]) < 1e-8);
+
+    removeOutput(first);
+    removeOutput(second);
+}
+
+// A total needs no output grid: it is a time series on (t) alone. This is the
+// one place the two kinds are gated differently, and it is deliberate -- a run
+// configured with a single output point writes no profile and still writes its
+// totals.
+BOOST_AUTO_TEST_CASE(a_total_is_written_for_a_run_with_no_output_grid)
+{
+    const std::string stem = "declared_totals_no_grid";
+    ManufacturedOutputDiffusion problem(true, false, true);
+    Grid grid(0.0, 1.0, 8);
+    march(problem, grid, 2, stem, /*nOut=*/1, std::make_shared<FixtureGeometry>());
+
+    const std::vector<double> area = readTotal(stem + ".nc", "Outputs", "area");
+    BOOST_TEST(std::abs(area.back() - ManufacturedOutputDiffusion::AREA_EXACT) < 1e-12);
+    {
+        netCDF::NcFile out(stem + ".nc", netCDF::NcFile::FileMode::read);
+        BOOST_TEST(out.getGroup("Outputs").getVar("n").isNull(),
+                   "a profile was written for a run with no output grid");
+    }
+    BOOST_TEST(problem.calls.empty(), "ComputeOutputs was called with no output grid");
+
+    removeOutput(stem);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

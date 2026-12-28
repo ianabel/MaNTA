@@ -72,8 +72,10 @@ enum class EvaluationKind
     BoundaryRows,      // addBoundaryRows() and applyBoundaryRowJacobian(): the rows of a
                        // general end that the case supplies, and their derivatives, at
                        // that end's face
-    Output,            // ComputeOutputs(): the case's declared outputs, at the output
-                       // grid's points with their geometry, once per written slice
+    Output,            // ComputeOutputs(): the case's declared profile outputs, at the
+                       // output grid's points with their geometry, once per written slice
+    OutputTotals,      // ComputeOutputTotals(): the case's declared totals, on the k+1
+                       // basis nodes with their geometry, once per written slice
     InitialState,      // InitialProfilesAt(), InitialState() and the geometry overload of
                        // InitialScalarValue(), on the k+1 basis nodes at t0, for a case
                        // that declares initialStateReadsGeometry
@@ -94,6 +96,7 @@ enum class EvaluationEntry
                                   // call per end, at each point of `points`, which are
                                   // boundary faces; not batched
     ComputeOutputs,               // batched; `points` is the output grid exactly
+    ComputeOutputTotals,          // batched; `points` is the basis nodes exactly
     InitialState,                 // batched; InitialProfilesAt and InitialState together,
                                   // `points` the basis nodes exactly
 };
@@ -196,7 +199,7 @@ struct EvaluationPlan
         std::vector<std::vector<Position>> sets;
         sets.reserve(sites.size());
         for (auto const &s : sites)
-            if (s.kind != EvaluationKind::Output)
+            if (s.kind != EvaluationKind::Output && s.kind != EvaluationKind::OutputTotals)
                 sets.push_back(s.points);
         std::sort(sets.begin(), sets.end());
         sets.erase(std::unique(sets.begin(), sets.end()), sets.end());
@@ -301,6 +304,7 @@ inline char const *toString(EvaluationKind kind)
     case EvaluationKind::DiscretisationEstimate: return "DiscretisationEstimate";
     case EvaluationKind::BoundaryRows: return "BoundaryRows";
     case EvaluationKind::Output: return "Output";
+    case EvaluationKind::OutputTotals: return "OutputTotals";
     case EvaluationKind::InitialState: return "InitialState";
     }
     return "?";

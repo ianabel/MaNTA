@@ -81,11 +81,13 @@ whatever else it likes through the ``initialiseDiagnostics`` and
 file.
 
 A case that declares **outputs** gets one further group, ``Outputs`` by default
-and renamed by ``SystemSpec::outputGroup``, with one spatial variable per
-declared output, sampled at the same ``OutputPoints`` positions as ``u`` at
-every output time. They are computed from the written state and are not in
-``<stem>.restart.nc``, which carries the state they are derived from; a
-restarted run recomputes them. :doc:`physics_interface` has what a case writes.
+and renamed by ``SystemSpec::outputGroup``. A declared *profile* is a spatial
+variable there, sampled at the same ``OutputPoints`` positions as ``u`` at
+every output time; a declared *total* is a time series on ``t`` alone, one
+number per slice, written beside them. They are computed from the written state
+and are not in ``<stem>.restart.nc``, which carries the state they are derived
+from; a restarted run recomputes them. :doc:`physics_interface` has what a case
+writes.
 
 .. _coupled-output:
 

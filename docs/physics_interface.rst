@@ -1061,7 +1061,12 @@ The kinds, for :math:`N` cells at degree :math:`k`:
    * - ``Output``
      - ``ComputeOutputs``
      - the ``OutputPoints`` points of the output grid
-     - only with declared outputs and ``WriteOutput``: once per written slice
+     - only with declared profile outputs and ``WriteOutput``: once per written
+       slice
+   * - ``OutputTotals``
+     - ``ComputeOutputTotals``
+     - :math:`N(k+1)` basis nodes
+     - only with declared totals and ``WriteOutput``: once per written slice
    * - ``MassMatrix``
      - pointwise ``aFn``
      - :math:`30N` Gauss points
@@ -1233,10 +1238,11 @@ their values; MaNTA owns the file. Declare them in the spec and write one hook:
        }
    }
 
-``out`` is ``(outputs.size(), points.size())`` and arrives zeroed, row *o* being
-the *o*'th declared output and column *j* the value at ``points[j]``. The
-points are the output grid — the same ``x`` the solution profiles are written
-on, from ``OutputPoints``.
+``out`` is ``(number of profiles, points.size())`` and arrives zeroed, row *o*
+being the *o*'th declared **profile** — in declaration order, counting the
+profiles alone — and column *j* the value at ``points[j]``. The points are the
+output grid — the same ``x`` the solution profiles are written on, from
+``OutputPoints``.
 
 ``states`` is the solution at those points **as the physics would see it**:
 :math:`u^*` under the superconvergent scheme, since that is what the flux
@@ -1245,22 +1251,80 @@ reads; the ``NonNegative`` clamp applied, as at the physics nodes; and the
 or equilibrium model supplies. ``State::sigma`` is the stored flux and
 ``State::sigmaHat`` the physical one, as in every other hook.
 
-The outputs go into one netCDF group, ``Outputs`` by default and renamable with
-``SystemSpec::outputGroup``; profiles are on ``(t, x)``. They are written at
-every slice — the ``t0`` slice, each output time, a steady solve's slice, and a
-failure path that writes before giving up. They are **not** written into the
-restart file: they are functions of the state, which the restart file carries,
-so a restarted run computes its first slice from the file's state.
+Totals
+~~~~~~
 
-The call is batched, one per written slice, and announced in the evaluation
-plan as ``EvaluationKind::Output`` — so a case that compiles per batch shape
-knows the shape in advance. Changing only the number of output points is
-**not** a regrid: a ``Fixed`` case is refused a new mesh or a new degree, but
-not more output points, because nothing it compiled for the residual depends on
-where a slice is written.
+An output declared ``OutputKind::Total`` is one number per written slice — a
+time series on ``(t)`` alone — rather than a profile. Totals and profiles share
+the spec, the group and the namespace; a total gets a second hook:
+
+.. code-block:: cpp
+
+   SystemSpec{
+       .variables = { ... },
+       .outputs = {{"n", "density", "m^-3"},
+                   {"N", "particle inventory", "", OutputKind::Total}},
+   }
+
+   void ComputeOutputTotals(VectorRef out, GlobalState const &states,
+                            std::vector<Position> const &points,
+                            Values const &weights, Matrix const &phiBoundary,
+                            Time t) const override
+   {
+       out(0) = weights.dot(states.Variable().row(0).transpose());
+   }
+
+``out`` is as long as the case declared totals and arrives zeroed, entry *o*
+being the *o*'th declared **total**, counting the totals alone. The two hooks
+are indexed within their own kind, so a spec may interleave them freely.
+
+The points are the :math:`k+1` **basis nodes**, not the output grid, and
+``weights`` holds one quadrature weight per node — so an integral over the
+domain is ``weights.dot(states.Variable().row(i))``. This is ``ScalarG``'s
+shape, and for ``ScalarG``'s reason: **use the framework's weights rather than
+a rule of your own.** An integral taken with them is a smooth function of the
+coefficients and one taken with a private rule is not — a constraint that
+integrated a piecewise polynomial with a global adaptive rule disagreed with
+the exact answer by 8% at :math:`k = 4` on 16 cells. ``phiBoundary`` is
+:math:`(k+1) \times 2`, the first and last cells' basis functions at the two
+ends, which is what makes a total of a *boundary* value expressible at all:
+MaNTA's nodes are Chebyshev points of the first kind and strictly interior, so
+:math:`\hat\sigma(x_R)` is not any nodal value. ``ScalarHooks::boundaryValue``
+does the contraction.
+
+``states`` is the state ``ScalarG`` is handed — the nodal :math:`u`, with the
+geometry rows filled — and **not** the output state a profile gets: no
+:math:`u^*` and no ``NonNegative`` clamp. The weights belong to the basis, so a
+total taken on :math:`u^*` would be a quadrature of nothing in particular, and
+a case that writes one quantity as a scalar constraint and as a total gets one
+number rather than two.
+
+Where the two kinds are written
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The outputs go into one netCDF group, ``Outputs`` by default and renamable with
+``SystemSpec::outputGroup``; profiles are on ``(t, x)`` and totals on ``(t)``.
+They are written at every slice — the ``t0`` slice, each output time, a steady
+solve's slice, and a failure path that writes before giving up. They are
+**not** written into the restart file: they are functions of the state, which
+the restart file carries, so a restarted run computes its first slice from the
+file's state.
+
+Both calls are batched, one per written slice, and announced in the evaluation
+plan as ``EvaluationKind::Output`` and ``EvaluationKind::OutputTotals`` — so a
+case that compiles per batch shape knows both shapes in advance. Changing only
+the number of output points is **not** a regrid: a ``Fixed`` case is refused a
+new mesh or a new degree, but not more output points, because nothing it
+compiled for the residual depends on where a slice is written.
+
+A profile needs an output grid to be written on and a total does not, which is
+the one place the two are gated differently: a run configured with a single
+output point (``OutputPoints = 1``, which makes no grid) writes no profile and
+still writes its totals.
 
 A case that declares no outputs is never called, has no group in its file, and
-has the evaluation plan it had before.
+has the evaluation plan it had before. So is one that declares profiles and no
+totals, for the totals' hook and site.
 
 Diagnostics
 -----------
