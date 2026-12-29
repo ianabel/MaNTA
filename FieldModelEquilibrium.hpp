@@ -42,6 +42,13 @@ public:
 
     void Geometry(MatrixRef g, Equilibrium const &e, std::vector<Position> const &points) override;
 
+    // psi0 from the model's profiles overload, wrapped as an equilibrium.
+    // Forwarded for prepareGeometry's reason, and non-null always: see the
+    // definition.
+    std::unique_ptr<Equilibrium> InitialEquilibrium(InitialProfiles const &profiles,
+                                                    std::vector<Position> const &points,
+                                                    Vector const &weights, Time t0) override;
+
     // The two hooks that are the model's and not this adapter's. Neither has
     // anything to do with running a field as an equilibrium: the plan is a
     // statement about where MaNTA will ask, and OutputGeometry is the model's
@@ -67,6 +74,57 @@ public:
                                 Matrix const &dg, std::vector<Position> const &inputPoints,
                                 Vector const &weights, Time t,
                                 std::vector<Position> const &geometryPoints) override;
+
+    // The model's own output group, forwarded with psi in place of the
+    // equilibrium -- which is what the equilibrium holds. Forwarded for
+    // prepareGeometry's reason: the hooks are the model's and have nothing to
+    // do with the tier it is run at, and a default that silently wrote nothing
+    // would make a model's group depend on its FieldCoupling key.
+    void initialiseOutput(ModelOutput &out, Equilibrium const &e, Time t) override
+    {
+        model->initialiseOutput(out, psi(e), t);
+    }
+
+    void writeOutput(ModelOutput &out, Equilibrium const &e, Time t, size_t tIndex) override
+    {
+        model->writeOutput(out, psi(e), t, tIndex);
+    }
+
+    void finaliseOutput(ModelOutput &out) override { model->finaliseOutput(out); }
+
+    // ---- The model's own restart data ------------------------------------
+    //
+    // Forwarded for the output hooks' reason: a field model that carries state
+    // across a restart carries it whichever tier it is run at.
+    void WriteRestart(Equilibrium const &e, std::string const &path) override
+    {
+        model->WriteRestart(psi(e), path);
+    }
+
+    /*
+        The read forwards and then returns **null**, which is not an oversight.
+
+        At this tier psi is the wrapped model's alone -- it is not a solver
+        unknown, so MaNTA's own restart file does not carry it -- and this class
+        does not own the file the model just read, so it cannot build a
+        FieldModelState out of it. What it can do is let the model restore
+        itself, and the way that psi comes back is `Solve`'s existing cold
+        path: with no warm start it asks `InitialFieldValue`, which a model that
+        has just restored its state answers with the psi it restored.
+
+        So the warm start arrives through the model's own hook rather than
+        through this return value, and the Newton loop in `Solve` starts where
+        the previous run finished. Returning a FieldModelState here would need
+        this class to agree with the model about the file's contents, which is
+        exactly the coupling the restart hooks exist to avoid.
+    */
+    std::unique_ptr<Equilibrium> ReadRestart(std::string const &path, GlobalState const &,
+                                             std::vector<Position> const &, Vector const &,
+                                             Time) override
+    {
+        model->ReadRestart(Vector(), path);
+        return nullptr;
+    }
 
     void resetForRun() override { model->resetForRun(); }
 

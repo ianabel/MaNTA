@@ -7,7 +7,7 @@ from abc import abstractmethod
 from .adjoint_problem import JAXAdjointProblem
 from .state import MaNTA_Decorator, ShiftedState_Decorator
 from .scalars import ScalarConstraints
-from .hooks import jit_initial_hooks
+from .hooks import derive_boundary_value, jit_initial_hooks
 
 """
 JAX-based transport system base class that overloads MaNTA TransportSystem.
@@ -19,6 +19,12 @@ class JAXTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         jit_initial_hooks(cls)
+        # A case whose boundary data read the geometry writes one pure
+        # `boundary_value(index, side, t, geometry, params)`; the three hooks
+        # MaNTA calls are its value and two of its gradients. Installed only
+        # when the case writes it, so a case with LowerBoundary/UpperBoundary
+        # is untouched.
+        derive_boundary_value(cls, JAXTransportSystem)
 
     # The spec comes from the concrete case and is forwarded: this base has no
     # way to know how many variables its subclass has.

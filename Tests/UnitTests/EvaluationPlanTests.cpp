@@ -56,6 +56,8 @@ std::string name(EvaluationEntry e)
     case EvaluationEntry::Pointwise: return "Pointwise";
     case EvaluationEntry::BoundaryRows: return "BoundaryRows";
     case EvaluationEntry::ComputeOutputs: return "ComputeOutputs";
+    case EvaluationEntry::ComputeOutputTotals: return "ComputeOutputTotals";
+    case EvaluationEntry::InitialState: return "InitialState";
     }
     return "?";
 }

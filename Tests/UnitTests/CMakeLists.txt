@@ -39,7 +39,7 @@ set(MANTA_TEST_SOURCES
   AutodiffSigmaTests.cpp
   AutodiffTest.cpp
   BoundaryGeometryTests.cpp
-    DeclaredOutputsTests.cpp
+  DeclaredOutputsTests.cpp
   ConfigSchemaTests.cpp
   ConfigSourceTests.cpp
   ConfigTests.cpp
@@ -63,6 +63,7 @@ set(MANTA_TEST_SOURCES
   GeometryPlanTests.cpp
   GlobalStateDerivativeTests.cpp
   GridTests.cpp
+  InitialGeometryTests.cpp
   IntegratorTest.cpp
   LocalTauTests.cpp
   MeshAdaptationTests.cpp
@@ -76,6 +77,8 @@ set(MANTA_TEST_SOURCES
   MagneticFieldTest.cpp
   ManufacturedFieldTests.cpp
   MixedBoundaryTests.cpp
+  ModelOutputTests.cpp
+  ModelRestartTests.cpp
   NetCDFIOTests.cpp
   PhysicsRegistryTests.cpp
   PostprocessingTests.cpp

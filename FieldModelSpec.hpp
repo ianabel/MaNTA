@@ -104,6 +104,28 @@ public:
     // the transport state, so it runs coupled, never as an equilibrium.
     bool readsTransportTimeDerivatives = false;
 
+    /// Whether the model writes anything of its own into its output group
+    /// (FieldModel's initialiseOutput / writeOutput / finaliseOutput).
+    ///
+    /// Declared as data rather than inferred from the override, as
+    /// EquilibriumSpec::writesRestart is and for the same reason: a default
+    /// that writes nothing looks from outside exactly like one that does. It
+    /// buys less here than on EquilibriumSpec -- psi is in the solution vector,
+    /// so a field model's hooks cost nothing to call -- but the two specs are
+    /// read by the same authors, and a flag that existed on one of them would
+    /// be a rule learnt once and then not applied.
+    bool writesOutput = false;
+
+    /// Whether the model overrides WriteRestart and has state of its own to
+    /// carry across a restart -- a mesh, an iterate, a session.
+    ///
+    /// Gates the *write* only. The read is called whenever the model's restart
+    /// file exists, because reading costs nothing and a flag in front of a
+    /// free hook is a flag that gets forgotten: `meq.manta` needing
+    /// `writes_restart = True` before its hook would fire at all is the
+    /// experience this rule comes from (GEOMETRY-IO-PLAN.md 8 Q3).
+    bool writesRestart = false;
+
     Index nFieldDOF() const { return static_cast<Index>(dofs.size()); }
     Index nGeometry() const { return static_cast<Index>(geometry.size()); }
 

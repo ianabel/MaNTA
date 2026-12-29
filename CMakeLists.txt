@@ -76,6 +76,7 @@ set(MANTA_CORE_SOURCES
   MaNTA.cpp
   Matrices.cpp
   MeshAdaptation.cpp
+  ModelOutput.cpp
   NetCDFIO.cpp
   ParallelFill.cpp
   PhysicsCases.cpp
@@ -229,7 +230,9 @@ set(MANTA_INSTALL_HEADERS
   FieldModel.hpp
   FieldModelEquilibrium.hpp
   FieldModelSpec.hpp
+  GeometryPlan.hpp
   Logging.hpp
+  ModelOutput.hpp
   NetCDFIO.hpp
   PhysicsCases.hpp
   Postprocessing.hpp

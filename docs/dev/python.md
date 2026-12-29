@@ -53,6 +53,28 @@ zeroed out-parameter already gives. Four pieces to know:
   initial condition, which happen before there is a `dYdt` to read. A batched
   case therefore tests `.size` rather than indexing it. The pointwise view does
   not have that shape: `s.udot` is always `nVars` long and reads zero.
+* **A geometry-reading boundary datum is three hooks and one flag.**
+  `boundaryReadsGeometry` is a class attribute on `manta.TransportSystem`,
+  honoured on both `__init__` paths beside `readsGeometry`, and
+  `SystemSpec.validate` refuses it without the latter. `BoundaryValue`,
+  `dBoundaryValue_dt` and `dBoundaryValue_dGeometry` are **not** dispatched
+  with `PYBIND11_OVERRIDE`, and the reason is the argument rather than the
+  control flow: the geometry crosses as a *named* `StateField`, so a case
+  writes `g["Vprime"]`, and the macro would hand over a bare array with the
+  slot names lost. The control flow is still the macro's -- no override, and
+  the base runs, which forwards to `LowerBoundary`/`UpperBoundary`, themselves
+  trampolines. That is what keeps every existing case untouched.
+  The view is **read-only**: it is a column of the solver's own
+  `boundaryGeometry`, so `StateField` carries a flag that makes `__setitem__`
+  raise and `__array__` hand back a non-writeable array. The `const_cast` that
+  builds it is safe only because of that flag.
+  On `manta.jax` a case writes one pure
+  `boundary_value(index, side, t, geometry, params)` and
+  `derive_boundary_value` installs all three on the class -- on the *class*,
+  because pybind11 caches "this type has no override of that name" keyed on the
+  type, so an instance attribute added later would be looked for once and never
+  again. `index` and `side` are jit-static: a `BoundarySide` is hashable and is
+  not a JAX type.
 * **`prepareEvaluation` is optional, and dispatched with `PYBIND11_OVERRIDE`**
   like `aFn`, so a case not defining it pays an override lookup per new plan. The
   plan crosses as a copy, with numpy point sets. `regrid = manta.Regrid.InPlace`

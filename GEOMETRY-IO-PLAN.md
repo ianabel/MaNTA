@@ -40,11 +40,11 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 0 | steady-state output time; output failures masking solver failures | **built**, PR #103 |
 | 1 | the geometry plan: every point set announced to the source in advance | **built** (`GEOMETRY-OUTPUT-PLAN.md` tasks 1-3): `GeometryPlan.hpp`, `geometryPlanFor`, `prepareGeometry` on both models and the Python trampoline, and `every_geometry_call_is_announced` holding both directions. Two corrections to the design are recorded in §1.2 below |
 | 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **built**: the batched call, the separate output cache and `WriteGeometry` by `477f96d` (2026-12-03, two days after this was written and without reference to it); `OutputGeometry`, `FieldSlot::output`, the `GeometryOutputSlots` key and the fill-value guard by `GEOMETRY-OUTPUT-PLAN.md` tasks 4-6. **D2 and §1.1 below are the design, not the code**; `GEOMETRY-OUTPUT-PLAN.md` §1 and §1.2 have the accounting |
-| 3 | a geometry source's own output group | design |
-| 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. `Total` (`ComputeOutputTotals`) is 4b and unbuilt; the trampolines and `manta.jax`'s `output` are P8's, per §10.1. The `outputSlice()` accessor shipped in P1 |
-| 5 | initial state with geometry (two-stage) | design |
-| 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. C++ only; the trampolines and `manta.jax`'s `boundary_value` are P8's, per §10.1 |
-| 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | design (superseded by `BOUNDARY-CONDITIONS-PLAN.md` D7) |
+| 3 | a geometry source's own output group | **built** (P4): `ModelOutput`, the three hooks on both models, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both specs, and the four naming refusals. C++ only; `manta.OutputGroup` and the trampolines are P8's, per §10.1. `ModelOutput::addVariable` has no `timeDependent` argument -- see §10.8 |
+| 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. **4b' built** (P6): `OutputKind`, `OutputSpec::kind`, `ComputeOutputTotals`, `numOutputProfiles`/`numOutputTotals`, the `OutputTotals` plan site, the `AtOutput` basis-node geometry site (the widening), and `totalStatesAt`/`computeDeclaredOutputTotals`. The trampolines and `manta.jax`'s `output` / `output_total` are P8's, per §10.1. The `outputSlice()` accessor shipped in P1. Two rulings in §10.11 |
+| 5 | initial state with geometry (two-stage) | **5a built** (P5): `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`, `InitialState`, `InitialScalarValueFromState`, the warm-start seed, the derived `q0`, `GeometryCadence::OncePerRun`, the `InitialState` plan site, the measurement line, and the opt-in Picard loop with `InitialGeometryIterations`. **5b built** (P5b): `EquilibriumModel::ReadRestart`, `FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`, `FieldModelEquilibrium`'s forwarding, `SystemSolver::{setRestartPath, readModelRestart, modelRestartPath, haveEquilibriumAt}`, `restartFileFor`, and the gate split. The trampolines and `manta.jax` are P8's, per §10.1. The three new hooks are *not* overloads -- see §10.9 |
+| 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. **One of those refusals is retired by P7** -- a datum is no longer Dirichlet-only. The Python half is **built (P8a)**: `SystemSpec.boundaryReadsGeometry`, the three trampolines handed a named read-only geometry view, the class attribute on `manta.TransportSystem`, and `manta.jax`'s `boundary_value` with its two gradients. It is also what first *ran* the feature against a real field model, and found the initial-condition ordering bug in §10.13 |
+| 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | **built** (P7), on `BOUNDARY-CONDITIONS-PLAN.md`'s step 6 rather than on this one (D7): `boundaryDatumTraceRows`, `A1_trace` and its transpose, `ReducedBlocks::boundaryTraceAg`, the widened `AdjointCouplingOperator::applyCT`, and the retired refusal. It covers a **linear general row** too, not only Neumann and Mixed -- see §10.12, which also records what the transposition actually cost and one prediction here that did not hold |
 | 8 | the transposed boundary coupling, for adjoints | **built at tier 2** (P2), and it arrived free exactly as predicted: nothing was written for it, because `assembleAdjointOperator` rebuilds `A1` from the forward blocks and transposes wholesale. **Tier 1 is the case the fallback was kept for** and is refused; see §10.7 |
 
 Steps 0-2 fixed the immediate failure: a coupled run with output on failed at
@@ -589,6 +589,9 @@ points, and arms the refusals.
     today ("neither do the trace rows", `TransportSystem.hpp:709`), so that is
     new structure in the condensation. **Step 6 refuses Neumann and Mixed
     geometry data at tiers 1 and 2**; step 7 adds the trace block.
+    *Built in P7: `A1_trace` and `ReducedBlocks::boundaryTraceAg` are that
+    structure, and the refusal is retired. A linear general row's datum turned
+    out to come down the same route and is carried too -- §10.12.*
 * **Jacobian, tier 1.** The same Dirichlet term through `A_g`. When
   `boundaryReadsGeometry`, the coupling variable carries the geometry at the
   two boundary faces as well: `couplingPoints` gains them, and
@@ -715,8 +718,9 @@ class ModelOutput {
 public:
     void addDimension(std::string const &name, std::vector<double> const &coordinate);
     void addVariable(std::string const &name, std::vector<std::string> const &dims,
-                     std::string const &description, std::string const &units,
-                     bool timeDependent);           // "t" and "x" are the run's own
+                     std::string const &description, std::string const &units);
+                                                    // "t" and "x" are the run's own; "t" only first.
+                                                    // No timeDependent flag: see 10.8
     void put(std::string const &name, Eigen::Ref<const Matrix> values,
              std::optional<size_t> tIndex = {});    // up to two non-time dims
     void putTensor(std::string const &name, std::vector<double> const &values,
@@ -814,8 +818,9 @@ manta.GeometryPointSet      # .use: manta.GeometryUse, .cadence: manta.GeometryC
 manta.BoundarySide          # Lower, Upper  (py::native_enum, as SteadyOutcome)
 manta.Output(name, description="", units="", kind=manta.OutputKind.Profile)
 manta.OutputGroup           # add_dimension(name, coordinate), add_variable(name, dims, description,
-                            #   units, time_dependent=True), put(name, values, t_index=None),
-                            #   add_attribute(name, value)
+                            #   units), put(name, values, t_index=None),
+                            #   put_tensor(name, values, shape, t_index=None),
+                            #   add_attribute(name, value)      # no time_dependent: see 10.8
 
 class Case(manta.TransportSystem):
     initial_state_reads_geometry = True       # class attributes, read into the spec
@@ -970,17 +975,42 @@ What follows is the proposal as written.
 
 ### Step 3. A model's own output group
 
+**Built in P4** (`ModelOutput.hpp`/`.cpp`, the three hooks on `EquilibriumModel`
+and `FieldModel`, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both
+specs, and `SystemSolver::{initialiseModelOutput, writeModelTimeslice,
+finaliseModelOutput}`). `manta.OutputGroup` and the Python model's three hooks
+are P8's, per §10.1.
+
 * `ModelOutput`, `manta.OutputGroup`, the three hooks on both models, and the
   name-collision refusal.
-* Tests:
+* Tests, in `Tests/UnitTests/ModelOutputTests.cpp` (7 cases):
   * a C++ fixture writing a `(t, R, Z)` array and a time series, read back
-    against what it wrote at every slice and at the steady label;
-  * a collision with a slot name refused at setup, naming both;
+    against what it wrote at every slice and at the steady label. The array and
+    the series are written to satisfy an identity -- `psi_RZ(t, i, j) =
+    psi_axis(t) + i + 10 j` -- so the readback needs nothing from the physics,
+    and the fixture mesh is 3 x 2 rather than square so that R and Z the wrong
+    way round is a shape error rather than a silent transpose. **Worst cell miss
+    0 at every slice**, on the march, at tier 2, and through
+    `FieldModelEquilibrium`'s forwarding;
+  * a collision with a slot name refused at setup, naming both -- extended to
+    three collisions, since one refusal checked would not distinguish a general
+    rule from a special case: a variable named after a geometry slot, a
+    dimension named `x`, an attribute named `label`;
   * an `OutputGroup` held past its call raises;
-  * a Python model doing the same (`test_model_output.py`).
+  * a Python model doing the same (`test_model_output.py`) -- **P8**;
+  * added: the control, `a_model_that_declares_no_output_is_asked_for_nothing`,
+    which is `writesOutput`'s whole argument -- no hook call *and*
+    `getOutputEquilibriumSolves() == 0` on a `WriteGeometry = false` run; and
+    `the_model_s_own_output_is_not_in_the_restart_file`, which §10.4 requires
+    and which the shared `initialiseFieldOutput` would otherwise have given
+    away for free.
 * Does not cover: netCDF limits on the model's dimension sizes.
 
 ### Step 4. Declared case outputs
+
+**4a built in P3** (profiles) and **4b' built in P6** (totals, and the
+basis-node widening). What each hook is handed, and how the two kinds are
+gated, is §10.11; the Python halves are P8's.
 
 * `SystemSpec::outputs`, `ComputeOutputs`, `ComputeOutputTotals`, the
   `Output` / `OutputTotals` plan sites, `outputSlice()` and the batched
@@ -1006,13 +1036,40 @@ What follows is the proposal as written.
 
 ### Step 5. The initial state with geometry
 
-* `InitialProfilesAt`, `InitialEquilibrium`, the profiles overload of
-  `InitialFieldValue`, `InitialState`, and the geometry overload of
-  `InitialScalarValue`.
+**5a built in P5**: `TransportSystem::{InitialProfilesAt, InitialState,
+InitialScalarValueFromState}`, `SystemSpec::initialStateReadsGeometry`,
+`EquilibriumModel::InitialEquilibrium`, `FieldModel::InitialFieldFromProfiles`,
+`FieldModelEquilibrium`'s forwarding, `InitialProfiles` and the optional
+`Derivative` block in `State.hpp`, `DGSoln::{AssignUFromNodes, AssignQFromNodes,
+AssignAuxFromNodes, AssignQFromU}`, `SystemSolver::{basisNodesOf,
+setInitialStateFromGeometry, initialGeometryAt, initialStateChange}`,
+`GeometryCadence::OncePerRun`, `EvaluationKind::InitialState`, and the
+`InitialGeometryIterations` key.
+
+**5b built in P5b**: `EquilibriumModel::ReadRestart`,
+`FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`,
+`FieldModelEquilibrium`'s forwarding of both halves,
+`SystemSolver::{setRestartPath, readModelRestart, modelRestartPath,
+haveEquilibriumAt}`, `SolverConfig`'s `restartFileFor`, and the gate split.
+`Tests/UnitTests/ModelRestartTests.cpp`, 10 cases.
+
+The trampolines, the bindings, the `.pyi` and the `__init__.py` re-export --
+for all four restart hooks and for 5a's three initial-state hooks -- are P8's,
+per §10.1. **That chain is named here because its failure is silent**: a Python
+model whose hook is never reached looks exactly like one with nothing to save,
+which is how `meq.manta`'s `writes_restart` took three attempts. P8's checklist
+must assert the hook *fires*, not merely that the name binds.
+
+* `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`,
+  `InitialState`, and `InitialScalarValueFromState`. **None of the last three is
+  an overload of the hook it sits beside** -- see §10.9.
 * The cache warm-start seed, the second `updateBoundaryConditions` once `y` is
   formed, the derived `q0`, the plan sites (`OncePerRun`, basis nodes), the
   info line measuring `eq0` against `Solve(u0)`, the trampolines, and
-  `manta.jax`.
+  `manta.jax`. The second `updateBoundaryConditions` arrived in P2 and needed
+  nothing here: it sits below the whole branch. The "info line" is
+  `std::println`, not `logmsg<LOG_LEVEL::INFO>`, which a Release build compiles
+  out -- see §10.9.
 * **The opt-in Picard loop** (§8 Q4): the spec flag a case sets to state its
   profiles instead of its contents, `InitialGeometryIterations`, the convergence
   and no-contraction tests in the run's WRMS norm, the warning path, the
@@ -1026,6 +1083,20 @@ What follows is the proposal as written.
   that the save is unconditional while the equilibrium-at-the-restart-state cost
   stays gated. The Python chain -- trampoline, binding, `.pyi`,
   `__init__.py` -- is named here because its failure is silent.
+  * **Built as written, with one refinement the ruling implies but does not
+    spell out.** "The save may be unconditional" is true only where the save is
+    free, which is a field model always and an equilibrium model whenever a
+    cache is already at `(y, tret)`. Where it is not free the gate is exactly
+    where it was. So the flag now gates `outputEquilibriumAt`'s *solve* and
+    nothing else, and `haveEquilibriumAt` -- `outputEquilibriumAt`'s own cache
+    test, lifted out -- is how the writer asks whether it would take one.
+  * The **read is gated by nothing** beyond the file existing, on the same
+    reasoning taken one step further: reading costs no solve at all, so there
+    is nothing for a flag to protect, and a flag in front of a free hook is a
+    flag that gets forgotten.
+  * `FieldModelEquilibrium::ReadRestart` returns null, and that is not a gap:
+    psi is the wrapped model's at tier 0 and comes back through the model's own
+    `InitialFieldValue`. See §10.10.
 * Tests:
   * `the_initial_state_is_formed_on_the_initial_equilibrium`. A fixture model
     whose `InitialEquilibrium` from a profile `p(x)` gives `V'(x)` in closed
@@ -1042,6 +1113,14 @@ What follows is the proposal as written.
     `psi` rather than asserting it is zero.
   * `the_initial_state_is_listed_in_the_plan` (the `EvaluationPlanTests.cpp`
     matrix).
+  * **All of the above are in `Tests/UnitTests/InitialGeometryTests.cpp`** (12
+    cases), with four the plan did not name:
+    `a_case_with_no_geometry_source_still_forms_its_state_from_the_hook` (the
+    empty-geometry contract), `the_picard_passes_are_an_upper_bound_and_the_loop_stops_early`,
+    `a_picard_loop_that_is_not_contracting_stops_and_warns`, and
+    `a_steady_solve_takes_no_initial_geometry_passes`. The tier-2 case covers
+    the differential `psi` only; the algebraic one needs a full `IDACalcIC` run
+    and is 5b's.
   * Python and `manta.jax`: the same closed form, and `Derivative = None` gives
     the cellwise derivative of `u0`.
 * Does not cover: how far `Solve(u0)` lands from `eq0` on a real model. It is
@@ -1090,9 +1169,11 @@ What follows is the proposal as written.
 
 ### Step 7. Neumann and Mixed data with geometry at tiers 1 and 2
 
-> **Superseded by `BOUNDARY-CONDITIONS-PLAN.md` D7.** That plan's step 6 does
-> this work, on its own general-boundary primitive rather than on this one.
-> Steps 6 and 8 here are unchanged by it.
+> **Built in P7, and superseded in its framing by `BOUNDARY-CONDITIONS-PLAN.md`
+> D7.** That plan's step 6 is the work that was done, on its own
+> general-boundary primitive rather than on this one; steps 6 and 8 here are
+> unchanged by it. §10.12 records what it took and the two things this section
+> got wrong.
 
 
 * A trace-row coupling block, carried through the condensation and every
@@ -1541,7 +1622,27 @@ have nothing to do with its own change.
    flux row. Depends on P2, and is the only change in either plan that breaks
    `solveTransportAdjoint`'s stated invariant that the trace rows' right-hand
    side is identically zero -- so it goes alone and re-states that contract.
+
+   > **Built. The last sentence was wrong**, and the contract is re-stated to
+   > say why rather than to weaken it: `A1` is a *column* block of the forward
+   > Jacobian, so its transpose carries the adjoint lambdas out of that solve
+   > and never into its right-hand side. §10.12.
 8. **P8, the Python halves of everything**, and one `stubs-update`.
+
+   > **Split into three, one per lane, built in this order.** The reason P8 is
+   > one item above is the `.pyi` conflict, and that is a hazard between
+   > *concurrent* branches only: three PRs in sequence each end with their own
+   > `stubs-update` and never meet. Against that, one PR carrying the boundary
+   > data, the outputs, the model's output group and the initial state would be
+   > four unrelated surfaces in one review, each with its own RED.
+   >
+   > * **P8a, the boundary half** (steps 6 + 7). Built.
+   > * **P8b, the output half** (steps 3, 4a and 4b'): `manta.Output`,
+   >   `OutputKind`, `ComputeOutputs`, `ComputeOutputTotals`,
+   >   `manta.OutputGroup` and the model's three output hooks.
+   > * **P8c, the initial-state half** (steps 5a + 5b): `InitialProfiles`,
+   >   `InitialState`, `InitialEquilibrium`, `InitialFieldFromProfiles`,
+   >   `InitialScalarValueFromState`, and `ReadRestart`.
 
 **Concurrency is two sustained, three at the peak**, and the ceiling is not code
 overlap:
@@ -1759,6 +1860,288 @@ the scalar one is made. Lifting it is a real transposition -- an extended
 adjoint coupling variable with `applyCT`/`applyLT` over the appended points --
 and it would lift the scalar refusal with it, since both want the same thing.
 That is one piece of work, not two, and it belongs to neither P2 nor P7.
+
+### 10.8 `addVariable` has no `timeDependent` argument
+
+§4.1 gave it one, beside a `dims` list whose comment said "`t` and `x` are the
+run's own" and whose worked MEQ call is `add_variable("psi_RZ", ["t", "R",
+"Z"])`. Those are two spellings of one fact, and they disagree: with `t` in
+`dims` the flag carries no information, and without it the flag would have to
+be authoritative and the MEQ call is wrong.
+
+**`dims` wins and the flag is dropped.** It is the one that already has to be
+right -- the dimension list is what netCDF is given -- and a variable's time
+dependence is exactly "does it carry `t`". Two spellings of one fact is the
+shape of defect this tree keeps meeting (`getDoF()`'s three copies,
+`outputGridFor`'s three), and the usual remedy of checking one against the other
+does not apply here: a new API need not grow a redundant argument just so that
+it can be validated against itself. `put` already says which slice is being
+written, and the writer refuses a time index on a variable without `t` and
+demands one on a variable with it.
+
+One rule follows and is enforced: `t` may appear only first, because netCDF
+grows only the unlimited dimension and only in first position. Left to netCDF
+that is an `NcBadDim` at the first `put`, long after the declaration that is
+wrong.
+
+**P8 binds it without `time_dependent`.** §4.2's signature is superseded here.
+
+### 10.9 Three hooks that could not be overloads, and a log level that could not be INFO
+
+Three findings from building 5a, each of which cost a build and none of which
+the design could have predicted from reading the code.
+
+**`-Woverloaded-virtual` forbids the natural spelling.** The design gives
+`InitialScalarValue` and `InitialFieldValue` a second form taking the geometry
+(§4.1), which reads as an overload and was written as one. It does not compile:
+a derived class that overrides only one of two virtual overloads *hides* the
+other, and this build makes that warning an error. For `InitialScalarValue`
+that is **every case with a global scalar**, and for `InitialFieldValue` every
+field model. The first failure was not even in a case -- it was pybind11's
+`.def("InitialScalarValue", &TransportSystem::InitialScalarValue)`, reporting
+`op_enable_if_hook is not a member of char[19]`, which names neither the
+overload nor the ambiguity.
+
+So the two new hooks are `InitialScalarValueFromState` and
+`InitialFieldFromProfiles`, and `InitialState` likewise sits beside
+`InitialValue` rather than overloading it. P8 binds these names.
+
+**`logmsg<LOG_LEVEL::INFO>` is compiled out of a Release build.**
+`Logging.hpp` sets `max_log_level` to `WARNING` unless `DEBUG` or `VERBOSE` is
+defined, and `logmsg` tests it with `if constexpr`. §8 Q4 asks for the
+`Solve(u0)`-against-`eq0` gap as "one info line"; an INFO line is invisible in
+every build a user runs, so the measurement would have existed only in the
+source. It is `std::println`, like the run summary's own lines
+(`Solver.cpp`'s `Equilibrium mesh adapts`). The per-pass lines are `std::println`
+too and print only on a run that asked for passes; the non-contraction warning
+stays `WARNING`, which is compiled in.
+
+**The no-contraction test needs slack.** §8 Q4 says to stop "when the ratio of
+successive increments reaches 1". The increments are measured in the run's error
+weights, `1/(rtol |u| + atol)`, which is *relative* -- so for a map diverging
+geometrically with multiplier `b`, the ratio tends to `(b-1)/b` from one side
+and the test is then decided by round-off. A fixture with `b = 1.5` ran its full
+budget of 12 passes under a bare `>=`. The test is `change >= 0.9 *
+previousChange`, which stops it at 5; a loop contracting by less than a tenth a
+pass would in any case exhaust its budget without reaching tolerance, which is
+the waste the check exists to catch.
+
+### 10.10 Naming the restart file, and where the reader goes
+
+Two things from building 5b, neither of which the design records.
+
+**The run's restart filename had three spellings and the model's had one.**
+`<OutputFilename>.restart.nc`-or-`RestartFile` was open-coded in `MaNTA.cpp` and
+`PyRunner.cpp`, and `writeModelRestart` built `<baseName>.restart.<name>.nc`
+from a base that is `inputFilePath.filename()` -- which is `OutputFilename`, so
+the two agreed only by coincidence and only when `RestartFile` was unset. A
+reader that spelled it for itself would have found nothing whenever a run was
+restarted from a named file, and nothing would have failed: the model would
+simply cold-start, which is what it did before the reader existed. So
+`restartFileFor` names the run's restart file once and `modelRestartPath` names
+the model's once, from whichever file the run was actually loaded from.
+
+**The reader goes above `ApplyDirichletBCs` in the restart branch.** The seed
+must be in `equilibriumCache` before anything evaluates physics at the restored
+state, because the first `Solve` is the one that gets the warm start -- and on
+the projection path that first `Solve` is taken by `assignSigmaFromFlux` a few
+lines below. This is the same ordering constraint 5a's measurement has, from
+the other end.
+
+**`FieldModelEquilibrium::ReadRestart` returns null.** At tier 0 psi is the
+wrapped model's alone -- MaNTA's own restart file does not carry it, since it is
+not a solver unknown -- and `FieldModelEquilibrium` does not own the file the
+model just read, so it cannot build a `FieldModelState` from it. What it can do
+is let the model restore itself; the psi then comes back through the model's own
+`InitialFieldValue`, which `Solve` asks for when it has no warm start. A return
+value here would require this class to agree with the model about the file's
+contents, which is the coupling these hooks exist to avoid.
+
+### 10.11 What a total is handed, and what gates it
+
+Two things D4 leaves open, settled in P6 and written down because neither is
+recoverable from the code without the argument.
+
+* **A total is handed `ScalarG`'s state, not the output state.** D4 spells out
+  the profile's state -- `u*` under the superconvergent scheme, the
+  `NonNegative` clamp applied -- and says of a total only that the signature is
+  `ScalarG`'s, "so an integral uses the run's own quadrature weights". That
+  settles the weights and not the state, and the two cannot be chosen
+  independently: the weights belong to the degree-*k* basis, so
+  `weights.dot(u)` is the exact integral of the discrete solution, while `u*`
+  is degree *k+1* and the same rule integrates its degree-*k* interpolant --
+  a quadrature of nothing in particular. The clamp goes the same way: `ScalarG`
+  is handed unclamped values and a case that writes one quantity as a scalar
+  constraint and as a total should get one number, not two.
+
+  So `totalStatesAt` is `Y.evalOnNodes()` with geometry, and the geometry *is*
+  a write's: `geometryForOutput`, off the output equilibrium, because that is
+  the state being written and it is what the `AtOutput` site announces.
+  `a_total_is_handed_the_nodal_state_not_the_output_state` pins it directly --
+  the handed `u` equals `yJac.u(0)(x)` at every basis node under the
+  superconvergent scheme, with the gap between `u` and `u*` asserted first so
+  the check cannot pass vacuously.
+
+* **A total is gated on `WriteOutput` and not on `OutputPoints`.** A profile
+  needs a grid to be written on and a total does not: it is a time series on
+  `(t)` alone, read off the basis nodes. So the two kinds are gated differently
+  in both plans and in both writers, and a run with `OutputPoints = 1` -- which
+  makes no grid at all, the pre-existing edge the output path carries -- writes
+  its totals and no profiles. The group is not created when there is nothing to
+  put in it, so a case with profiles only and no grid still writes no group.
+
+One cost is worth recording. `geometryForOutput` caches one state, keyed on the
+points as well, so asking for the basis nodes after the output grid displaces
+it: **one extra `OutputGeometry` call per written slice**. Both writers take
+the totals last, after everything that reads the grid, which makes it one per
+slice rather than one per writer. Asking for the union of the two sets in one
+call would remove it and is not open to us: the two plans announce two sets,
+and a model that refuses what it was not promised would refuse the union.
+
+**Two defects found while building this, both fixed here and neither caused by
+it.**
+
+* **`WriteRestartFile` kept a second copy of the output-grid arithmetic**, and
+  the two copies agreed for every `nOut` but one. At `nOut == 1` the formula
+  `i * (b - a) / (nOut - 1)` is `0 / 0`, so every point came out NaN and the
+  first profile write threw `Evaluation outside of grid`, while `outputGridFor`
+  returns an empty grid for the same input. **A run configured with a single
+  output point died at its restart write**, with a message about the solution
+  rather than about the grid. This is exactly the trap the geometry plan's own
+  `AtOutput` comment says is already avoided -- "the slice file and the restart
+  file build from `nOut` with the same formula, so one set, not two" -- and it
+  was true only away from the edge. Both callers take the points from
+  `outputGridFor` now, and `WriteRestartFile` checks its `nOut` argument against
+  the member as `initialiseNetCDF` does. For every `nOut > 1` the arithmetic is
+  unchanged character for character, so no written byte moves; `cmp` holds that.
+
+  It surfaced because a total needs no output grid, which made `OutputPoints =
+  1` a configuration worth a test for the first time
+  (`a_total_is_written_for_a_run_with_no_output_grid`).
+
+* **`docs/dev/configuration.md` had the flux sign backwards**, saying the state
+  a declared output is handed carries `State::sigma` as "the *physical* flux
+  rather than the stored negated one". That contradicts `outputStatesAt`'s own
+  comment and `an_output_reads_the_flux_with_the_sign_every_hook_does`, which
+  asserts `stored == -flux`. The code is right and the sentence was wrong.
+
+### 10.12 What the trace block cost, and two things step 7 had wrong
+
+Step 7 and §10.1 between them made three claims about this work. One held, two
+did not, and both failures are the kind that is invisible once the code is
+written -- so they are recorded here rather than left for the next reader to
+re-derive.
+
+**Held: a trace-row block is new structure in the coupled Jacobian.** `A1` is
+`(3 nVars + nAux)(k+1)` rows per cell and a trace unknown is in none of them,
+so the block is a member of its own at each tier: `A1_trace`, two
+`(nVars, nField)` blocks, and `ReducedBlocks::boundaryTraceAg`, two
+`(nVars, nGeom)`. Forward they go in through `scatterA1Column` and
+`subtractA1Times` at tier 2 and through `reducedCouplingOperator`'s
+`subtractRows` at tier 1 -- the three places a coupling increment already met a
+full-length vector, so no solve changed shape. `solveHDGJac` already took a
+right-hand side in the trace rows (`F = g4`), which is why the forward half
+needed nothing else at all.
+
+**Wrong (1): "the transposition arrives free".** That is what step 8 found for
+the Dirichlet term and the reason it shipped in P2's PR, and it does not carry
+over. `assembleAdjointOperator` transposes `A1_cellwise` cell by cell; a trace
+unknown lives on a face *between* two cells and so has no cellwise block to be
+transposed along with. `A1_trace_transpose` is built explicitly beside it,
+`applyA1TraceTranspose` pairs it with the adjoint lambdas, and
+`AdjointCouplingOperator::applyCT` had to take those lambdas -- a signature
+change at five call sites, each of which already had the lambda in scope
+because `solveTransportAdjoint` returns it. The general lesson is narrower than
+"transposition is free": **it is free for a block that lives where an existing
+transposed block lives, and for no other.**
+
+**Wrong (2): this breaks `solveTransportAdjoint`'s right-hand-side contract.**
+It does not, and the contract now says why. That contract is that the trace
+rows' *right-hand side* is identically zero, which holds because the objective
+has no trace dependence and neither has `A2`. `A1` is `d(transport residual)/
+d(psi)`: a **column** block of the forward Jacobian. Its transpose therefore
+reads the adjoint lambdas *out of* the solve and writes into the field rows; it
+puts nothing into the right-hand side going in. The prediction confused a
+column block with a row block, which is exactly the confusion the declaration's
+comment now forestalls. What would break the contract is a trace dependence in
+`A2`, and `transposeFieldCoupling` still *checks* for that rather than assuming
+it away.
+
+**And one thing neither section saw: it is not only Neumann and Mixed.** A
+*linear* general row -- `BoundaryKind::TraceRow` or `FluxRow` given by
+coefficients -- takes its datum from the same `boundaryDatum` a Mixed end's
+comes from (`SystemSolver::boundaryRows`), so it reads the geometry by exactly
+the same route and would have had exactly the same missing block. Narrowing the
+refusal to "general ends" instead of retiring it would have left that hole with
+a message that said the opposite. The signs are `boundaryRowDp`'s, for the same
+four kinds: `+1` at the lower face and `-1` at the upper for Neumann, Mixed and
+`FluxRow`, and `-1` at both for `TraceRow`.
+
+A row the `BoundaryRows` **hook** supplies is the one case left out, and not by
+refusal: `boundaryFaceState` builds its `State` with `ngeom = 0`, so it has no
+geometry to read in the first place. Giving it one is
+`BOUNDARY-CONDITIONS-PLAN.md` step 6's other half -- a geometry block on
+`BoundaryRowJacobian` -- and is not done here.
+
+**What it costs.** Nothing for a case that does not declare
+`boundaryReadsGeometry`, and nothing for one whose ends are all Dirichlet: both
+blocks stay empty, every apply returns at its first line, and `cmp` holds over
+the whole regression tree. For a case that does declare it with a trace-row
+end, one `(nVars, nGeom)` by `(nGeom, nField)` product per face per Jacobian
+build, beside a `dGeometry_dpsi` call the Dirichlet half was making already --
+the two kinds share one call per face, because it is one geometry at one point
+and only the rows that read it differ.
+
+**The refusal that is left** is tier 1's adjoint, unchanged and for its own
+reason: that tier's transposed coupling variable is the geometry at the physics
+nodes cell by cell, and the two faces are not among them. §10.7 has it. Tier
+2's adjoint carries both halves and is checked against a transposed finite
+difference at each.
+
+### 10.13 What the Python half found: a datum assembled before psi
+
+P8a is the first thing in either plan to run a geometry-reading boundary datum
+against a **real** field model, and it failed on the first try, in the C++ that
+shipped with P2 and passed every check P2 ran:
+
+```
+RuntimeError: ThetaPinchEquilibrium: V' = 0.000000 at x = 0.000000,
+and no equilibrium has a non-positive V'
+```
+
+`setInitialConditions` opened with `updateBoundaryConditions(t0)` -- which
+assembles `RF_cellwise` and `L_global`, and therefore evaluates every boundary
+datum -- and seeded `psi` from `InitialFieldValue` **four lines later**. So the
+first datum of the run was handed the geometry of a zero field. P2 knew that
+much: it put a second, guarded `updateBoundaryConditions(y, t0)` at the bottom
+of the same function, with a comment saying the first set of numbers is
+overwritten before anything reads them.
+
+**That reasoning holds for the numbers and not for the call.** A real
+equilibrium model does not *return* the geometry of a zero field; it refuses
+it, because its metric divides by something the field sets. The call never came
+back, so there was nothing to overwrite. Nothing in the tree caught it: no C++
+case declares `boundaryReadsGeometry`, and the unit tests' models are closed
+forms that are perfectly happy at `psi = 0`.
+
+The fix is ordering, not arithmetic. The opening assembly is skipped for a case
+that declares the flag, and `assembleInitialBoundaryData` runs it on each path
+at the point where `psi` is final -- after `InitialFieldValue` and after
+`setInitialStateFromGeometry`'s Picard passes on the cold path, after the
+restart's copy or transfer on the other -- and in both cases before
+`ApplyDirichletBCs`, which is the only reader of a boundary datum in between.
+The guarded assembly at the bottom stays, for the one path where the two
+differ: a restart at another degree rebuilds sigma and the trace between them.
+
+Two things worth carrying forward from it.
+
+* **A toy model is not a model.** Every test of this feature before P8a used a
+  geometry that is a closed form of `x` and never refuses anything, which is
+  exactly the property a real one does not have. The refusal is the interesting
+  behaviour, and it was on the other side of a boundary no test crossed.
+* **"It is overwritten before anything reads it" is an argument about values.**
+  It says nothing about whether the write itself is allowed to happen, and a
+  hook that can refuse turns the two into different questions.
 
 ### 10.6 Still open
 

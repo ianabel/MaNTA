@@ -11,6 +11,10 @@
 
 #include <memory>
 
+// By reference only, in the three output hooks below: a model header has no
+// business pulling netCDF into every translation unit that includes it.
+class ModelOutput;
+
 /*
     A magnetic-field model: a set of unknowns `psi` carried in the IDA vector,
     an algebraic (or differential) residual constraining them, and a geometry
@@ -123,6 +127,74 @@ public:
 
     /// The starting guess for psi. Arrives zeroed.
     virtual void InitialFieldValue(VectorRef out) = 0;
+
+    // ---- The model's own restart data ------------------------------------
+    //
+    /// Whatever the model needs to resume that is not in `psi`: a mesh, an
+    /// iterate, an open session (GEOMETRY-IO-PLAN.md 8 Q3).
+    ///
+    /// `psi` itself is **not** what these are for. At tier 2 it is a solver
+    /// unknown and travels in MaNTA's own restart file like any other degree
+    /// of freedom; it is handed here only as context, so a model can check the
+    /// file against the state it is being resumed at. At tier 0, behind
+    /// `FieldModelEquilibrium`, psi is the model's alone and is the obvious
+    /// thing to put in the file -- and the way it comes back is that a model
+    /// which restored it returns it from `InitialFieldValue`, which
+    /// `FieldModelEquilibrium::Solve` asks for when it has no warm start.
+    ///
+    /// `path` is `<the run's restart file, minus .nc>.<name>.nc`, `<name>`
+    /// being the spec's name lowercased -- the same file on both halves.
+    ///
+    /// The write is gated by `FieldModelSpec::writesRestart`; the read is
+    /// called whenever the file exists and is gated by nothing, because
+    /// reading costs nothing and a flag in front of a free hook is a flag that
+    /// gets forgotten. Both default to doing nothing, and a model with no
+    /// state to carry should leave them that way: an empty file is worse than
+    /// no file, because the reader would find it and read it as authoritative.
+    ///
+    /// Throwing from either is not fatal: the run reports it and carries on,
+    /// cold.
+    virtual void WriteRestart(Vector const & /*psi*/, std::string const & /*path*/) {}
+    virtual void ReadRestart(Vector const & /*psi*/, std::string const & /*path*/) {}
+
+    /// The same, given the case's physical profiles at the basis nodes
+    /// (GEOMETRY-IO-PLAN.md D5, stage 2). `weights` integrates a nodal function
+    /// over the domain, as FieldResidual's does.
+    ///
+    /// The default forwards to the hook above, so a model that knows nothing of
+    /// profiles is untouched. A model that implements this is how psi0 -- and
+    /// so the geometry the case's initial state is formed on -- becomes good:
+    /// section 1.3's mismatch is exactly the size of psi0's error, and it is
+    /// zero for a differential psi and IDACalcIC's correction for an algebraic
+    /// one.
+    ///
+    /// It must be a function of its arguments, for InitialEquilibrium's reason.
+    ///
+    /// **Not an overload of InitialFieldValue**, deliberately: a model that
+    /// overrode only the hook above would then hide this one, which
+    /// -Woverloaded-virtual makes a hard error in this build. A distinct name
+    /// costs a longer line and nothing else.
+    virtual void InitialFieldFromProfiles(VectorRef out, InitialProfiles const & /*profiles*/,
+                                          std::vector<Position> const & /*points*/,
+                                          Vector const & /*weights*/, Time /*t0*/)
+    {
+        InitialFieldValue(out);
+    }
+
+    // ---- The model's own output -----------------------------------------
+
+    /// Whatever the model wants in its own netCDF group, beside the field DOFs
+    /// and geometry slots MaNTA writes there (GEOMETRY-IO-PLAN.md D3).
+    /// EquilibriumModel's three hooks exactly, with the field unknowns in place
+    /// of the equilibrium: called only when the spec sets `writesOutput`, only
+    /// on the run's output file and never on a restart file, and `out` is valid
+    /// only inside the call.
+    virtual void initialiseOutput(ModelOutput & /*out*/, Vector const & /*psi*/, Time /*t*/) {}
+    virtual void writeOutput(ModelOutput & /*out*/, Vector const & /*psi*/, Time /*t*/,
+                             size_t /*tIndex*/)
+    {
+    }
+    virtual void finaliseOutput(ModelOutput & /*out*/) {}
 
     // ---- The model's own Jacobian solve ---------------------------------
 

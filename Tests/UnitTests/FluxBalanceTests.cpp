@@ -41,6 +41,7 @@ struct CaseOptions
     bool pinnedChannel = false; // the dead channel held at both ends, from a start that is not flat
     bool nonNegative = false;
     bool mirrored = false; // a slab held at x = 0, its flux of 0.05 given at x = 1
+    bool geometricDatum = false; // that flux times the metric there; needs `geometry`
     double exchange = 0.0;    // a second channel heated only by exchange with the first
 };
 
@@ -66,6 +67,8 @@ SystemSpec specFor(CaseOptions const &o)
         s.aux = {{"w", "", ""}};
     if (o.geometry)
         s.readsGeometry = true;
+    if (o.geometricDatum)
+        s.boundaryReadsGeometry = true;
     return s;
 }
 
@@ -80,6 +83,17 @@ public:
     }
     // d multiplies the stored sigma, minus the flux.
     Value UpperBoundary(Index, Time) const override { return o.mirrored ? -0.05 : 0.2; }
+
+    Value BoundaryValue(Index i, BoundarySide side, Time t, GeometryView g) const override
+    {
+        const Value c = side == BoundarySide::Lower ? LowerBoundary(i, t) : UpperBoundary(i, t);
+        return o.geometricDatum && side == BoundarySide::Upper ? c * g(0) : c;
+    }
+    void dBoundaryValue_dGeometry(Index i, BoundarySide side, VectorRef out, Time t, GeometryView) const override
+    {
+        if (o.geometricDatum && side == BoundarySide::Upper)
+            out(0) = UpperBoundary(i, t);
+    }
 
     // A Dirichlet lower end is not an axis: a slab, whose flux does not vanish.
     double metric(const State &s) const { return o.geometry ? s.geom()(0) : 1.0; }
@@ -481,6 +495,28 @@ BOOST_AUTO_TEST_CASE(the_upper_end_anchors_and_every_test_measures)
         BOOST_TEST(b.needed(0, 0) == 0.05 + inside, boost::test_tools::tolerance(1e-4));
         BOOST_TEST(b.model(0, 0) == b.needed(0, 0), boost::test_tools::tolerance(0.05));
     }
+}
+
+// An anchoring datum may read the geometry, which the solver keeps for the state
+// it last filled the boundary data at. The balance must not take another's.
+BOOST_AUTO_TEST_CASE(an_anchor_that_reads_the_geometry_reads_it_at_its_own_state)
+{
+    Run run({.problem = {.geometry = true, .mirrored = true, .geometricDatum = true}});
+    run.solve();
+    BOOST_REQUIRE((run.sys->lastSteadyOutcome() == SystemSolver::SteadyOutcome::Converged));
+    const auto b = run.balance();
+    BOOST_REQUIRE(b.valid);
+    const double given = b.needed(0, b.needed.cols() - 1);
+    BOOST_TEST(b.model(0, b.model.cols() - 1) == given, boost::test_tools::tolerance(0.05));
+
+    N_VScale(3.0, run.sys->Y, run.sys->nlsU);
+    const DGSoln other(1, run.grid, 3, N_VGetArrayPointer(run.sys->nlsU), 0, 0, 0);
+    run.sys->fluxBalanceAt(run.sys->Y, 0.0); // whose sources are kept, so the next evaluates no residual
+    const double own = 0.05 * (1.0 + run.model->lastMean);
+    run.sys->updateBoundaryConditions(other, 0.0);
+    const auto again = run.sys->fluxBalanceAt(run.sys->Y, 0.0);
+    BOOST_TEST(again.needed(0, again.needed.cols() - 1) == own, boost::test_tools::tolerance(1e-12));
+    BOOST_TEST(given == own, boost::test_tools::tolerance(1e-6));
 }
 
 BOOST_AUTO_TEST_CASE(the_measure_costs_one_face_sweep)

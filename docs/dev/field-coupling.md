@@ -342,19 +342,54 @@ the tail -- and the term gets `ReducedBlocks::boundaryAg`, applied into the cell
 that owns each face. `GeometryDerivatives::Differenced` differences
 `BoundaryValue` itself, two faces rather than a batch over the grid.
 
-Two refusals, each made at `initialize()` and again at
-`assembleAdjointOperator`, as the scalar one is. **A Neumann, Mixed or general
-end is refused wherever the geometry is coupled**: that datum is the trace
-row's, and the coupled blocks have no trace rows at all. Tier 0 holds the
-geometry fixed, so all three kinds stay allowed there. **Tier 1's adjoint is
+**A datum on any other kind of end goes to that face's trace row instead**, and
+has a block of its own there: `A1_trace` at tier 2 and
+`ReducedBlocks::boundaryTraceAg` at tier 1, each two `(nVars, nGeom)` or
+`(nVars, nField)` blocks, lower face first. `assembleBoundaryData` writes
+`-c` into `L_global` at the lower face and `+c` at the upper and the residual
+subtracts it, so `d(row)/dc` is `+1` below and `-1` above -- `boundaryRowDp`'s
+signs, for the same four kinds. Those blocks are **entirely** this feature:
+nothing else in either tier writes a trace row at all, which makes zeroing them
+an exact control rather than an approximate one.
+
+**It is not only Neumann and Mixed.** A *linear* general row -- `TraceRow` or
+`FluxRow` with coefficients -- takes its datum from the same `boundaryDatum`
+that a Mixed end's comes from, so it reads the geometry by the same route and
+gets the same block, with `-1` at both ends for a trace row and the flux row's
+`-n` otherwise. A general row the `BoundaryRows` hook supplies has no datum and
+cannot read the geometry at all: `boundaryFaceState` builds its `State` with no
+geometry slots. **Covering every datum that `BoundaryValue` reaches is what
+retires the refusal rather than narrowing it.**
+
+The two faces go into tier 1's `couplingPoints` **once**, for both halves of
+the data: it is one geometry per face, and a case with a Dirichlet lower end
+and a Neumann upper one reads each face in one of the two blocks.
+
+One refusal is left, made at `initialize()` and again at
+`assembleAdjointOperator` as the scalar one is. **Tier 1's adjoint is
 refused**: its transposed coupling variable is the geometry at the physics nodes
 cell by cell, with no place for the two faces, so the gradient would drop the
-boundary's share with `G` exact. **Tier 2's adjoint is not**, and nothing was
-written for it: `assembleAdjointOperator` rebuilds `A1` from the forward blocks
-and transposes wholesale, so putting the term in `A1` is what makes the
-transposition arrive. `BoundaryGeometryTests.cpp` checks that it did, against a
-finite difference of the coupled residual transposed, with the datum's rows
-dropped from the record as the control (9.6e-10 against 2.31).
+boundary's share with `G` exact. **Tier 2's adjoint is not.** The cell half of
+it arrived free -- `assembleAdjointOperator` rebuilds `A1` from the forward
+blocks and transposes wholesale -- but **the trace half did not, and the
+difference is structural**: a trace unknown lives on a face *between* two
+cells, so it has no cellwise block to be transposed along with. `A1_trace` is
+transposed explicitly in `transposeFieldCoupling`, `applyA1TraceTranspose`
+pairs it with the adjoint lambdas, and `AdjointCouplingOperator::applyCT` takes
+those lambdas for it. `BoundaryGeometryTests.cpp` checks both halves against a
+finite difference of the coupled residual transposed, with the relevant rows
+dropped from the record as the control (9.6e-10 against 2.31 for the cell half;
+8.7e-11 against 1.6e14 for the trace half -- the transposed operator is close
+to singular without it, which is what a missing trace row does).
+
+**This does not weaken `solveTransportAdjoint`'s contract**, and the plan that
+asked for the work predicted that it would. That contract is that the trace
+rows' *right-hand side* is identically zero. `A1` is `d(transport residual)/
+d(psi)`: a **column** block of the forward Jacobian, so its transpose carries
+the adjoint lambdas *out of* that solve and into the field rows and never puts
+anything into the right-hand side going in. What would break the contract is a
+trace dependence in `A2` or in the objective, and neither has one --
+`transposeFieldCoupling` still checks `A2` for it rather than assuming.
 
 The whole problem has a closed form there: `sigma_hat = q`, `S = 0` and
 `psi = Int u dx` close on `psi = 1 + t`, `u(x) = (1+t)(1 + psi - 2 psi x)`,
@@ -362,6 +397,13 @@ which is *linear* and so exactly in the discrete space. The residual on it is
 1.8e-15 at every tier and 1.26 with a datum that ignores the geometry. That is
 deliberately not a convergence study: **a boundary datum wrong by a constant
 converges beautifully to the wrong function**, so a rate alone would not see it.
+
+Each trace-row kind has a closed form of its own, by the same construction and
+for the same reason. A Neumann upper end closes on `psi = 3`, `u = 4 - 2x`; a
+`Mixed(1, 1/2, 0)` one on `psi = 3/2`, `u = 5/2 - 2x`. Both leave 4e-15 at
+every tier, and 3.77 with a geometry-free datum. The coupled Jacobian's trace
+block is then checked against a finite difference of the residual: 1.4e-10 at
+tier 2 and 1.7e-10 at tier 1, against 0.13 and 0.068 with the block zeroed.
 
 **A model that moves its own mesh** (MEQ's AS-4). `EquilibriumModel::Adapt`
 and `EquilibriumModel::WriteRestart` are optional, and a model overriding
@@ -416,6 +458,131 @@ flag every tier-0 run paid an extra equilibrium solve to build a restart the
 default `WriteRestart` discarded;
 `write_geometry_off_asks_nothing_for_output` is what caught it.
 
+**`EquilibriumSpec::writesOutput` and `FieldModelSpec::writesOutput` are the
+same bargain, for the model's own output group.** `initialiseModelOutput` hands
+a tier-0 model the equilibrium at the written state, through the same
+`outputEquilibriumAt` -- so without the flag a `WriteGeometry = false` run with
+no hooks overridden would pay an equilibrium solve to find out there was
+nothing to write. `model_output_tests/a_model_that_declares_no_output_is_asked_for_nothing`
+checks both halves: no hook call, and `getOutputEquilibriumSolves() == 0`.
+
+The flag is on both specs although it buys nothing on `FieldModelSpec` -- psi is
+in the solution vector, so a field model's hooks cost nothing to call. Two specs
+read by the same authors, one of which had the rule, is a rule learnt once and
+then not applied. `FieldModelEquilibrium` carries it across from the field
+model's spec, or a model run at tier 0 would stop writing its group with
+nothing said.
+
+**`ModelOutput` is held by the solver for the run and valid only inside a
+hook.** The three hooks are bracketed by `ModelOutput::Scope`, and everything on
+the writer throws outside one. It cannot be constructed per call instead: the
+variables declared in `initialiseOutput` are what `writeOutput`'s `put` looks
+up, so the registry has to outlive the first call. That makes it run state, so
+`modelOutputWriter.reset()` goes in `initialize()`'s unconditional part -- the
+`RF_cellwise` rule applied to a handle rather than to data, since the group it
+holds belongs to the previous run's closed file.
+
+**Reserve every declared slot and DOF, not the written ones.** Which slots a run
+writes is `GeometryOutputSlots`, so reserving only those would refuse a model's
+variable name on some runs and accept it on others -- and the one that accepted
+it would then hit `NcNameInUse` from inside `ncGroup.cpp` the moment the config
+changed. `modelOutputReservedNames` asks the spec, not the file.
+
+**The model's group is in the slice file and in neither restart file.**
+`initialiseFieldOutput` is called on both files, and `initialiseModelOutput` is
+deliberately a separate call made only from `initialiseNetCDF`. A restart
+carries what reconstructs MaNTA's state and nothing derived
+(GEOMETRY-IO-PLAN.md 10.4); `the_model_s_own_output_is_not_in_the_restart_file`
+is what says so.
+
+**The model's restart file is named once, in `SystemSolver::modelRestartPath`,
+and the run's restart file is named once, in `restartFileFor`.** The writer and
+the reader are on opposite sides of a run and were written months apart; the
+`<OutputFilename>.restart.nc`-or-`RestartFile` rule had three copies (MaNTA.cpp,
+PyRunner.cpp, and nothing else knew it at all). A reader that spells the
+filename for itself is a reader that quietly stops finding what the writer
+wrote, and nothing fails — the model just cold-starts.
+
+**`readModelRestart` goes above `ApplyDirichletBCs` in the restart branch, not
+below it.** The seed has to be in `equilibriumCache` before anything evaluates
+physics at the restored state, because the first `Solve` is the one that gets
+the warm start — and on the projection path that first `Solve` is taken by
+`assignSigmaFromFlux`, a few lines down.
+
+**`writesRestart` gates the equilibrium solve, not the hook.** What the flag was
+introduced to prevent is `outputEquilibriumAt` solving when neither cache is at
+`(y, tret)` — `write_geometry_off_asks_nothing_for_output` pins that cost. When
+a cache *is* at that state, handing the equilibrium over is free, so the call is
+now made whether or not the flag is set, and the read half is gated by nothing
+beyond the file existing. The failure this fixes is not hypothetical:
+`meq.manta` needing `writes_restart = True` before its hook would fire took
+three attempts to make reachable from Python and failed silently each time
+(GEOMETRY-IO-PLAN.md §8 Q3). `haveEquilibriumAt` is `outputEquilibriumAt`'s own
+test lifted out, so the gate asks the same question the solve would.
+
+**`FieldModelEquilibrium::ReadRestart` returns null on purpose.** At tier 0 psi
+is the wrapped model's alone and this class does not own the file the model just
+read, so it cannot build a `FieldModelState` out of it. The warm start comes
+back through the model's own `InitialFieldValue`, which `Solve` asks for when it
+has no warm start. Returning a state here would need this class to agree with
+the model about the file's contents, which is exactly the coupling the restart
+hooks exist to avoid.
+
+**The three initial-state hooks are not overloads, and that is deliberate.**
+`FieldModel::InitialFieldFromProfiles` sits beside `InitialFieldValue` rather
+than overloading it, and `TransportSystem::InitialScalarValueFromState` beside
+`InitialScalarValue`. Overloaded, a model or case that overrode only the old
+one would *hide* the new one, which `-Woverloaded-virtual` makes a hard error in
+this build — and for `InitialScalarValue` that is every case with a scalar. The
+first attempt did overload them and broke the build in both places, one of them
+inside pybind11's `.def`, where the symptom was `op_enable_if_hook is not a
+member of char[19]`.
+
+**The initial equilibrium is seeded into `equilibriumCache` under an empty
+key.** It is the warm start of the run's first `Solve` and must never be served
+as a cache hit: it is the equilibrium of the case's *profiles*, not of the state
+that was then formed from them. `equilibriumAt` compares the key's length first,
+so an empty key can never match. Serving it would report a wrong geometry as a
+hit, which nothing downstream could tell from a right one.
+
+**The measurement at the end of `setInitialStateFromGeometry` is free, and
+stays free only if nothing writes to the state between it and
+`assignSigmaFromFlux`.** It takes one `Solve` through `equilibriumAt`, whose key
+is the per-cell block of `y` — `[sigma | q | u | aux]`, not lambda. At that
+point sigma is still zero, and `assignSigmaFromFlux` reads the same state
+before it writes sigma, so it hits the cache. Put a write to u, q or aux between
+the two and the run pays for a second equilibrium solve at t0 with nothing to
+show for it.
+
+**It is `std::println`, not `logmsg<LOG_LEVEL::INFO>`.** INFO is compiled out of
+a Release build (`Logging.hpp` branches on `DEBUG`/`VERBOSE`), so an INFO line
+is invisible in every build a user runs. The measurement exists to be read; the
+per-pass lines print only on a run that asked for passes, so a run that did not
+reads exactly as it did before. The non-contraction warning is `WARNING`, which
+is compiled in.
+
+**The no-contraction test is `change >= 0.9 * previousChange`, and the slack is
+load bearing.** The measure is relative — `1/(rtol |u| + atol)` — so for a map
+that is diverging geometrically the *ratio* of successive increments saturates
+at a constant instead of growing, and a bare `>=` is then decided by round-off.
+A fixture with a multiplier of 1.5 ran its full budget of 12 passes under `>=`
+and stops at 5 under `0.9`. A loop contracting by less than a tenth a pass would
+in any case exhaust its budget without reaching tolerance, which is the waste
+the check exists to catch.
+
+**`basisNodesOf` is the one authority on the basis nodes.** `evaluationPlanFor`
+and `geometryPlanFor` had the same seven lines of arithmetic each, and
+`setInitialStateFromGeometry` needs the *same* points bit for bit: a case may
+tabulate on what it was announced and a model may refuse what it was not
+promised. Three spellings of one formula is `getDoF()`'s defect waiting to
+happen; it is now one static function the three call.
+
+**`InitialProjection` is dropped from the plan under
+`initialStateReadsGeometry`**, not left beside the new site. The cold path no
+longer projects, so leaving it in would announce 30 Gauss points a cell that
+nothing visits — and a case that compiles for what it is announced would compile
+for a point set it is never handed.
+
 **The output grid is announced, and `WriteOutput` is the gate, not
 `WriteGeometry`.** `GeometryPlan`'s `AtOutput` site lists the output points, and
 the condition on it is `writeOutput && nOut > 1`. Reaching for `writeGeometry`
@@ -430,6 +597,22 @@ the announced points therefore has to be told about the output grid even on a
 `WriteGeometry = false` run, and
 `every_geometry_call_is_announced` plus `test_write_geometry_off_does_not_stop_the_case_asking_at_the_output_points`
 are what hold that.
+
+**A declared total widens the basis nodes to `AtOutput`.** The second
+`AtOutput` site, listing the basis nodes rather than the output grid, under
+`numOutputTotals() > 0 && writeOutput`. The basis nodes are an `EverySolve`
+site already in most configurations -- without `Superconvergent` they *are* the
+physics nodes, and with it a scalar constraint announces them (below) -- but a
+case may declare a total with neither, and then this is the only site that
+carries them. Announced duplicate or not: a duplicate point in a plan costs
+nothing and a missing one is a refusal, and the cadence is the other half of
+what the site says. The two are also asked at different states: the output
+geometry comes off the *output* equilibrium, which is what `geometryForOutput`
+exists for. The cost is one extra `OutputGeometry` call a written slice,
+because that cache holds one state and the grid and the nodes displace each
+other; both writers take the totals last so it is one per slice rather than one
+per writer. `every_total_call_is_announced_to_the_case_and_to_the_model` holds
+the positive half and `a_case_with_no_totals_has_no_totals_site` the tight one.
 
 **`scalarStatesAt`'s basis nodes need `nScalars > 0` as well as
 `Superconvergent`.** The other half of the same plan, and the one the tight

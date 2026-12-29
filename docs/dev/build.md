@@ -155,7 +155,20 @@ in the config's `PhysicsPlugins` array is dlopened by `runManta` before
 process-global map. CI's `Out of tree` job runs both routes the way a user does --
 this install, a plugin built with pkg-config's flags, and `pip install .` into a
 fresh venv driving a Python case through `manta` -- from `Tests/OutOfTree/`,
-whose files `docs/out_of_tree.rst` includes. Two traps, neither of which is a link error:
+whose files `docs/out_of_tree.rst` includes.
+
+**A header that an installed header includes must itself be in
+`MANTA_INSTALL_HEADERS`.** The plugin build reaches only the headers
+`MyCase.cpp` happens to include, so an omission hides until something else
+includes the missing one; the job therefore compiles *every* installed header on
+its own, out of the install prefix, and that loop is the only check that sees
+the gap. Read the error carefully when it fires: it names the header being
+compiled, not the header at fault. `ModelOutput.hpp` arrived with the model
+output group and `SystemSolver.hpp` includes it, nothing installed it, and the
+failure `main` went red on was `fatal error: ModelOutput.hpp: No such file or
+directory` reported while compiling `SunLinSolWrapper.hpp` -- two includes away.
+
+Two traps, neither of which is a link error:
 
 * **A plugin must be compiled with the flags `pkg-config --cflags manta`
   reports.** Eigen aligns its types to the widest vector unit the compiler knows

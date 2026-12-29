@@ -324,11 +324,28 @@ struct AuxSpec
 /// A `Profile` is a value at each output point, written on (t, x). Its value
 /// comes from ComputeOutputs, which is handed the state at those points with
 /// its geometry rows filled -- the state the physics would see there.
+///
+/// A `Total` is one number per written slice, a time series on (t) alone. Its
+/// value comes from ComputeOutputTotals, on the k+1 basis nodes with their
+/// geometry, and with the run's own quadrature weights -- which is a
+/// correctness matter and not a convenience: a constraint that integrated with
+/// a rule of its own was 8% off its own Jacobian (ScalarTestLD3, and the
+/// reasoning beside TransportSystem::ScalarG).
+enum class OutputKind
+{
+    Profile,
+    Total,
+};
+
 struct OutputSpec
 {
     std::string name;
     std::string description;
     std::string units;
+
+    // Trailing and defaulted, so every `{"n", "density", "m^-3"}` initialiser
+    // written before totals existed still declares a profile.
+    OutputKind kind = OutputKind::Profile;
 };
 
 struct SystemSpec
@@ -381,6 +398,27 @@ struct SystemSpec
     //
     // Trailing and defaulted for the same reason as `regrid`.
     bool boundaryReadsGeometry = false;
+
+    // Whether the case forms its whole initial state from the geometry at the
+    // basis nodes, through InitialProfilesAt and InitialState, instead of the
+    // pointwise InitialValue / InitialDerivative / InitialAuxValue at the Gauss
+    // points (GEOMETRY-IO-PLAN.md D5).
+    //
+    // Per case rather than per variable, deliberately. A case that needs the
+    // geometry for one initial profile is unlikely to ignore it for the rest,
+    // and under the Picard loop a profile that does not change costs little to
+    // carry; a case wanting it for one variable writes all of them through the
+    // hook and ignores the argument in the others, at no cost.
+    //
+    // It does *not* require readsGeometry, and that is the deliberate
+    // difference from boundaryReadsGeometry above. With it set and no geometry
+    // source attached, InitialState is still called, with empty geometry rows,
+    // so a case has one initial-condition path whatever it is coupled to.
+    //
+    // The contract this sits beside: **every case must give an initial guess
+    // before it has a geometry** (8 Q4). The pointwise hooks are that guess,
+    // and a case that sets this flag still supplies them -- they seed pass 0.
+    bool initialStateReadsGeometry = false;
 
     // Derived quantities the case asks the solver to write, as profiles on the
     // output grid. Empty in every case that declares none, and then nothing

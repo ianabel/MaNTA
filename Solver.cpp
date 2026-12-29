@@ -79,8 +79,14 @@ void SystemSolver::initialize()
 	outputEquilibriumCache = {};
 	outputGeometryCache = {};
 	outputEquilibriumSolves = 0;
+	// It holds a netCDF group of the last run's closed file. RF_cellwise again:
+	// state a run changes is reset in initialize()'s unconditional part.
+	modelOutputWriter.reset();
 	// RF_cellwise: a run changes this, so a reused solver must not inherit it.
 	equilibriumAdapts = 0;
+	// Likewise: how many Picard passes the *last* run's initial state took says
+	// nothing about this one's, and a reused solver must report its own.
+	initialGeometryPasses = 0;
 	// Tier 1's blocks hold an equilibrium of the last run's; nothing may read
 	// them before this run's first Jacobian build.
 	reducedBlocks = {};
@@ -133,25 +139,20 @@ void SystemSolver::initialize()
 	if (nScalars > 0 && (fieldModel || equilibriumModel) && solveAdjoint)
 		throw std::invalid_argument(scalarGeometryAdjointRefusal());
 
-	// A geometry-reading boundary datum is a Dirichlet datum. The other kinds
-	// enter the trace row, and the coupled Jacobian's blocks have no trace rows
-	// -- so a coupled run would carry the datum's dependence on the field
-	// nowhere. Tier 0 holds the geometry fixed and is not affected.
-	//
-	// The earliest point at which the three are known together, and the same
-	// one the scalar refusal above uses; a solver configured through the API
-	// reaches it too, because every run initialises.
-	if (problem->boundaryReadsGeometry() && (fieldModel || reducedCoupling()))
-	{
-		for (Index v = 0; v < nVars; ++v)
-			if (!problem->isLowerBoundaryDirichlet(v) || !problem->isUpperBoundaryDirichlet(v))
-				throw std::invalid_argument(boundaryGeometryTraceRefusal());
-	}
+	// A geometry-reading boundary datum on a Neumann, Mixed or linear general
+	// end used to be refused here: it enters the trace row, and the coupled
+	// Jacobian's blocks had no trace rows at all, so a coupled run carried the
+	// datum's dependence on the field nowhere. A1_trace and
+	// ReducedBlocks::boundaryTraceAg carry it now, at both coupled tiers, so
+	// every kind of end is allowed. A general row supplied by the BoundaryRows
+	// hook reads no geometry in the first place -- boundaryFaceState builds its
+	// State with no geometry slots -- so there is nothing left to refuse.
 
-	// And its adjoint at tier 1, whose transposed coupling variable has no room
-	// for the two faces. Tier 2's A1^T is a wholesale transpose of the forward
-	// A1, so it carries the datum without being asked;
-	// assembleAdjointOperator refuses the on-demand paths.
+	// Its adjoint at tier 1, whose transposed coupling variable has no room
+	// for the two faces. Tier 2's is not refused: the cell half of A1^T is a
+	// wholesale transpose of the forward A1, and the trace half is transposed
+	// beside it in transposeFieldCoupling. assembleAdjointOperator refuses the
+	// on-demand paths.
 	if (problem->boundaryReadsGeometry() && reducedCoupling() && solveAdjoint)
 		throw std::invalid_argument(boundaryGeometryAdjointRefusal());
 
@@ -992,17 +993,44 @@ void SystemSolver::accumulateCountersForReinit()
 // that the guard can be reached from a test at all.
 void SystemSolver::writeModelRestart(std::string const &baseName)
 {
-	if (!equilibriumModel || !equilibriumModel->getSpec().writesRestart)
+	// modelRestartPath, so that the writer and the reader cannot spell the
+	// filename differently. It takes a whole restart filename and drops the
+	// `.nc`, which is what this builds.
+	const std::string path = modelRestartPath(baseName + ".restart.nc");
+
+	// Tier 2 first, and ungated by anything but the spec's own flag: psi is a
+	// solver unknown the run already holds, so handing it to the model costs
+	// nothing at all. There is no equilibrium to find and no solve to charge.
+	if (fieldModel)
+	{
+		if (fieldModel->getSpec().writesRestart)
+			fieldModel->WriteRestart(Vector(y.getField()), path);
+		return;
+	}
+
+	if (!equilibriumModel)
 		return;
 	if (!equilibriumCache.eq && !outputEquilibriumCache.eq)
 		return;
 
-	std::string name = equilibriumModel->getSpec().name;
-	std::transform(name.begin(), name.end(), name.begin(),
-	               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	// **The gate is on the cost, not on the call** (GEOMETRY-IO-PLAN.md 8 Q3).
+	//
+	// What writesRestart was introduced to prevent is the equilibrium solve
+	// that outputEquilibriumAt takes when neither cache is at (y, tret) --
+	// every run with WriteGeometry off, whose output path asked the model for
+	// nothing, and which write_geometry_off_asks_nothing_for_output pins. When
+	// a cache *is* at that state the equilibrium is already in hand and the
+	// call is free, so a model that overrode WriteRestart and forgot the flag
+	// now gets asked anyway. That forgetting is not hypothetical: meq.manta
+	// needing `writes_restart = True` before its hook would fire took three
+	// attempts to make reachable from Python, and failed silently each time.
+	//
+	// The default WriteRestart writes nothing, so a model that has neither
+	// overridden it nor declared it is unaffected either way.
+	if (!haveEquilibriumAt(y, tret) && !equilibriumModel->getSpec().writesRestart)
+		return;
 
-	equilibriumModel->WriteRestart(outputEquilibriumAt(y, tret),
-	                              baseName + ".restart." + name + ".nc");
+	equilibriumModel->WriteRestart(outputEquilibriumAt(y, tret), path);
 }
 
 
@@ -1584,7 +1612,14 @@ void SystemSolver::finishRun()
 	}
 
 	if (writeOutput)
+	{
 		problem->finaliseDiagnostics(nc_output);
+		// After the case's, and before the file closes: the last chance a model
+		// has to write what it knows only at the end. The writer survives this
+		// call -- it is reset at the next initialize() -- so that a model which
+		// kept it is told so rather than reading freed memory.
+		finaliseModelOutput();
+	}
 	closeOutputFiles();
 
 	if (writeOutput)

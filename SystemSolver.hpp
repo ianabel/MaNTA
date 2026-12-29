@@ -32,6 +32,7 @@
 #include "gridStructures.hpp"
 #include "TransportSystem.hpp"
 #include "DGSoln.hpp"
+#include "ModelOutput.hpp"
 #include "NetCDFIO.hpp"
 #include "AdjointProblem.hpp"
 #include "Postprocessing.hpp"
@@ -1366,6 +1367,17 @@ class SystemSolver
 
         void setInputFile(std::string const &fn) { inputFilePath = fn; };
 
+        // The restart file this run was loaded from, exactly as the caller
+        // opened it. A geometry model's own restart data sits beside it, and
+        // this is the only way the solver can know where: `RestartFile` names
+        // the file, and it need not be `<OutputFilename>.restart.nc`.
+        //
+        // Empty -- the default, and what a caller that built its restart state
+        // by hand leaves -- means no model restart is read. The transport state
+        // is still restored; only the model's own warm start is skipped.
+        void setRestartPath(std::string const &path) { restartPath = path; };
+        std::string const &getRestartPath() const { return restartPath; };
+
         void setZeroFlux(bool in) { zeroFlux = in; };
 
         // Switch the residual and Jacobian to the superconvergent interpolatory
@@ -1636,6 +1648,26 @@ class SystemSolver
         // state the solve itself had not reached: output, diagnostics.
         long getOutputEquilibriumSolves() const { return outputEquilibriumSolves; };
 
+        // How many Picard passes MaNTA may take at t0 to make the initial state
+        // and the geometry consistent (InitialGeometryIterations).
+        //
+        // Zero by default, and zero is not a degenerate case: the default is
+        // that a case gives u0 in the variables it evolves, with no geometry at
+        // all, and the model's geometry follows from that state. Only a case
+        // whose initial condition is naturally a physical profile -- n_i rather
+        // than V'<n_i> -- asks for passes, and it must also declare
+        // SystemSpec::initialStateReadsGeometry, which is what the passes
+        // iterate.
+        //
+        // **A steady solve takes none whatever this says.** It converges to the
+        // consistent state regardless, so starting inconsistent costs Newton
+        // steps and never correctness.
+        void setInitialGeometryIterations(Index n) { initialGeometryIterations = n; };
+        Index getInitialGeometryIterations() const { return initialGeometryIterations; };
+        // How many it actually took on the last run: 0 when the state was
+        // already consistent, or when the case asked for none.
+        Index getInitialGeometryPasses() const { return initialGeometryPasses; };
+
         // MEQ's AS-4. Whether the solver offers the equilibrium model a safe
         // point to move its own mesh at (EquilibriumModel::Adapt). Off by
         // default, and deliberately not inferred from the model: a model whose
@@ -1654,12 +1686,16 @@ class SystemSolver
         // assembleAdjointOperator every on-demand path.
         static std::string scalarGeometryAdjointRefusal();
 
-        // Why a geometry-reading boundary datum is refused on a trace row, and
-        // why its adjoint is refused at tier 1. Both are structural gaps rather
-        // than policy, and both are named by the same two points the refusal
-        // above is made at: initialize() for a run, and
+        // Why a geometry-reading boundary datum's adjoint is refused at tier 1.
+        // A structural gap rather than policy, named at the same two points the
+        // refusal above is made at: initialize() for a run, and
         // assembleAdjointOperator for every on-demand adjoint path.
-        static std::string boundaryGeometryTraceRefusal();
+        //
+        // There used to be a second refusal beside it, for a datum on a Neumann
+        // or Mixed end at tiers 1 and 2: that datum enters the trace row, and
+        // the coupled blocks had no trace rows at all. They have them now
+        // (A1_trace, ReducedBlocks::boundaryTraceAg), so the refusal is gone
+        // rather than narrowed.
         static std::string boundaryGeometryAdjointRefusal();
 
         // The geometry slots at x for the state Y, from whichever of the field
@@ -1721,6 +1757,40 @@ class SystemSolver
         // the sign the residual gives them. A1's q rows have been identically
         // zero since A1 existed; this is the one thing that writes them.
         Matrix boundaryDatumRows(BoundarySide side, Time t) const;
+
+        // (nVars, nGeom): d(that face's *trace* rows)/d(geometry slot at the
+        // face), the trace half of the same chain. Where boundaryDatumRows
+        // carries a Dirichlet datum, which reaches the residual through the
+        // boundary cell's q and u rows, this carries every other kind, which
+        // reaches it through that face's trace row instead.
+        //
+        // One entry per variable and slot, and no basis functions in it: a
+        // trace row is one equation per variable per face, not k+1 of them.
+        // residual subtracts L_global, which assembleBoundaryData fills with
+        // -c at the lower face and +c at the upper, so d(row)/dc is +1 below
+        // and -1 above -- the signs boundaryRowDp states for the same rows,
+        // with a TraceRow's -1 at both ends beside them.
+        //
+        // "Every other kind" includes a **linear** general row: boundaryRows
+        // takes a TraceRow's or FluxRow's c_r from the same boundaryDatum a
+        // Mixed end's comes from, so it reads the geometry by the same route
+        // and needs the same block. A general row the BoundaryRows *hook*
+        // supplies is the one thing left out, and not for want of a block:
+        // boundaryFaceState builds its State with no geometry slots, so it has
+        // no geometry to read. See docs/dev/field-coupling.md.
+        //
+        // Zero for a variable that is Dirichlet there -- boundaryDatumRows
+        // has it.
+        Matrix boundaryDatumTraceRows(BoundarySide side, Time t) const;
+
+        // The trace half of A1 applied and transposed. A1_trace is two
+        // (nVars, nField) blocks, lower face first, acting on the trace
+        // unknowns var * (nCells + 1) + {0, nCells}; these put it into a
+        // full-length vector's lambda segment and contract its transpose with
+        // an adjoint lambda. Written once because five sites want them.
+        void addA1TraceTo(Vector const &dpsi, N_Vector out, double scale) const;
+        void scatterA1TraceColumn(Index m, N_Vector out) const;
+        Vector applyA1TraceTranspose(Vector const &lambda) const;
 
         // How the coupled Jacobian is solved once a field model is attached.
         // Iterative is block Gauss-Seidel and is the default; Exact is the
@@ -1910,7 +1980,11 @@ class SystemSolver
             Index n = 0;
             Vector gc;
             std::function<std::vector<Vector>(Vector const &)> applyLT;
-            std::function<Vector(std::vector<Vector> const &)> applyCT;
+            // C^T applied to a transport adjoint state: the cellwise blocks
+            // and the traces. The traces are there for A1's trace rows, which
+            // a geometry-reading datum on a non-Dirichlet end writes; every
+            // other coupling leaves them unread.
+            std::function<Vector(std::vector<Vector> const &, Vector const &)> applyCT;
             std::function<void(Vector const &)> finish;
         };
         AdjointCouplingOperator fieldAdjointCouplingOperator();
@@ -2097,6 +2171,17 @@ class SystemSolver
             // are appended to couplingPoints after the physics points and
             // before the scalar block, so that scalarAg stays the tail.
             std::array<Matrix, 2> boundaryAg;
+
+            // The non-Dirichlet data's A_g: d(that face's trace rows)/
+            // d(geometry at the face), (nVars, nGeom) per end, lower first.
+            // Empty unless the case declares boundaryReadsGeometry with an end
+            // that is not Dirichlet.
+            //
+            // It acts on the same two faces of the coupling variable that
+            // boundaryAg does -- one geometry at a face, read by both halves of
+            // that face's data -- so a case with a Dirichlet lower end and a
+            // Neumann upper one appends the pair once, not twice.
+            std::array<Matrix, 2> boundaryTraceAg;
             Index nPerCell() const
             {
                 return Ag.empty() ? 0 : static_cast<Index>(Ag.front().cols());
@@ -2107,6 +2192,7 @@ class SystemSolver
         // and used only from here.
         //
         //   A1_transpose_cellwise[i]  (nField, localDOF)  -- A1_cellwise[i]^T
+        //   A1_trace_transpose[e]     (nField, nVars)     -- A1_trace[e]^T
         //   A2_transpose_cellwise[i]  (localDOF, nField)  -- column f is cell
         //                             i's [ sigma | q | u | aux ] segment of
         //                             the A2 row a2[f]
@@ -2118,6 +2204,7 @@ class SystemSolver
         // operator *is* the transpose, so keeping the two shapes side by side
         // is what makes a missing block visible in review.
         std::vector<Matrix> A1_transpose_cellwise;
+        std::array<Matrix, 2> A1_trace_transpose;
         std::vector<Matrix> A2_transpose_cellwise;
 
         // Tier 1's, beside them for the same reason:
@@ -2189,6 +2276,13 @@ class SystemSolver
         // because that is where nField -- and so both the count and the length
         // of these vectors -- becomes known. Null with no model attached.
         std::vector<Matrix> A1_cellwise;
+        //   A1_trace[e]     (nVars, nField) at the lower (e = 0) and upper
+        //                   (e = 1) face: d(that face's trace rows)/d(psi)
+        //                   through a non-Dirichlet datum's geometry.
+        //                   Empty unless the case declares boundaryReadsGeometry
+        //                   with an end that is not Dirichlet, which is what
+        //                   keeps every other run's arithmetic unchanged.
+        std::array<Matrix, 2> A1_trace;
         N_Vector *a2 = nullptr;
         //   A1_scalar       (nScalars, nField): A1's global-scalar rows,
         //                   d G_s / d psi through the geometry the constraints
@@ -2705,6 +2799,15 @@ class SystemSolver
             FunctionalDerivativeArray dR{0}, dRdot{0};
             Matrix dRdpsi, dRddpsidt;
             std::vector<Matrix> A1;
+            // A1's trace rows, (nVars, nField) per end, lower first: a
+            // non-Dirichlet datum's dependence on psi, through the geometry at
+            // its own face. Empty unless the case declares
+            // boundaryReadsGeometry and some end is not Dirichlet.
+            //
+            // Its own member rather than extra rows of A1[0] and A1[nCells-1],
+            // because those are a cell's [ sigma | q | u | aux ] block and a
+            // trace unknown lives on a face, between two of them.
+            std::array<Matrix, 2> A1trace;
             // A1's scalar rows, (nScalars, nField): dG_s/d(geometry) at the
             // basis nodes, chained through the model's dGeometry/dpsi there.
             // Empty without global scalars.
@@ -2973,6 +3076,15 @@ class SystemSolver
         // is handed a GlobalState, which has no trace slot at all.
         // transposeFieldCoupling *checks* the second of those rather than
         // assuming it.
+        //
+        // A1's trace rows do **not** weaken this, and the distinction is worth
+        // stating because the plan this work came from predicted that they
+        // would. A1 is d(transport residual)/d(psi): it is a *column* block of
+        // the forward Jacobian, so its transpose carries the adjoint lambdas
+        // *out of* this solve and into the field rows -- `lambdaOut` feeds
+        // applyA1TraceTranspose at every caller -- and never puts anything into
+        // the right-hand side that comes in. What would break the contract is a
+        // trace dependence in A2 or in the objective, and neither has one.
         //
         // Needs adjoint_SQU_0 and adjoint_K, so only meaningful after
         // assembleAdjointOperator.
@@ -3434,16 +3546,36 @@ class SystemSolver
         // outputs.
         GlobalState outputStatesAt(DGSoln const &Y, std::vector<Position> const &points, Time tEval);
 
-        // The declared outputs' values at the output points: (numOutputs(),
-        // points.size()), one ComputeOutputs call. Empty when the case declares
-        // none, which is what the two writers below check.
+        // The declared profiles' values at the output points:
+        // (numOutputProfiles(), points.size()), one ComputeOutputs call. Empty
+        // when the case declares none, which is what the two writers below
+        // check.
         Matrix computeDeclaredOutputs(DGSoln const &Y, std::vector<Position> const &points, Time tEval);
 
+        // The solution on the k+1 basis nodes as a declared total is handed it:
+        // ScalarG's state, with the geometry of a write.
+        //
+        // Not outputStatesAt's state, and the difference is deliberate. A total
+        // is an integral taken with the run's own quadrature weights, and those
+        // weights are paired with the run's own nodal values: u, not u*, and
+        // unclamped, exactly as ScalarG is handed them. A case that writes its
+        // mass as a scalar constraint and as a total gets one number, not two.
+        // The geometry is a write's geometry -- geometryForOutput, off the
+        // output equilibrium -- because that is the state being written, and it
+        // is what the plan's AtOutput site announces.
+        GlobalState totalStatesAt(DGSoln const &Y, Time tEval, std::vector<Position> const &points);
+
+        // The declared totals for one slice: numOutputTotals() long, one
+        // ComputeOutputTotals call. Empty when the case declares none.
+        Vector computeDeclaredOutputTotals(DGSoln const &Y, Time tEval);
+
         // The outputs' group and its t0 slice; and a later slice of the same.
-        // Both no-ops for a case that declares no outputs. Not written into the
-        // restart file: the outputs are functions of the state, which the
-        // restart file carries, so a restarted run computes its first slice
-        // from the file's state (GEOMETRY-IO-PLAN.md D4).
+        // Both no-ops for a case that declares no outputs, and the group is not
+        // created when there is nothing to put in it -- profiles need an output
+        // grid to be written on, and a run with none still writes its totals.
+        // Not written into the restart file: the outputs are functions of the
+        // state, which the restart file carries, so a restarted run computes
+        // its first slice from the file's state (GEOMETRY-IO-PLAN.md D4).
         void initialiseDeclaredOutputs(NetCDFIO &file, Time tEval);
         void writeDeclaredOutputs(NetCDFIO &file, size_t tIndex, Time tEval);
 
@@ -3715,6 +3847,26 @@ class SystemSolver
         // <base>.restart.<model name lowercased>.nc. Nothing without a model,
         // and nothing from a model that has never solved. See its definition.
         void writeModelRestart(std::string const &baseName);
+
+        // The other half (GEOMETRY-IO-PLAN.md 8 Q3): the geometry model's own
+        // restart data read back, and -- for an equilibrium model -- seeded as
+        // the warm start of the run's first Solve.
+        //
+        // Called from setInitialConditions' restart branch, once the state is
+        // in `y` and before anything evaluates physics at it, so that the first
+        // Solve is the one that gets the warm start. Does nothing when
+        // setRestartPath was not called, or when the model's file is absent.
+        void readModelRestart();
+
+        // `<restart file, minus its .nc>.<name>.nc`, the file both restart
+        // halves use. One function, because a writer and a reader that spell a
+        // filename separately are a writer and a reader that stop agreeing.
+        std::string modelRestartPath(std::string const &restartFile) const;
+
+        // Is an equilibrium already in hand at (Y, t)? outputEquilibriumAt's
+        // own test, lifted out so that writeModelRestart can ask whether
+        // writing the model's restart would *cost* a solve without taking one.
+        bool haveEquilibriumAt(DGSoln const &Y, Time t) const;
         void WriteAdjoints();
 
         // The field model's own netCDF group: one time series per FieldDOF, one
@@ -3730,6 +3882,107 @@ class SystemSolver
         // restart file against the time the run reached.
         void initialiseFieldOutput(NetCDFIO &file, Time tEval);
         void writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval);
+
+        // The model's *own* writes into that same group: whatever it declares
+        // and puts there through its three output hooks (GEOMETRY-IO-PLAN.md
+        // D3). Beside the three above rather than inside them, because they do
+        // not go to the same places. MaNTA's geometry group is written into
+        // both <stem>.nc and <stem>.restart.nc; a model's own output is
+        // derived, so it goes into the slice file and into neither restart
+        // file (GEOMETRY-IO-PLAN.md 10.4).
+        //
+        // Only the writer knows which file it was opened on, so only
+        // initialiseModelOutput takes one: the other two write through it.
+        // Nothing at all unless the model's spec sets writesOutput -- see
+        // modelWritesOutput.
+        //
+        // finaliseModelOutput runs where finaliseDiagnostics does, and so is
+        // absent for the same reason where that is: a run that failed writes
+        // its last state through writeBeforeFailing and closes, and a model's
+        // summary of a run that did not finish would be a summary of nothing.
+        // The basis nodes of a grid and degree, cell-major: cell i owns
+        // [i*(k+1), (i+1)*(k+1)). One authority, because three callers need the
+        // *same* points bit for bit -- the evaluation plan announces them to the
+        // case, the geometry plan announces them to the source, and
+        // setInitialStateFromGeometry asks at them. A case may tabulate on what
+        // it was announced and a model may refuse what it was not promised, so
+        // two spellings of this arithmetic is the getDoF() defect waiting to
+        // happen.
+        static std::vector<Position> basisNodesOf(Grid const &g, unsigned int kk);
+
+        // The t0 state formed from the geometry, for a case that declares
+        // SystemSpec::initialStateReadsGeometry (GEOMETRY-IO-PLAN.md D5).
+        //
+        // Three stages: the case's physical profiles at the basis nodes, the
+        // source's initial equilibrium from them, and the case's transport
+        // state from the geometry of that equilibrium. Then, if the run asks
+        // for them, Picard passes against the model's own Geometry, and in
+        // every case one info line measuring how far Solve(u0) landed from the
+        // initial equilibrium -- which is the only evidence that can say
+        // whether a pass is worth paying for.
+        //
+        // Called from setInitialConditions' cold branch only. A restart holds
+        // the state, so no profile, equilibrium or initial-state hook is
+        // called there.
+        void setInitialStateFromGeometry();
+
+        // The geometry at `points` off the initial equilibrium -- or off psi0
+        // at tier 2, where psi has its own initial value and the geometry is
+        // known before the transport state is (section 1.3).
+        //
+        // Not evaluateGeometry, which keys the solve cache on a transport state
+        // that does not exist yet. Empty (0 rows) when nothing supplies
+        // geometry, or when a tier-0 model has no initial equilibrium: the
+        // case's hook then sees no geometry, which is today's behaviour.
+        Matrix initialGeometryAt(Equilibrium const *eq0, std::vector<Position> const &points) const;
+
+        // The WRMS change in the contents between two Picard passes, in the
+        // run's own error weights -- 1/(rtol |u| + atol), getErrorWeights'
+        // scaling, so the test means the same thing at every tolerance setting.
+        //
+        // On the contents and not on the whole vector: what iterates is `u`,
+        // because V' changes under it, and sigma and the trace do not exist yet.
+        double initialStateChange(Matrix const &next, Matrix const &previous) const;
+
+        // How many Picard passes a run may take (InitialGeometryIterations,
+        // default 0) and how many it took. The second is state a run changes,
+        // so it is reset in initialize()'s unconditional part.
+        Index initialGeometryIterations = 0;
+        Index initialGeometryPasses = 0;
+
+        // Converged: a change at or below a tenth of the run's own tolerance.
+        // The state the first Newton step would have reached anyway, so another
+        // equilibrium solve buys nothing. Fixed rather than configurable: it is
+        // expressed in the run's error weights, so tightening the tolerances
+        // tightens this with them, which is the only knob that should move it.
+        static constexpr double initialGeometryTolerance = 0.1;
+
+        void initialiseModelOutput(NetCDFIO &file, Time tEval);
+        void writeModelTimeslice(size_t tIndex, Time tEval);
+        void finaliseModelOutput();
+
+        // Whether the attached geometry source writes anything of its own.
+        // Asked of the spec rather than inferred from the override, as
+        // writesRestart is, and load-bearing for the same reason: the hooks are
+        // handed the equilibrium at the written state, and on a run with
+        // WriteGeometry off neither cache is at that state, so finding out
+        // would cost an equilibrium solve a model with nothing to write must
+        // not pay.
+        bool modelWritesOutput() const;
+
+        // The names the model's group already holds: every geometry slot and,
+        // where there is a field model, every field DOF -- whether or not this
+        // run writes them. Which ones it writes is configuration
+        // (GeometryOutputSlots), and a collision reported by only some runs
+        // would be worse than one reported by none.
+        std::vector<std::string> modelOutputReservedNames() const;
+
+        // Alive for the length of a run, usable only inside the three hook
+        // calls. Null until initialiseModelOutput makes one, and reset in
+        // initialize()'s unconditional part: it holds a netCDF group of the
+        // previous run's closed file, which is the RF_cellwise rule applied to
+        // a handle rather than to data.
+        std::unique_ptr<ModelOutput> modelOutputWriter;
 
         size_t S_DOF,
         U_DOF, Q_DOF, AUX_DOF, SQU_DOF;
@@ -3772,6 +4025,9 @@ class SystemSolver
 #endif
 
         std::filesystem::path inputFilePath;
+
+        // See setRestartPath.
+        std::string restartPath;
         double dt0 = 0.0; // initial dt for CalcIC
         // ConfigSchema's OutputPoints default. Given one because geometryPlan()
         // is public and reads it, so a caller that asks a freshly built solver

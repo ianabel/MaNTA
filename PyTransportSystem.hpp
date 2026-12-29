@@ -213,6 +213,15 @@ public:
     return StateView(const_cast<State &>(s), spec(), &geometrySlotNames());
   }
 
+  /// Wrap a boundary datum's geometry so Python indexes it by slot name.
+  ///
+  /// Read-only, unlike `view` above: this is a column of the solver's
+  /// boundaryGeometry, handed over to be read, and nothing fills an
+  /// out-parameter through it.
+  StateField geometryView(GeometryView g) const {
+    return StateField::readOnlyView(g, &geometrySlotNames());
+  }
+
   /// The override, or nullptr if the subclass did not provide one.
   ///
   /// For hooks where not writing one is a legitimate answer -- a derivative
@@ -263,6 +272,74 @@ public:
   Value dUpperBoundary_dt(Index i, Time t) const override {
     PYBIND11_OVERRIDE(Value, TransportSystem, dUpperBoundary_dt, i, t);
   };
+
+  /*
+      The same datum, handed the geometry at its own face.
+
+      Not PYBIND11_OVERRIDE, for the argument rather than the control flow: the
+      geometry crosses as a *named* read-only view, so a Python case writes
+      g["Vprime"] the way a physics hook writes state.geom["Vprime"], and the
+      macro would hand over a bare array with the slot names lost. The control
+      flow is the macro's: no override, and the base runs -- which forwards to
+      LowerBoundary / UpperBoundary, themselves trampolines, so a case that
+      overrides only the old pair is reached through the default and a case
+      that knows nothing about geometry is untouched.
+
+      One hook with a side rather than a Lower/Upper pair, for the reason
+      TransportSystem.hpp gives: arity cannot tell the two apart from Python,
+      and manta.jax's decorated methods defeat `inspect`.
+
+      The view is empty unless the case declares boundaryReadsGeometry and a
+      model is attached, so an override checks len(g) before it indexes.
+  */
+  Value BoundaryValue(Index i, BoundarySide side, Time t, GeometryView g) const override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "BoundaryValue");
+    if (!f)
+      return TransportSystem::BoundaryValue(i, side, t, g);
+    try {
+      return f(i, side, t, geometryView(g)).cast<Value>();
+    } catch (const std::exception &e) {
+      throw std::runtime_error(
+          std::string("Error occurred when trying to calculate BoundaryValue: ") + e.what());
+    }
+  }
+
+  Value dBoundaryValue_dt(Index i, BoundarySide side, Time t, GeometryView g) const override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "dBoundaryValue_dt");
+    if (!f)
+      return TransportSystem::dBoundaryValue_dt(i, side, t, g);
+    try {
+      return f(i, side, t, geometryView(g)).cast<Value>();
+    } catch (const std::exception &e) {
+      throw std::runtime_error(
+          std::string("Error occurred when trying to calculate dBoundaryValue_dt: ") + e.what());
+    }
+  }
+
+  // Returns rather than fills, like the other three d*_dGeometry hooks: one
+  // row of nGeometry. Absent means identically zero, and `out` arrives zeroed,
+  // so the base does nothing and so does this.
+  void dBoundaryValue_dGeometry(Index i, BoundarySide side, VectorRef out, Time t,
+                                GeometryView g) const override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "dBoundaryValue_dGeometry");
+    if (!f)
+      return;
+    try {
+      Values v = f(i, side, t, geometryView(g)).cast<Values>();
+      if (v.size() != out.size())
+        throw std::runtime_error("returned " + std::to_string(v.size()) +
+                                 " entries, not one per geometry slot (" +
+                                 std::to_string(out.size()) + ")");
+      out = v;
+    } catch (const std::exception &e) {
+      throw std::runtime_error(
+          std::string("Error occurred when trying to calculate dBoundaryValue_dGeometry: ") +
+          e.what());
+    }
+  }
 
   // A general end's hook rows. In Python they return rather than fill: the rows
   // as one array of nVars, and the derivatives as a dict whose "lambda", "q",

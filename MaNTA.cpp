@@ -82,9 +82,10 @@ int runManta(std::string const &fname)
 	netCDF::NcFile restart_file;
 	if (config.restart)
 	{
-		std::string fileName = config.RestartFile.empty()
-								   ? config.OutputFilename + ".restart.nc"
-								   : config.RestartFile;
+		// restartFileFor, not a fourth copy of this rule: configureSolver tells
+		// the solver where a geometry model's own restart sits beside this file,
+		// and the two must name the same one.
+		std::string fileName = restartFileFor(config);
 		try
 		{
 			restart_file.open(fileName, netCDF::NcFile::FileMode::read);

@@ -277,6 +277,9 @@ void SystemSolver::initialiseNetCDF(std::string const &NetcdfOutputFile, size_t 
 	// nothing in the time loop moves it, so the two are the same here -- but t is
 	// what the rest of this function's state was built at.
 	initialiseFieldOutput(nc_output, t);
+	// After MaNTA's own writes to the group, so that a name the model tries to
+	// take is refused against what is already there rather than racing it.
+	initialiseModelOutput(nc_output, t);
 	initialiseDeclaredOutputs(nc_output, t);
 
 	const ScopedOutputSlice slice(problem, nc_output.OutputGrid(), t);
@@ -347,6 +350,89 @@ void SystemSolver::initialiseFieldOutput(NetCDFIO &file, Time tEval)
 	}
 }
 
+// See the declarations. The model's own group, through its three hooks.
+//
+// The equilibrium handed over is outputEquilibriumAt's -- the state being
+// written, which at an output time is the output cache's and not the last one
+// Solve returned -- so a model's own output and the geometry slots beside it
+// describe one state rather than two. A field model gets psi from the solution
+// vector instead, where it already is.
+bool SystemSolver::modelWritesOutput() const
+{
+	if (equilibriumModel)
+		return equilibriumModel->getSpec().writesOutput;
+	if (fieldModel)
+		return fieldModel->getSpec().writesOutput;
+	return false;
+}
+
+std::vector<std::string> SystemSolver::modelOutputReservedNames() const
+{
+	std::vector<std::string> names;
+	// A FieldModelEquilibrium's spec carries the geometry slots and not the
+	// DOFs, and a run at tier 0 writes no DOFs into the group -- so asking the
+	// attached source for what it declares is also asking what the group holds.
+	if (fieldModel)
+	{
+		for (FieldDOF const &d : fieldModel->getSpec().dofs)
+			names.push_back(d.name);
+		for (FieldSlot const &g : fieldModel->getSpec().geometry)
+			names.push_back(g.name);
+	}
+	else if (equilibriumModel)
+	{
+		for (FieldSlot const &g : equilibriumModel->getSpec().geometry)
+			names.push_back(g.name);
+	}
+	return names;
+}
+
+void SystemSolver::initialiseModelOutput(NetCDFIO &file, Time tEval)
+{
+	if (!modelWritesOutput())
+		return;
+
+	std::string const &name =
+		fieldModel ? fieldModel->getSpec().name : equilibriumModel->getSpec().name;
+	modelOutputWriter = std::make_unique<ModelOutput>(file, name, modelOutputReservedNames());
+
+	const ModelOutput::Scope open(*modelOutputWriter);
+	if (equilibriumModel)
+		equilibriumModel->initialiseOutput(*modelOutputWriter, outputEquilibriumAt(y, tEval), tEval);
+	else
+	{
+		const Vector psi = y.getField();
+		fieldModel->initialiseOutput(*modelOutputWriter, psi, tEval);
+	}
+}
+
+void SystemSolver::writeModelTimeslice(size_t tIndex, Time tEval)
+{
+	if (!modelOutputWriter)
+		return;
+
+	const ModelOutput::Scope open(*modelOutputWriter);
+	if (equilibriumModel)
+		equilibriumModel->writeOutput(*modelOutputWriter, outputEquilibriumAt(y, tEval), tEval, tIndex);
+	else
+	{
+		const Vector psi = y.getField();
+		fieldModel->writeOutput(*modelOutputWriter, psi, tEval, tIndex);
+	}
+}
+
+void SystemSolver::finaliseModelOutput()
+{
+	if (!modelOutputWriter)
+		return;
+
+	const ModelOutput::Scope open(*modelOutputWriter);
+	if (equilibriumModel)
+		equilibriumModel->finaliseOutput(*modelOutputWriter);
+	else
+		fieldModel->finaliseOutput(*modelOutputWriter);
+}
+
 void SystemSolver::writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval)
 {
 	if (!fieldModel && !equilibriumModel)
@@ -401,10 +487,10 @@ GlobalState SystemSolver::outputStatesAt(DGSoln const &Y, std::vector<Position> 
         {
             s.u(v) = superconvergent ? postprocessor->uStar(v)(x) : Y.u(v)(x);
             s.q(v) = Y.q(v)(x);
-            // The *physical* flux, as every other physics hook is handed:
-            // DGSoln::sigma is the stored, negated one. See the sign
+            // The stored flux, as every other physics hook is handed:
+            // State::sigmaHat negates it into the physical one. See the sign
             // convention in docs/formulation.rst.
-            s.sigma(v) = -Y.sigma(v)(x);
+            s.sigma(v) = Y.sigma(v)(x);
         }
         for (Index a = 0; a < nAux; ++a)
             s.phi(a) = Y.Aux(a)(x);
@@ -434,49 +520,108 @@ GlobalState SystemSolver::outputStatesAt(DGSoln const &Y, std::vector<Position> 
 // See the declaration. One ComputeOutputs call, on the state above.
 Matrix SystemSolver::computeDeclaredOutputs(DGSoln const &Y, std::vector<Position> const &points, Time tEval)
 {
-    const Index nOutputs = problem->numOutputs();
-    if (nOutputs == 0 || points.empty())
+    const Index nProfiles = problem->numOutputProfiles();
+    if (nProfiles == 0 || points.empty())
         return Matrix(0, 0);
 
     const GlobalState states = outputStatesAt(Y, points, tEval);
-    Matrix out = Matrix::Zero(nOutputs, static_cast<Index>(points.size()));
+    Matrix out = Matrix::Zero(nProfiles, static_cast<Index>(points.size()));
     problem->ComputeOutputs(out, states, points, tEval);
+    return out;
+}
+
+// See the declaration. The state a declared total is handed: the one ScalarG
+// is handed, with the geometry of a write.
+GlobalState SystemSolver::totalStatesAt(DGSoln const &Y, Time tEval,
+                                        std::vector<Position> const &points)
+{
+    GlobalState states = Y.evalOnNodes();
+    if (nGeom > 0)
+    {
+        states.setGeometrySlots(nGeom);
+        states.GeometryMatrix() = geometryForOutput(Y, tEval, points);
+    }
+    return states;
+}
+
+// See the declaration. One ComputeOutputTotals call, on the state above.
+Vector SystemSolver::computeDeclaredOutputTotals(DGSoln const &Y, Time tEval)
+{
+    const Index nTotals = problem->numOutputTotals();
+    if (nTotals == 0)
+        return Vector(0);
+
+    // The basis nodes, from DGSoln::getPoints -- which is the arithmetic
+    // basisNodesOf repeats for the two plans, so the points the case is handed
+    // are the points it was promised, bit for bit.
+    const std::vector<Position> points = Y.getPoints();
+    const GlobalState states = totalStatesAt(Y, tEval, points);
+    Vector out = Vector::Zero(nTotals);
+    problem->ComputeOutputTotals(out, states, points,
+                                 integrator.integrationWeights(Y.getBasis(), grid),
+                                 integrator.phiBoundary(Y.getBasis(), grid), tEval);
     return out;
 }
 
 void SystemSolver::initialiseDeclaredOutputs(NetCDFIO &file, Time tEval)
 {
-    if (problem->numOutputs() == 0)
-        return;
     std::vector<Position> const &points = file.OutputGrid();
-    if (points.empty())
+    // A profile needs an output grid to be written on and a total does not, so
+    // the two are asked separately -- and a group with nothing in it is not
+    // created at all.
+    const bool profiles = problem->numOutputProfiles() > 0 && !points.empty();
+    const bool totals = problem->numOutputTotals() > 0;
+    if (!profiles && !totals)
         return;
 
-    const Matrix values = computeDeclaredOutputs(y, points, tEval);
+    const Matrix values = profiles ? computeDeclaredOutputs(y, points, tEval) : Matrix(0, 0);
+    // Last, and deliberately: it asks the model for the basis nodes, which
+    // displaces the output grid from geometryForOutput's one-state cache. Taken
+    // after everything that reads the grid, that costs one extra call a slice
+    // rather than one per writer.
+    const Vector sums = totals ? computeDeclaredOutputTotals(y, tEval) : Vector(0);
+
     file.AddGroup(problem->outputGroupName(), "Derived quantities the physics case declares");
-    auto const &outputs = problem->outputs();
-    for (Index o = 0; o < static_cast<Index>(outputs.size()); ++o)
+    Index profile = 0, total = 0;
+    for (auto const &o : problem->outputs())
     {
-        const Vector row = values.row(o).transpose();
-        file.AddValues(problem->outputGroupName(), outputs[o].name, outputs[o].description,
-                       outputs[o].units, std::vector<double>(row.data(), row.data() + row.size()));
+        if (o.kind == OutputKind::Total)
+        {
+            file.AddTimeSeries(problem->outputGroupName(), o.name, o.description, o.units,
+                               sums(total++));
+            continue;
+        }
+        if (!profiles)
+            continue;
+        const Vector row = values.row(profile++).transpose();
+        file.AddValues(problem->outputGroupName(), o.name, o.description, o.units,
+                       std::vector<double>(row.data(), row.data() + row.size()));
     }
 }
 
 void SystemSolver::writeDeclaredOutputs(NetCDFIO &file, size_t tIndex, Time tEval)
 {
-    if (problem->numOutputs() == 0)
-        return;
     std::vector<Position> const &points = file.OutputGrid();
-    if (points.empty())
+    const bool profiles = problem->numOutputProfiles() > 0 && !points.empty();
+    const bool totals = problem->numOutputTotals() > 0;
+    if (!profiles && !totals)
         return;
 
-    const Matrix values = computeDeclaredOutputs(y, points, tEval);
-    auto const &outputs = problem->outputs();
-    for (Index o = 0; o < static_cast<Index>(outputs.size()); ++o)
+    const Matrix values = profiles ? computeDeclaredOutputs(y, points, tEval) : Matrix(0, 0);
+    const Vector sums = totals ? computeDeclaredOutputTotals(y, tEval) : Vector(0);
+
+    Index profile = 0, total = 0;
+    for (auto const &o : problem->outputs())
     {
-        const Vector row = values.row(o).transpose();
-        file.AppendValues(problem->outputGroupName(), tIndex, outputs[o].name,
+        if (o.kind == OutputKind::Total)
+        {
+            file.AppendToTimeSeries(problem->outputGroupName(), o.name, sums(total++), tIndex);
+            continue;
+        }
+        if (!profiles)
+            continue;
+        const Vector row = values.row(profile++).transpose();
+        file.AppendValues(problem->outputGroupName(), tIndex, o.name,
                           std::vector<double>(row.data(), row.data() + row.size()));
     }
 }
@@ -505,6 +650,7 @@ void SystemSolver::WriteTimeslice(double tLabel, Time tEval)
 		nc_output.AppendToTimeSeries(problem->getScalarName(i), y.Scalar(i), tIndex);
 
 	writeFieldTimeslice(nc_output, tIndex, tEval);
+	writeModelTimeslice(tIndex, tEval);
 	writeDeclaredOutputs(nc_output, tIndex, tEval);
 
 	const ScopedOutputSlice slice(problem, nc_output.OutputGrid(), tEval);
@@ -612,12 +758,25 @@ void SystemSolver::WriteRestartFile(std::string const &fname, N_Vector const &Y,
 {
 	restart_file.Open(fname);
 
-	// Include profiles for debugging
-	std::vector<double> gridpoints(nOut);
-	for (unsigned int i = 0; i < nOut; ++i)
-		gridpoints[i] = grid.lowerBoundary() + i * (grid.upperBoundary() - grid.lowerBoundary()) / (nOut - 1);
-
-	restart_file.SetOutputGrid(gridpoints);
+	// Include profiles for debugging, on the output grid -- from outputGridFor,
+	// which is the one authority on those points. This had a second copy of the
+	// arithmetic, and the two agreed for every nOut but one: at nOut == 1 the
+	// formula is 0 * (b - a) / 0, so every point came out NaN and the first
+	// profile write threw "Evaluation outside of grid". A run configured with a
+	// single output point therefore died at its restart write, with a message
+	// about the solution rather than about the grid. Both callers take the
+	// points from one function now, which is what the geometry plan's AtOutput
+	// comment already claimed.
+	//
+	// The argument now says the same thing as the member, as initialiseNetCDF's
+	// does, so it is checked rather than trusted: a caller that disagreed would
+	// get a restart file whose profiles were on points the run never announced.
+	if (static_cast<int>(nOut) != this->nOut)
+		throw std::logic_error("WriteRestartFile was given " + std::to_string(nOut) +
+							   " output points but the solver is configured for " +
+							   std::to_string(this->nOut) +
+							   "; the announced output grid is built from the latter");
+	restart_file.SetOutputGrid(outputGridFor(grid));
 
 	restart_file.StoreGridInfo(grid, k);
 

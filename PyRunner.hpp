@@ -187,6 +187,9 @@ public:
   std::vector<Position> getCellBoundaries() const;
 
 private:
+  // configure(), whose std::invalid_argument it turns into the RuntimeError that
+  // configure() raises for any bad configuration.
+  void configureFrom(const py::dict &);
   // The AdjointProblem that defines G: the one solveAdjoint built, or one built
   // on demand, as G() does.
   AdjointProblem &objectiveProblem();

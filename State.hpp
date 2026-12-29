@@ -8,7 +8,9 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <vector>
 #include <utility>
 
 #ifdef DEBUG
@@ -229,6 +231,83 @@ private:
 };
 
 /*
+    The case's *physical* initial profiles, by name, at the points handed over.
+
+    What a case finds natural to prescribe at t0 -- a density, a temperature, a
+    Mach number -- as opposed to the contents it actually evolves. A geometry
+    source solves its initial equilibrium from these, because they are the half
+    of the chicken-and-egg that does not depend on the geometry: `n(x)` is a
+    statement about the plasma, `V'<n>` is a statement about the plasma *and*
+    the flux surfaces.
+
+    "Profile" is overloaded, and the overload has already caused one misreading
+    (GEOMETRY-IO-PLAN.md 8 Q4). In MaNTA it usually means the spatial profile of
+    an evolved `u_i`, which *is* the state. Here it means the physical quantity
+    the case is holding fixed, which is not. The names are the case's own and
+    MaNTA does not interpret them: they exist so that a model's table-driven
+    solve can be told which column is which.
+
+    Empty is the ordinary case, and means "no profiles": a model then solves
+    from its own configuration, which D5 keeps allowed.
+*/
+struct InitialProfiles {
+  /// One name per row of `values`, in that order.
+  std::vector<std::string> names;
+
+  /// (names.size(), points.size()).
+  Matrix values;
+
+  bool empty() const { return names.empty(); }
+  Index size() const { return static_cast<Index>(names.size()); }
+
+  /// The row a name is on, or -1. Separate from the throwing accessor so that
+  /// a model can ask whether a profile is there without catching.
+  Index indexOf(std::string_view name) const {
+    for (Index i = 0; i < size(); ++i)
+      if (names[static_cast<size_t>(i)] == name)
+        return i;
+    return -1;
+  }
+
+  /// The named profile's values. Throws naming the profile asked for and the
+  /// ones there are -- a model reading a profile a case does not supply is a
+  /// configuration error, and the alternative is a row of zeros.
+  Eigen::Ref<const Vector> operator[](std::string_view name) const {
+    const Index row = indexOf(name);
+    if (row < 0) {
+      std::string have;
+      for (size_t i = 0; i < names.size(); ++i)
+        have += (i ? ", " : "") + names[i];
+      throw std::invalid_argument("InitialProfiles: no profile named '" +
+                                  std::string(name) + "'. The case supplies: " +
+                                  (have.empty() ? std::string("nothing") : have));
+    }
+    return values.row(row).transpose();
+  }
+
+  /// Both halves agree, which is the one thing a case can get wrong here and
+  /// nothing downstream would notice: a mismatched row count makes every
+  /// lookup read the wrong profile.
+  void validate(Index nPoints) const {
+    if (values.rows() != size())
+      throw std::invalid_argument(
+          "InitialProfiles: " + std::to_string(size()) + " names for " +
+          std::to_string(values.rows()) + " rows of values");
+    if (!names.empty() && values.cols() != nPoints)
+      throw std::invalid_argument(
+          "InitialProfiles: values at " + std::to_string(values.cols()) +
+          " points, but the profiles were asked for at " + std::to_string(nPoints));
+    for (size_t i = 0; i < names.size(); ++i) {
+      if (names[i].empty())
+        throw std::invalid_argument("InitialProfiles: an unnamed profile");
+      for (size_t j = i + 1; j < names.size(); ++j)
+        if (names[i] == names[j])
+          throw std::invalid_argument("InitialProfiles: duplicate profile name '" + names[i] + "'");
+    }
+  }
+};
+
+/*
     The physics' inputs and its derivatives at every node, (nVars x nPoints).
 
     Two kinds, which differ only in their global scalars:
@@ -434,6 +513,32 @@ public:
   Matrix &Derivative() { return m_Derivative; }
   const Matrix &Derivative() const { return m_Derivative; }
   VectorRef Derivative(Index i) { return m_Derivative.col(i); }
+
+  /*
+      An *optional* Derivative block, for one out-parameter: the state a case
+      forms at t0 (TransportSystem::InitialState).
+
+      q0 is a guess there -- q is algebraic, so IDACalcIC corrects it on a time
+      march and the steady Newton solves it -- and a case that reads the
+      geometry can usually not give it: manta.jax's jax.grad(InitialValue, x)
+      cannot differentiate through geometry handed in as slot data, so a
+      content V' n would lose its n dV'/dx term silently. So MaNTA takes q0
+      from the derivative of the interpolated u0 unless the case says
+      otherwise, and "the case left it zero" cannot be the signal -- a
+      constant u0 has a legitimately zero derivative.
+
+      hasDerivative() is that signal, in the way hasVariableDot() already is:
+      the block is empty until something fills it. clearDerivative() is what
+      empties it, called only by the one caller that hands the state out;
+      useDerivative() sizes it and is how a case opts in.
+  */
+  bool hasDerivative() const { return m_Derivative.rows() > 0; }
+  void clearDerivative() { m_Derivative.resize(0, 0); }
+  Matrix &useDerivative() {
+    if (m_Derivative.rows() == 0)
+      m_Derivative.setZero(m_Variable.rows(), m_Variable.cols());
+    return m_Derivative;
+  }
   Eigen::Ref<Matrix> cellwiseDerivative(Index cell) {
     return m_Derivative.middleCols(cell * (k + 1), k + 1);
   }

@@ -314,6 +314,7 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
     READ(WriteAdjoints, bool);
     READ(WriteOutput, bool);
     READ(WriteGeometry, bool);
+    READ(InitialGeometryIterations, unsigned int);
     READ(WriteDatFile, bool);
     READ(WriteDebugDatFiles, bool);
     READ(zeroFlux, bool);
@@ -862,6 +863,14 @@ int gradingCellsFor(SolverConfig const &config)
     return std::max(share, 2);
 }
 
+// See the declaration.
+std::string restartFileFor(SolverConfig const &config)
+{
+    if (!config.restart)
+        return {};
+    return config.RestartFile.empty() ? config.OutputFilename + ".restart.nc" : config.RestartFile;
+}
+
 std::unique_ptr<Grid> configuredGrid(SolverConfig const &config)
 {
     if (!config.GridPoints.empty())
@@ -1109,6 +1118,9 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
     system.setInitialTime(config.t_initial);
     system.setInitialTimestep(config.initialTimestep);
     system.setInputFile(config.OutputFilename);
+    // Where a geometry model's own restart data sits, if this is a restart and
+    // the model wrote any. Empty otherwise, which is what says "do not look".
+    system.setRestartPath(restartFileFor(config));
     system.setSolveAdjoint(config.solveAdjoint);
     // The adjoint states it would write are solved at the end of a run only when
     // solveAdjoint is set, so without it there is nothing to write.
@@ -1144,6 +1156,7 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
     system.setSuperconvergent(config.Superconvergent.value_or(false));
     system.setWriteOutput(config.WriteOutput);
     system.setWriteGeometry(config.WriteGeometry);
+    system.setInitialGeometryIterations(static_cast<Index>(config.InitialGeometryIterations));
     if (config.GeometryOutputSlots)
         system.setGeometryOutputSlots(*config.GeometryOutputSlots);
     system.setWriteDatFile(config.WriteDatFile);

@@ -307,6 +307,59 @@ public:
         }
     };
 
+    /*
+        Set u, q or the auxiliary variables from values at this basis's own
+        nodes: `values` is (rows, nCells * (k + 1)), cell-major, so column
+        cell * (k + 1) + j is node j of that cell -- the layout GlobalState
+        uses, and the order geometryPlanFor announces the basis nodes in.
+
+        This basis is nodal, so a cell's stored coefficients *are* the values at
+        its nodes (see NodalBasis::ToModal in Basis.hpp). So this is
+        interpolation, exact at the nodes, and **not** the L2 projection at
+        Gauss points that AssignU above takes. The two give different answers
+        for any function not in P_k, which is why the geometry path that uses
+        these is opt-in: changing every existing case's initial condition is
+        what the `cmp` rule forbids.
+    */
+    void AssignUFromNodes(Matrix const &values) { assignFromNodes(u_, nVars, values, "u"); }
+    void AssignQFromNodes(Matrix const &values) { assignFromNodes(q_, nVars, values, "q"); }
+    void AssignAuxFromNodes(Matrix const &values) { assignFromNodes(aux_, nAux, values, "aux"); }
+
+    /*
+        q from the derivative of the interpolated u, cell by cell.
+
+        The default when a case forms its initial state and does not fill
+        Derivative. q is algebraic -- IDACalcIC corrects it on a time march and
+        the steady Newton solves it -- so q0 is a guess whose quality costs
+        iterations, not accuracy; this is the best guess available from u0
+        alone, and it is exact whenever u0 is in P_k.
+
+        Element-local and one-sided at the cell faces by construction, which is
+        what the HDG q row expects: q is the derivative of the *element*
+        polynomial, not of a continuous reconstruction.
+    */
+    void AssignQFromU()
+    {
+        const Index nCells = grid.getNCells();
+        Vector const &nodes = Basis.getNodes();
+        for (Index v = 0; v < nVars; ++v)
+            for (Index cell = 0; cell < nCells; ++cell)
+            {
+                Interval const &I = grid[cell];
+                Vector const &uc = u_[v].coeffs[cell].second;
+                Vector qc(k + 1);
+                for (Index i = 0; i < k + 1; ++i)
+                {
+                    const Position x = I.fromRef(nodes(i));
+                    double d = 0.0;
+                    for (Index j = 0; j < k + 1; ++j)
+                        d += uc(j) * Basis.Prime(I, j, x);
+                    qc(i) = d;
+                }
+                q_[v].coeffs[cell].second = qc;
+            }
+    }
+
     // Sets lambda = {{u}} + (1/(2*tau))*[[q.n]]
     void EvaluateLambda()
     {
@@ -432,6 +485,26 @@ public:
 
 private:
     const Index nVars;
+    /// Shared by the three AssignFromNodes above: the shape check and the
+    /// cell-major copy, written once so the three cannot drift apart.
+    void assignFromNodes(std::vector<DGApprox> &fields, Index rows, Matrix const &values,
+                         char const *what)
+    {
+        const Index nCells = grid.getNCells();
+        if (values.rows() != rows || values.cols() != nCells * (k + 1))
+            throw std::invalid_argument(
+                std::string("DGSoln::Assign") + what + "FromNodes: values are (" +
+                std::to_string(values.rows()) + ", " + std::to_string(values.cols()) +
+                "), but this state wants (" + std::to_string(rows) + ", " +
+                std::to_string(nCells * (k + 1)) + ") -- one row per field and one column "
+                "per basis node, cell-major.");
+
+        for (Index f = 0; f < rows; ++f)
+            for (Index cell = 0; cell < nCells; ++cell)
+                fields[f].coeffs[cell].second =
+                    values.block(f, cell * (k + 1), 1, k + 1).transpose();
+    }
+
     const Grid &grid;
     const Index k;
     const Index nScalars, nAux;

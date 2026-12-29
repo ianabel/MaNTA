@@ -326,6 +326,15 @@ const std::vector<Entry> &table()
          "array names exactly those slots, the model's choice included or not; an empty "
          "array writes none. A slot left out is not written and not asked for, so a model "
          "that pays to extract a line per slot pays only for the ones that are read."},
+        {"InitialGeometryIterations", {}, Type::UInt, Category::Solver, false, false, 0u,
+         "How many Picard passes MaNTA may take at t0 to make the initial state and the "
+         "model's geometry consistent. Only a case that declares that it forms its "
+         "initial state from the geometry takes any; zero, the default, forms the state "
+         "once on the initial equilibrium and lets the solver reach consistency. A steady "
+         "solve takes none whatever this says: it converges to the consistent state "
+         "regardless, so starting inconsistent costs Newton steps and never correctness. "
+         "Each pass is a full equilibrium solve, and the loop stops early on convergence "
+         "or when it stops contracting, with a warning."},
         {"WriteDatFile", {}, Type::Bool, Category::Solver, false, false, false,
          "Also write the plain-text gnuplot output <stem>.dat."},
         {"WriteDebugDatFiles", {}, Type::Bool, Category::Solver, false, false, false,

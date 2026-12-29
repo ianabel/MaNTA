@@ -11,7 +11,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cctype>
 #include <exception>
+#include <filesystem>
 #include <format>
 #include <numeric>
 #include <ostream>
@@ -359,6 +361,21 @@ Equilibrium const &SystemSolver::equilibriumAt(DGSoln const &Y, Time t)
 }
 
 // See the declaration. Byte for byte, as equilibriumAt is.
+// See the declaration. outputEquilibriumAt's own test, asked without taking
+// the solve it would otherwise fall through to.
+bool SystemSolver::haveEquilibriumAt(DGSoln const &Y, Time t) const
+{
+    if (Y.data() == nullptr)
+        return false;
+    const size_t n = static_cast<size_t>(nCells) * static_cast<size_t>((3 * nVars + nAux) * (k + 1));
+    auto at = [&](EquilibriumCache const &c)
+    {
+        return c.eq && c.t == t && c.input.size() == n &&
+               std::memcmp(c.input.data(), Y.data(), n * sizeof(double)) == 0;
+    };
+    return at(equilibriumCache) || at(outputEquilibriumCache);
+}
+
 Equilibrium const &SystemSolver::outputEquilibriumAt(DGSoln const &Y, Time t)
 {
     if (Y.data() == nullptr)
@@ -703,12 +720,19 @@ SystemSolver::evaluateFieldCoupling(DGSoln const &Y, DGSoln const &Ydot,
         for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
         {
             const Matrix rows = boundaryDatumRows(side, tEval);
-            if (rows.isZero(0.0))
+            // A non-Dirichlet datum's half, which lands in that face's trace
+            // rows instead. One dGeometry/dpsi serves both: it is the geometry
+            // at one face, and the kinds differ only in which rows read it.
+            const Matrix trace = boundaryDatumTraceRows(side, tEval);
+            if (rows.isZero(0.0) && trace.isZero(0.0))
                 continue;
             const BoundaryFace f = boundaryFace(side);
             dGdPsi.setZero();
             fieldModel->dGeometry_dpsi(dGdPsi, psi, f.x, tEval);
-            d.A1[f.cell].noalias() += rows * dGdPsi;
+            if (!rows.isZero(0.0))
+                d.A1[f.cell].noalias() += rows * dGdPsi;
+            if (!trace.isZero(0.0))
+                d.A1trace[static_cast<size_t>(f.side)] = trace * dGdPsi;
         }
     }
 
@@ -791,9 +815,16 @@ void SystemSolver::applyFieldCoupling(FieldCouplingDerivatives const &d, double 
     Matrix dRdpsi = d.dRdpsi, dRddpsidt = d.dRddpsidt;
     fieldModel->updateFieldJacobian(dRdpsi, dRddpsidt, alphaValue);
 
-    // ---- A1, as evaluated, and its scalar rows.
+    // ---- A1, as evaluated, and its trace and scalar rows.
     for (Index i = 0; i < nCells; ++i)
         A1_cellwise[i] = d.A1[i];
+    // Both ends together: a record with one end's block filled and the other's
+    // empty has to leave the other empty here, not stale from a previous build.
+    A1_trace = d.A1trace;
+    if (A1_trace[0].size() == 0 && A1_trace[1].size() > 0)
+        A1_trace[0] = Matrix::Zero(nVars, nField);
+    if (A1_trace[1].size() == 0 && A1_trace[0].size() > 0)
+        A1_trace[1] = Matrix::Zero(nVars, nField);
     A1_scalar = d.A1scalar;
 }
 
@@ -804,6 +835,7 @@ void SystemSolver::scatterA1Column(Index m, N_Vector out) const
     v.setZero();
     for (Index i = 0; i < nCells; ++i)
         v.segment(i * localDOF, localDOF) = A1_cellwise[i].col(m);
+    scatterA1TraceColumn(m, out);
     if (A1_scalar.size() > 0)
         DGSoln(nVars, grid, k, N_VGetArrayPointer(out), nScalars, nAux, nField).Scalars() = A1_scalar.col(m);
 }
@@ -815,6 +847,7 @@ void SystemSolver::subtractA1Times(Vector const &dpsi, N_Vector work) const
     VectorWrapper w(N_VGetArrayPointer(work), N_VGetLength(work));
     for (Index i = 0; i < nCells; ++i)
         w.segment(i * localDOF, localDOF) -= A1_cellwise[i] * dpsi;
+    addA1TraceTo(dpsi, work, -1.0);
     if (A1_scalar.size() > 0)
         DGSoln(nVars, grid, k, N_VGetArrayPointer(work), nScalars, nAux, nField).Scalars() -= A1_scalar * dpsi;
 }
@@ -847,6 +880,22 @@ std::vector<Position> SystemSolver::outputGridFor(Grid const &gridPlan) const
     return points;
 }
 
+// See the declaration. The one place this arithmetic is written.
+std::vector<Position> SystemSolver::basisNodesOf(Grid const &g, unsigned int kk)
+{
+    // DGSoln::getPoints, for a level a solver's y need not be at. By value:
+    // getBasis returns a copy.
+    const NodalBasis basis = NodalBasis::getBasis(kk);
+    Vector const &nodes = basis.getNodes();
+    const Index cells = g.getNCells();
+    std::vector<Position> out;
+    out.reserve(static_cast<size_t>(cells) * (kk + 1));
+    for (Index i = 0; i < cells; ++i)
+        for (Index j = 0; j < static_cast<Index>(kk) + 1; ++j)
+            out.push_back(g[i].fromRef(nodes(j)));
+    return out;
+}
+
 EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kPlan) const
 {
     using Kind = EvaluationKind;
@@ -876,17 +925,7 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     // the adjoint and the initial condition all choose between them the same way
     // (physicsNodesAt). The scalar and field rows use the basis nodes whatever
     // the flag.
-    std::vector<Position> basisNodes;
-    {
-        // DGSoln::getPoints, for a level this solver's y need not be at. By
-        // value: getBasis returns a copy.
-        const NodalBasis basis = NodalBasis::getBasis(k);
-        Vector const &nodes = basis.getNodes();
-        basisNodes.reserve(nCells * (k + 1));
-        for (Index i = 0; i < nCells; ++i)
-            for (Index j = 0; j < k + 1; ++j)
-                basisNodes.push_back(grid[i].fromRef(nodes(j)));
-    }
+    const std::vector<Position> basisNodes = basisNodesOf(grid, kPlan);
     const std::vector<Position> physicsNodes =
         superconvergent ? Postprocessor::starPointsOn(grid, k) : basisNodes;
     const Index physicsPerCell = superconvergent ? k + 2 : k + 1;
@@ -1111,8 +1150,22 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     // InitialValue, InitialDerivative and InitialAuxValue, on a cold start; each
     // Gauss point is visited once per basis function it is tested against. A
     // restart makes none of these calls and is the same plan.
-    add(Kind::InitialProjection, Entry::Pointwise, Cadence::OncePerRun, k + 1, gaussPerCell,
-        gauss);
+    //
+    // **Dropped under initialStateReadsGeometry**, where the cold path forms
+    // the state at the basis nodes instead and never projects. Left in, the
+    // plan would announce 30 Gauss points a cell that nothing visits -- and a
+    // case that compiles for what it is announced would compile for a point set
+    // it is never handed (GEOMETRY-IO-PLAN.md 10.4).
+    if (!problem->initialStateReadsGeometry())
+        add(Kind::InitialProjection, Entry::Pointwise, Cadence::OncePerRun, k + 1, gaussPerCell,
+            gauss);
+    else
+        // InitialProfilesAt and InitialState, on the k+1 basis nodes, on a cold
+        // start. `calls` is 1 + the passes the run may take: pass 0 and then one
+        // call per Picard pass, an upper bound for the plan's reason -- a run
+        // that converges sooner makes fewer.
+        add(Kind::InitialState, Entry::InitialState, Cadence::OncePerRun,
+            1 + (solvesForSteadyState() ? 0 : initialGeometryIterations), k + 1, basisNodes);
 
     // aFn, into XMats: once per pair of basis functions, by the
     // initialiseMatrices() of a solver's first run and no other.
@@ -1126,9 +1179,27 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     // `perCell` is 0: the output grid is not a per-cell set -- it is a uniform
     // grid of nOut points over the whole domain, which no cell count divides.
     // batchSize() reads the whole point set, which is what a case compiles for.
-    if (problem->numOutputs() > 0 && writeOutput && nOut > 1)
+    if (problem->numOutputProfiles() > 0 && writeOutput && nOut > 1)
         add(Kind::Output, Entry::ComputeOutputs, Cadence::PerOutput, 1, 0,
             outputGridFor(grid));
+
+    // The case's declared totals, on the k+1 basis nodes, once per written
+    // slice. A separate site from the profiles above and not a second use of
+    // one: the two hooks are handed different point sets, and a case that
+    // compiles per batch shape compiles for both.
+    //
+    // Gated on writeOutput but *not* on nOut, which the profile site needs and
+    // this one does not: a total is a time series on (t) alone, read off the
+    // basis nodes, so a run whose output grid is empty still writes its totals.
+    //
+    // The basis nodes are already announced by other sites in most
+    // configurations -- they are the physics nodes without the superconvergent
+    // scheme, and a scalar constraint announces them with it -- but not in all,
+    // and a site is a cadence as well as a point set: this one says the case is
+    // asked at a write, which no other site says.
+    if (problem->numOutputTotals() > 0 && writeOutput)
+        add(Kind::OutputTotals, Entry::ComputeOutputTotals, Cadence::PerOutput, 1, k + 1,
+            basisNodes);
 
     return plan;
 }
@@ -1157,17 +1228,10 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
     auto add = [&plan](GeometryCadence cadence, std::string use, std::vector<Position> points)
     { plan.sites.push_back({cadence, std::move(use), std::move(points)}); };
 
-    // The same construction evaluationPlanFor makes, for the same reason: a
-    // level this solver's y need not be at.
-    std::vector<Position> basisNodes;
-    {
-        const NodalBasis basis = NodalBasis::getBasis(kk);
-        Vector const &nodes = basis.getNodes();
-        basisNodes.reserve(cells * (kk + 1));
-        for (Index i = 0; i < cells; ++i)
-            for (Index j = 0; j < kk + 1; ++j)
-                basisNodes.push_back(gridPlan[i].fromRef(nodes(j)));
-    }
+    // The same points evaluationPlanFor announces to the case, from the same
+    // function: a model may refuse a point it was not promised, so the two
+    // plans have to agree bit for bit.
+    const std::vector<Position> basisNodes = basisNodesOf(gridPlan, kPlan);
     const std::vector<Position> physicsNodes =
         superconvergent ? Postprocessor::starPointsOn(gridPlan, kk) : basisNodes;
 
@@ -1231,6 +1295,23 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
         add(GeometryCadence::EverySolve, "the boundary data: the two ends of the domain",
             {gridPlan.lowerBoundary(), gridPlan.upperBoundary()});
 
+    // setInitialStateFromGeometry(): the basis nodes at t0, for a case that
+    // forms its initial state from the geometry. The initial equilibrium is
+    // asked for them once, and each Picard pass asks again.
+    //
+    // Its own cadence, and announced even under the superconvergent scheme
+    // where the basis nodes may already be an EverySolve site: the cadence is
+    // the information -- a model that keeps its EverySolve extraction need not
+    // keep this one -- and a duplicate point in a plan costs nothing while a
+    // missing one is a refusal.
+    //
+    // An upper bound: how many passes a run takes is a function of the run,
+    // which a plan may not be, so a run that converges in one pass announces
+    // points it asks for once. That direction is the safe one.
+    if (problem->initialStateReadsGeometry())
+        add(GeometryCadence::OncePerRun,
+            "setInitialStateFromGeometry(): the basis nodes at t0", basisNodes);
+
     // updateReducedBlocks(): the points a tier-1 model's response is taken at.
     // couplingPoints is the physics points, and the model's own input points as
     // well when a scalar constraint reads geometry under the superconvergent
@@ -1269,7 +1350,353 @@ GeometryPlan SystemSolver::geometryPlanFor(Grid const &gridPlan, unsigned int kP
         add(GeometryCadence::AtOutput, "the output grid: every slice, and the restart file",
             outputGridFor(gridPlan));
 
+    // ComputeOutputTotals(): the basis nodes, asked for at every write.
+    //
+    // The widening a total needs. The basis nodes are an EverySolve site
+    // already in most configurations -- without the superconvergent scheme
+    // they *are* the physics nodes, and with it a scalar constraint announces
+    // them -- but a case may declare a total with neither, and then this is the
+    // only site that carries them. Announced whenever a total is declared and
+    // the run writes, duplicate or not: a duplicate point in a plan costs
+    // nothing, and a missing one is a refusal.
+    //
+    // The cadence is the other half of what this says. A model that keeps its
+    // EverySolve extraction of the basis nodes need not keep an AtOutput one,
+    // and the two are asked at different states -- the output geometry comes
+    // off the output equilibrium, which is why geometryForOutput exists.
+    if (problem->numOutputTotals() > 0 && writeOutput)
+        add(GeometryCadence::AtOutput,
+            "ComputeOutputTotals(): the basis nodes, every written slice", basisNodes);
+
     return plan;
+}
+
+// See the declaration. The geometry the initial state is formed on.
+Matrix SystemSolver::initialGeometryAt(Equilibrium const *eq0,
+                                       std::vector<Position> const &points) const
+{
+    const Index n = static_cast<Index>(points.size());
+    if (nGeom == 0)
+        return Matrix(0, n);
+
+    Matrix g = Matrix::Zero(nGeom, n);
+    if (equilibriumModel)
+    {
+        // No initial equilibrium: the case's hook sees no geometry, which is
+        // today's behaviour and what the base class's null return means.
+        if (!eq0)
+            return Matrix(0, n);
+        equilibriumModel->Geometry(g, *eq0, points);
+        return g;
+    }
+
+    // Tier 2. psi0 is already in `y` -- the caller put it there -- and the
+    // geometry follows from it without any transport state at all (section
+    // 1.3). Exact for a differential psi; for an algebraic one it is as good as
+    // psi0, since IDACalcIC re-solves psi while holding u fixed.
+    const Vector psi = y.getField();
+    Vector col(nGeom);
+    for (Index j = 0; j < n; ++j)
+    {
+        col.setZero();
+        fieldModel->Geometry(col, psi, points[static_cast<size_t>(j)], t0);
+        g.col(j) = col;
+    }
+    return g;
+}
+
+// See the declaration. getErrorWeights' scaling, on the contents alone.
+double SystemSolver::initialStateChange(Matrix const &next, Matrix const &previous) const
+{
+    const Index n = next.cols();
+    if (n == 0 || nVars == 0)
+        return 0.0;
+
+    auto atolOf = [&](Index v) { return atol.size() == static_cast<size_t>(nVars) ? atol[v] : atol[0]; };
+
+    double sum = 0.0;
+    for (Index v = 0; v < nVars; ++v)
+    {
+        const double a = atolOf(v);
+        for (Index j = 0; j < n; ++j)
+        {
+            const double w = 1.0 / (rtol * std::abs(previous(v, j)) + a);
+            const double d = (next(v, j) - previous(v, j)) * w;
+            sum += d * d;
+        }
+    }
+    return std::sqrt(sum / static_cast<double>(nVars * n));
+}
+
+// See the declaration. D5's three stages, the opt-in Picard loop on top of
+// them, and the measurement that says whether a pass was worth paying for.
+void SystemSolver::setInitialStateFromGeometry()
+{
+    const std::vector<Position> points = basisNodesOf(grid, k);
+    const Index n = static_cast<Index>(points.size());
+    const Vector weights = integrator.integrationWeights(y.getBasis(), grid);
+
+    // Stage 1. The case's physical profiles, which depend on no geometry --
+    // that is what breaks the chicken-and-egg (section 1.3).
+    InitialProfiles profiles = problem->InitialProfilesAt(points, t0);
+    profiles.validate(n);
+
+    // Stage 2. The source's initial equilibrium from them.
+    std::shared_ptr<Equilibrium const> eq0;
+    if (equilibriumModel)
+        eq0 = equilibriumModel->InitialEquilibrium(profiles, points, weights, t0);
+    else if (fieldModel)
+    {
+        // psi0 first: the geometry is a function of it, and every evaluation
+        // below reads that geometry. The caller's own InitialFieldValue call is
+        // skipped on this path -- this overload defaults to it.
+        Vector psi0 = Vector::Zero(nField);
+        fieldModel->InitialFieldFromProfiles(psi0, profiles, points, weights, t0);
+        y.getField() = psi0;
+    }
+
+    Matrix geometry = initialGeometryAt(eq0.get(), points);
+
+    // The warm start of the run's first Solve, under an **empty key**. It is
+    // not the equilibrium of the state about to be formed, so it must never
+    // satisfy a cache lookup -- equilibriumAt compares the key's size first, and
+    // an empty one can never match.
+    if (eq0)
+    {
+        equilibriumCache.input.clear();
+        equilibriumCache.t = t0;
+        equilibriumCache.eq = eq0;
+    }
+
+    // Stage 3, and then the passes.
+    auto formState = [&](Matrix const &g)
+    {
+        GlobalState at(n, 0, nVars, nScalars, nAux, static_cast<Index>(g.rows()));
+        if (g.rows() > 0)
+            at.GeometryMatrix() = g;
+
+        GlobalState out(n, 0, nVars, nScalars, nAux, static_cast<Index>(g.rows()));
+        // Empty, so that hasDerivative() says whether the case filled it. A
+        // case that can give q0 exactly calls useDerivative(); one that cannot
+        // leaves it alone and MaNTA differentiates the interpolated u0.
+        out.clearDerivative();
+        problem->InitialState(out, at, points, t0);
+        return out;
+    };
+
+    auto writeState = [&](GlobalState const &out)
+    {
+        y.AssignUFromNodes(out.Variable());
+        if (out.hasDerivative())
+            y.AssignQFromNodes(out.Derivative());
+        else
+            y.AssignQFromU();
+        if (nAux > 0)
+            y.AssignAuxFromNodes(out.Aux());
+    };
+
+    GlobalState state = formState(geometry);
+    writeState(state);
+
+    // A steady solve takes no passes whatever the key says: it converges to the
+    // consistent state regardless, so starting inconsistent costs Newton steps
+    // and never correctness.
+    const Index maxPasses = solvesForSteadyState() ? 0 : initialGeometryIterations;
+
+    double previousChange = std::numeric_limits<double>::infinity();
+    for (Index pass = 1; pass <= maxPasses && nGeom > 0 && (equilibriumModel || fieldModel); ++pass)
+    {
+        // The model's own geometry at the state just formed. Through
+        // equilibriumAt, so it is the run's first Solve and is warm-started
+        // from eq0 -- D5 iterates *from* the initial equilibrium, not from
+        // vacuum, which is the whole reason the loop is worth building.
+        Matrix next(nGeom, n);
+        if (equilibriumModel)
+        {
+            next.setZero();
+            equilibriumModel->Geometry(next, equilibriumAt(y, t0), points);
+        }
+        else
+        {
+            // Tier 2's psi is a solver unknown and nothing above moved it, so
+            // its geometry cannot change between passes: there is nothing to
+            // iterate. Recorded rather than silently looping.
+            logmsg<LOG_LEVEL::WARNING>(
+                "InitialGeometryIterations has no effect at tier 2: psi is a solver unknown with "
+                "its own initial value, so the geometry at t0 does not depend on the transport "
+                "state. No passes taken.");
+            break;
+        }
+
+        const Matrix previousVariable = state.Variable();
+        geometry = next;
+        state = formState(geometry);
+        writeState(state);
+        ++initialGeometryPasses;
+
+        const double change = initialStateChange(state.Variable(), previousVariable);
+        // std::println, not logmsg<INFO>: INFO is compiled out of a Release
+        // build (Logging.hpp), and a measurement a user cannot see is not
+        // evidence. Only a run that asked for passes prints these, so a run
+        // that did not reads exactly as it did before.
+        std::println("Initial geometry pass {}: contents moved {:.3g} in the run's error weights",
+                     pass, change);
+
+        // Converged: a change at or below a tenth of the run's own tolerance is
+        // a state the first Newton step would have reached anyway.
+        if (change <= initialGeometryTolerance)
+            break;
+
+        // Not contracting *usefully*. Each pass is a content-driven equilibrium
+        // solve -- exactly the operation MEQ's stage-3 note records stalling --
+        // so a loop whose increments are not shrinking is spending the most
+        // expensive thing in the run to no purpose. Stop and say so.
+        //
+        // The test is against 0.9 of the previous pass rather than against the
+        // previous pass itself, and the slack is load bearing. The measure is
+        // relative -- 1/(rtol |u| + atol) -- so for a map that is diverging
+        // geometrically the ratio of successive increments *saturates* at a
+        // constant rather than growing, and a bare `>=` is then decided by
+        // round-off. A loop contracting by less than a tenth a pass would in
+        // any case exhaust its budget without reaching tolerance, which is the
+        // waste this exists to catch.
+        if (change >= 0.9 * previousChange)
+        {
+            logmsg<LOG_LEVEL::WARNING>(
+                "The initial geometry iteration is not contracting: pass {} moved the contents "
+                "{:.3g} against the previous pass's {:.3g}. Stopping after {} pass(es); the "
+                "initial state is the last one formed, and the solver will reach the consistent "
+                "state from it as it would from any other guess.",
+                pass, change, previousChange, initialGeometryPasses);
+            break;
+        }
+        previousChange = change;
+    }
+
+    // The measurement (section 8 Q4). How far Solve(u0) lands from the initial
+    // equilibrium is the only evidence that can say whether a pass is worth
+    // paying for, and only a fixture has a closed form for it -- so it is
+    // logged on every run rather than asserted anywhere.
+    //
+    // The Solve this takes is the run's first, warm-started from eq0 and
+    // cached: the next physics evaluation at this state reuses it, so the line
+    // costs nothing that the run was not about to spend.
+    if (equilibriumModel && eq0 && nGeom > 0)
+    {
+        Matrix solved = Matrix::Zero(nGeom, n);
+        equilibriumModel->Geometry(solved, equilibriumAt(y, t0), points);
+
+        double sum = 0.0;
+        for (Index g = 0; g < nGeom; ++g)
+        {
+            // A geometry slot has units of its own and no atol to floor it, so
+            // the weight is relative to the slot's own size on the grid -- the
+            // scaling the coupled Jacobian's geometry rows already use.
+            const double scale = geometry.row(g).cwiseAbs().maxCoeff() +
+                                 solved.row(g).cwiseAbs().maxCoeff();
+            const double w = 1.0 / (rtol * std::max(scale, 1e-300));
+            for (Index j = 0; j < n; ++j)
+            {
+                const double d = (solved(g, j) - geometry(g, j)) * w;
+                sum += d * d;
+            }
+        }
+        const double gap = std::sqrt(sum / static_cast<double>(nGeom * n));
+        std::println(
+            "Initial geometry: Solve(u0) differs from the initial equilibrium by {:.3g} times the "
+            "run's relative tolerance at the basis nodes, after {} Picard pass(es)",
+            gap, initialGeometryPasses);
+    }
+
+    // The scalars, on the state just formed. A controller whose initial value
+    // is an integral of the state reads V' too, and the three-argument overload
+    // would form it on no geometry at all.
+    for (Index sIdx = 0; sIdx < nScalars; ++sIdx)
+        y.Scalar(sIdx) = problem->InitialScalarValueFromState(sIdx, state, points, weights, t0);
+}
+
+// See the declaration. The one spelling of the model's restart filename.
+std::string SystemSolver::modelRestartPath(std::string const &restartFile) const
+{
+    std::string name = equilibriumModel ? equilibriumModel->getSpec().name
+                     : fieldModel       ? fieldModel->getSpec().name
+                                        : std::string{};
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    // The writer builds `<base>.restart.<name>.nc` from a base that already
+    // ends in nothing; the reader has a whole filename, which is
+    // `<base>.restart.nc` in the ordinary case but is whatever `RestartFile`
+    // named in general. Dropping a trailing `.nc` and appending `.<name>.nc`
+    // reproduces the writer's answer for the ordinary case and gives a
+    // sensible one for every other.
+    std::string base = restartFile;
+    if (base.size() > 3 && base.compare(base.size() - 3, 3, ".nc") == 0)
+        base.resize(base.size() - 3);
+    return base + "." + name + ".nc";
+}
+
+// See the declaration. GEOMETRY-IO-PLAN.md 8 Q3's missing half.
+void SystemSolver::readModelRestart()
+{
+    if (restartPath.empty() || (!equilibriumModel && !fieldModel))
+        return;
+
+    const std::string path = modelRestartPath(restartPath);
+    const bool declared = equilibriumModel ? equilibriumModel->getSpec().writesRestart
+                                           : fieldModel->getSpec().writesRestart;
+    if (!std::filesystem::exists(path))
+    {
+        // Silent for a model that writes nothing, which is almost every one.
+        // A model that *declared* it writes a restart and finds none is a
+        // different matter: it is about to cold-start without being told.
+        if (declared)
+            logmsg<LOG_LEVEL::WARNING>(
+                "The model '{}' declares that it writes restart data, but no file was found at "
+                "'{}'. Its first solve will be cold.",
+                equilibriumModel ? equilibriumModel->getSpec().name : fieldModel->getSpec().name,
+                path);
+        return;
+    }
+
+    // Not gated on writesRestart. Reading costs no equilibrium solve, and the
+    // flag exists only to stop a model paying for one (8 Q3); a flag in front
+    // of a free hook is a flag that gets forgotten, which is the experience
+    // meq.manta's `writes_restart = True` is recorded for.
+    try
+    {
+        if (fieldModel)
+        {
+            fieldModel->ReadRestart(Vector(y.getField()), path);
+            return;
+        }
+
+        std::vector<Position> const points = basisNodesOf(grid, k);
+        std::shared_ptr<Equilibrium const> eq = equilibriumModel->ReadRestart(
+            path, geometryInputAt(y), points,
+            integrator.integrationWeights(y.getBasis(), grid), t0);
+        if (!eq)
+            return;
+
+        // The warm start of the run's first Solve, under an **empty key**, for
+        // setInitialStateFromGeometry's reason: it came out of a file and is
+        // not something this run computed from this state, so it must never
+        // satisfy a lookup. equilibriumAt compares the key's size first.
+        equilibriumCache.input.clear();
+        equilibriumCache.t = t0;
+        equilibriumCache.eq = std::move(eq);
+    }
+    catch (std::exception const &e)
+    {
+        // The transport state is restored and the run is sound; only the warm
+        // start is lost. Taking the run down for it would make a model's
+        // restart file more dangerous than no restart file at all, which is
+        // the opposite of what it is for.
+        logmsg<LOG_LEVEL::WARNING>(
+            "The model could not read its restart data from '{}': {}. The run continues from the "
+            "restored transport state, with a cold first solve.",
+            path, e.what());
+    }
 }
 
 void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
@@ -1292,7 +1719,33 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
     // values. That made the initial condition of every run after the first
     // subtly wrong, and was the difference that turned the once-broken
     // IDACalcIC (see Solver.cpp) into a hard failure on the second run only.
-    updateBoundaryConditions(t0);
+    //
+    // A datum that reads the **geometry** cannot be assembled here, and this is
+    // the one place in a run where that is true: psi is set a few lines below,
+    // so the geometry at the faces would be a zero field's. This used to
+    // assemble anyway and re-assemble at the bottom of the function, on the
+    // theory that the first set of numbers is overwritten before anything reads
+    // it. It is -- but a real equilibrium model does not *return* the geometry
+    // of a zero field, it refuses it, and the call never comes back.
+    // ThetaPinchEquilibrium raises "V' = 0 at x = 0", and so would any model
+    // whose metric divides by something the field sets. No case in the tree
+    // declared the flag, so nothing ran this until a Python case did.
+    //
+    // So this one waits: assembleInitialBoundaryData below runs it once psi is
+    // final, on both the restart and the cold path, and before
+    // ApplyDirichletBCs -- the only reader of a boundary datum in between.
+    const bool datumReadsGeometry = problem->boundaryReadsGeometry();
+    if (!datumReadsGeometry)
+        updateBoundaryConditions(t0);
+
+    // The same assembly for a geometry-reading datum, at the point on each path
+    // where psi is whatever that path leaves it. A no-op for every other case,
+    // which was assembled above.
+    auto assembleInitialBoundaryData = [&]
+    {
+        if (datumReadsGeometry)
+            updateBoundaryConditions(y, t0);
+    };
 
     // The field unknowns first: geometry is a function of psi, so every physics
     // evaluation below -- starting with the initial flux -- needs them set.
@@ -1379,6 +1832,17 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
             if (nField > 0)
                 y.getField() = restart.getField();
         }
+
+        // The model's own state, now that `y` holds the restored transport
+        // state and before anything evaluates physics at it: the first Solve
+        // of the run is the one that gets the warm start, and on the
+        // projection path below it is assignSigmaFromFlux that takes it.
+        readModelRestart();
+
+        // psi is restored -- by y.copy on the matching path, by the explicit
+        // transfer on the projecting one -- so the geometry at the faces is the
+        // field's now and not a zero field's.
+        assembleInitialBoundaryData();
 
         ApplyDirichletBCs(y, t); // If dirichlet, overwrite with those boundary conditions
 
@@ -1496,27 +1960,44 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
     }
     else
     {
-        // Lambdas rather than std::bind_front. libstdc++ gives _Bind_front two
-        // implementations of operator(), chosen by #if
-        // __cpp_explicit_this_parameter -- four cv/ref-qualified overloads, or one
-        // with an explicit object parameter. clang only defines that macro from
-        // clang 20, and in libstdc++ before 14.4 the deducing-this overload fails
-        // std::function's _Callable check when the _Bind_front is converted as an
-        // lvalue. So (clang >= 20, libstdc++ < 14.4) rejected these three calls,
-        // which is exactly what ubuntu-24.04 gives CI's clang legs. Nothing here
-        // needed bind_front, so the portable spelling is also the clearer one.
-        y.AssignU([this](Index i, Position x) { return problem->InitialValue(i, x); });
-        y.AssignQ([this](Index i, Position x) { return problem->InitialDerivative(i, x); });
-
-        for (Index s = 0; s < nScalars; ++s)
+        if (problem->initialStateReadsGeometry())
         {
-            y.Scalar(s) = problem->InitialScalarValue(s);
+            // The case forms u0, q0, the aux variables and the scalars itself,
+            // from the geometry of an initial equilibrium. Everything below
+            // this -- the Dirichlet rows, sigma from the flux, the trace -- is
+            // the same on both paths and is what makes the two one initial
+            // condition rather than two that must agree.
+            setInitialStateFromGeometry();
+        }
+        else
+        {
+            // Lambdas rather than std::bind_front. libstdc++ gives _Bind_front
+            // two implementations of operator(), chosen by #if
+            // __cpp_explicit_this_parameter -- four cv/ref-qualified overloads,
+            // or one with an explicit object parameter. clang only defines that
+            // macro from clang 20, and in libstdc++ before 14.4 the
+            // deducing-this overload fails std::function's _Callable check when
+            // the _Bind_front is converted as an lvalue. So (clang >= 20,
+            // libstdc++ < 14.4) rejected these three calls, which is exactly
+            // what ubuntu-24.04 gives CI's clang legs. Nothing here needed
+            // bind_front, so the portable spelling is also the clearer one.
+            y.AssignU([this](Index i, Position x) { return problem->InitialValue(i, x); });
+            y.AssignQ([this](Index i, Position x) { return problem->InitialDerivative(i, x); });
+
+            for (Index s = 0; s < nScalars; ++s)
+            {
+                y.Scalar(s) = problem->InitialScalarValue(s);
+            }
+
+            if (nAux > 0)
+            {
+                y.AssignAux([this](Index i, Position x) { return problem->InitialAuxValue(i, x); });
+            }
         }
 
-        if (nAux > 0)
-        {
-            y.AssignAux([this](Index i, Position x) { return problem->InitialAuxValue(i, x); });
-        }
+        // After setInitialStateFromGeometry, which runs its own Picard passes
+        // and is the one thing on this path that moves psi.
+        assembleInitialBoundaryData();
 
         ApplyDirichletBCs(y, t);
 
@@ -1527,17 +2008,20 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
         y.EvaluateLambda();
     }
 
-    // The assembly at the top of this function ran before psi was set and
-    // before a restart was copied in, so for a datum that reads the geometry it
-    // used the geometry of a zero field. Everything that reads RF_cellwise and
-    // L_global is below this line, so re-assembling here is what those rows
-    // are actually solved with.
+    // RF_cellwise and L_global, with the state this function ends on.
+    //
+    // assembleInitialBoundaryData above assembled them from a psi that nothing
+    // since has moved, so on the cold path this repeats that evaluation. It is
+    // kept for the path where the two differ: a restart at another degree
+    // rebuilds sigma and the trace in between, and a datum that is not a pure
+    // function of t sees the state its rows are actually solved at. Everything
+    // that reads those two rows is below this line.
     //
     // Guarded, and not merely for the cost: unguarded it would be a second
     // evaluation of every case's boundary data at t0, which is a behaviour
     // change for a case whose hook is not a pure function of t. A case that
     // declares boundaryReadsGeometry has asked for exactly this.
-    if (problem->boundaryReadsGeometry())
+    if (datumReadsGeometry)
         updateBoundaryConditions(y, t0);
 
     dydt.zeroCoeffs();
@@ -1992,6 +2476,7 @@ void SystemSolver::clearCellwiseVecs()
     CEBlocks.clear();
     MXSolvers.clear();
     A1_cellwise.clear();
+    A1_trace = {Matrix(), Matrix()};
 }
 
 // The tau terms of one cell, in the full-width cell matrices: D (u, u), E (u,
@@ -2852,6 +3337,107 @@ Matrix SystemSolver::boundaryDatumRows(BoundarySide side, Time t) const
         }
     }
     return rows;
+}
+
+// See the declaration. The one term assembleBoundaryData writes for a Neumann
+// or Mixed end -- and boundaryRows for a linear general one -- is
+//
+//     L_global(var, face) += -c   at the lower face,   += +c   at the upper
+//
+// and the trace residual is (...) - L_global, so d(row)/dc is +1 below and -1
+// above. boundaryFace's normal is -1 below and +1 above, so the pair is
+// -normal, written once rather than as two branches that have to stay opposite.
+Matrix SystemSolver::boundaryDatumTraceRows(BoundarySide side, Time t) const
+{
+    Matrix rows = Matrix::Zero(nVars, nGeom);
+    if (!problem->boundaryReadsGeometry() || nGeom == 0)
+        return rows;
+
+    const Matrix dDatum = boundaryDatumGeometryDerivative(side, t);
+    if (dDatum.isZero(0.0))
+        return rows;
+
+    const BoundaryFace f = boundaryFace(side);
+    for (Index var = 0; var < nVars; ++var)
+    {
+        // A Dirichlet variable's datum reaches the cell rows, not this one;
+        // boundaryDatumRows has it.
+        if (problem->isBoundaryDirichlet(side, var))
+            continue;
+        auto const &bc = problem->boundaryCondition(side, var);
+        // A general row the BoundaryRows hook supplies has no datum to
+        // differentiate -- and cannot read the geometry either, because
+        // boundaryFaceState builds its State with no geometry slots. A *linear*
+        // general row does have one: boundaryRows takes it from the same
+        // boundaryDatum a Mixed end's comes from, so it reads the geometry by
+        // the same route and needs the same block.
+        if (bc.isGeneral() && !bc.isLinearRow())
+            continue;
+        // The sign is boundaryRowDp's, for these same four kinds and derived
+        // the same way -- a linear row's datum enters as -c, and the kind
+        // supplies the rest:
+        //
+        //   Neumann, Mixed, FluxRow:  +1 at the lower face, -1 at the upper
+        //   TraceRow:                 -1 at both
+        rows.row(var) =
+            (bc.kind == BoundaryKind::TraceRow ? -1.0 : -f.normal) * dDatum.row(var);
+    }
+    return rows;
+}
+
+// See the declaration. The three ways A1's trace blocks meet a full-length
+// vector, written once because the forward scatter, the Gauss-Seidel sweep and
+// every transposed solve each want one of them -- and because the trace offset
+// is the sort of arithmetic CLAUDE.md has a rule about keeping in one place.
+namespace
+{
+constexpr Index boundaryTraceFaces = 2;
+}
+
+void SystemSolver::addA1TraceTo(Vector const &dpsi, N_Vector out, double scale) const
+{
+    if (A1_trace[0].size() == 0)
+        return;
+    VectorWrapper w(N_VGetArrayPointer(out), N_VGetLength(out));
+    const Index lambdaAt = static_cast<Index>(nCells) * static_cast<Index>(localDOF);
+    for (Index e = 0; e < boundaryTraceFaces; ++e)
+    {
+        const Index face = e == 0 ? 0 : static_cast<Index>(nCells);
+        const Vector contribution = A1_trace[e] * dpsi;
+        for (Index var = 0; var < nVars; ++var)
+            w(lambdaAt + var * (static_cast<Index>(nCells) + 1) + face) +=
+                scale * contribution(var);
+    }
+}
+
+void SystemSolver::scatterA1TraceColumn(Index m, N_Vector out) const
+{
+    if (A1_trace[0].size() == 0)
+        return;
+    VectorWrapper w(N_VGetArrayPointer(out), N_VGetLength(out));
+    const Index lambdaAt = static_cast<Index>(nCells) * static_cast<Index>(localDOF);
+    for (Index e = 0; e < boundaryTraceFaces; ++e)
+    {
+        const Index face = e == 0 ? 0 : static_cast<Index>(nCells);
+        for (Index var = 0; var < nVars; ++var)
+            w(lambdaAt + var * (static_cast<Index>(nCells) + 1) + face) = A1_trace[e](var, m);
+    }
+}
+
+Vector SystemSolver::applyA1TraceTranspose(Vector const &lambda) const
+{
+    Vector out = Vector::Zero(nField);
+    if (A1_trace_transpose[0].size() == 0)
+        return out;
+    for (Index e = 0; e < boundaryTraceFaces; ++e)
+    {
+        const Index face = e == 0 ? 0 : static_cast<Index>(nCells);
+        Vector faceLambda(nVars);
+        for (Index var = 0; var < nVars; ++var)
+            faceLambda(var) = lambda(var * (static_cast<Index>(nCells) + 1) + face);
+        out.noalias() += A1_trace_transpose[e] * faceLambda;
+    }
+    return out;
 }
 
 SystemSolver::BoundaryFace SystemSolver::boundaryFace(BoundarySide side) const
@@ -3978,9 +4564,20 @@ SystemSolver::ReducedBlocks SystemSolver::buildReducedBlocks(DGSoln const &Y, Ph
     {
         const Matrix lower = boundaryDatumRows(BoundarySide::Lower, tEval);
         const Matrix upper = boundaryDatumRows(BoundarySide::Upper, tEval);
-        if (!lower.isZero(0.0) || !upper.isZero(0.0))
+        // The trace half, for a Neumann or Mixed datum. The two faces go into
+        // the coupling variable once for both halves: it is one geometry per
+        // face, and a case with a Dirichlet lower end and a Neumann upper one
+        // reads each face in one of the two blocks.
+        const Matrix lowerTrace = boundaryDatumTraceRows(BoundarySide::Lower, tEval);
+        const Matrix upperTrace = boundaryDatumTraceRows(BoundarySide::Upper, tEval);
+        const bool cells = !lower.isZero(0.0) || !upper.isZero(0.0);
+        const bool traces = !lowerTrace.isZero(0.0) || !upperTrace.isZero(0.0);
+        if (cells || traces)
         {
-            b.boundaryAg = {lower, upper};
+            if (cells)
+                b.boundaryAg = {lower, upper};
+            if (traces)
+                b.boundaryTraceAg = {lowerTrace, upperTrace};
             b.couplingPoints.push_back(grid.lowerBoundary());
             b.couplingPoints.push_back(grid.upperBoundary());
         }
@@ -4512,14 +5109,29 @@ SystemSolver::CouplingOperator SystemSolver::reducedCouplingOperator()
 
         // The Dirichlet data, at the two faces that follow the physics points
         // in the coupling variable. Each lands in the cell that owns its face.
+        const Index faceAt = nCells * m;
         if (reducedBlocks.boundaryAg[0].size() > 0)
         {
-            const Index faceAt = nCells * m;
             for (Index e = 0; e < 2; ++e)
             {
                 const Index cell = e == 0 ? 0 : nCells - 1;
                 w.segment(cell * localDOF, localDOF) -=
                     reducedBlocks.boundaryAg[e] * c.segment(faceAt + e * nGeom, nGeom);
+            }
+        }
+
+        // And the Neumann and Mixed data, off the same two faces, into the
+        // trace rows those ends' rows live in.
+        if (reducedBlocks.boundaryTraceAg[0].size() > 0)
+        {
+            const Index lambdaAt = nCells * localDOF;
+            for (Index e = 0; e < 2; ++e)
+            {
+                const Index face = e == 0 ? 0 : nCells;
+                const Vector contribution =
+                    reducedBlocks.boundaryTraceAg[e] * c.segment(faceAt + e * nGeom, nGeom);
+                for (Index var = 0; var < nVars; ++var)
+                    w(lambdaAt + var * (nCells + 1) + face) -= contribution(var);
             }
         }
 
@@ -5970,6 +6582,17 @@ void SystemSolver::transposeFieldCoupling()
     A1_transpose_cellwise.reserve(nCells);
     A2_transpose_cellwise.reserve(nCells);
 
+    // A1's trace rows, transposed where its cell rows are: a geometry-reading
+    // Neumann or Mixed datum's block. Materialised beside the cellwise one, and
+    // for the same reason -- a test zeroes it and requires the gradient to go
+    // wrong, which is the only thing that can tell a transposed block from a
+    // missing one.
+    for (Index e = 0; e < 2; ++e)
+        A1_trace_transpose[static_cast<size_t>(e)] =
+            A1_trace[static_cast<size_t>(e)].size() > 0
+                ? Matrix(A1_trace[static_cast<size_t>(e)].transpose())
+                : Matrix();
+
     for (Index f = 0; f < nField; ++f)
     {
         // A2 is stored as a full-length solution vector so that contracting it
@@ -6012,20 +6635,6 @@ std::string SystemSolver::scalarGeometryAdjointRefusal()
            "couple the field, so either would drop the share of the gradient that crosses between them "
            "with G itself correct. Run the forward problem, or the adjoint without the scalars or "
            "without the field.";
-}
-
-// See the declaration.
-std::string SystemSolver::boundaryGeometryTraceRefusal()
-{
-    return "A boundary datum that reads the geometry (boundaryReadsGeometry) is carried on a "
-           "Dirichlet end only, and this case has a Neumann, Mixed or general end as well. A "
-           "Dirichlet datum enters the first and last cells' q and u rows, where the coupled "
-           "Jacobian already has a block for it; the other kinds enter the trace row, and the "
-           "coupled blocks have no trace rows at all. Coupled without one, the datum's dependence "
-           "on the field would be missing from the Jacobian -- slow Newton at best, and the same "
-           "block missing from the adjoint is a wrong gradient. Make the end Dirichlet, drop "
-           "boundaryReadsGeometry, or run the equilibrium as a black box (FieldCoupling = "
-           "\"consistent\"), where the geometry is held fixed and all three kinds are allowed.";
 }
 
 // See the declaration.
@@ -6166,6 +6775,10 @@ void SystemSolver::solveCoupledAdjointExact()
 
         for (Index i = 0; i < nCells; ++i)
             S.col(m) += A1_transpose_cellwise[i] * squCol[m][i];
+        // A1's trace rows pair with the adjoint lambdas this solve returned.
+        // See solveTransportAdjoint's declaration: the lambdas leave the solve,
+        // they do not enter it, so its right-hand-side contract is untouched.
+        S.col(m) += applyA1TraceTranspose(lamCol[m]);
     }
 
     // B^T densely, through the model's own transposed apply. A model with a
@@ -6184,6 +6797,7 @@ void SystemSolver::solveCoupledAdjointExact()
     Vector r = G_field;
     for (Index i = 0; i < nCells; ++i)
         r -= A1_transpose_cellwise[i] * squ0[i];
+    r -= applyA1TraceTranspose(lam0);
 
     // Assign to a Vector before touching it: lu.solve() returns a lazy Solve<>
     // expression with no coefficient accessor.
@@ -6260,6 +6874,7 @@ void SystemSolver::solveCoupledAdjointIterative()
         Vector r = G_field;
         for (Index i = 0; i < nCells; ++i)
             r -= A1_transpose_cellwise[i] * adjoint_squ[i];
+        r -= applyA1TraceTranspose(adjoint_lambdas);
 
         Vector g(nField);
         fieldModel->solveBTranspose(g, r);
@@ -6340,11 +6955,12 @@ SystemSolver::AdjointCouplingOperator SystemSolver::fieldAdjointCouplingOperator
             out[i] = -(A2_transpose_cellwise[i] * zpsi);
         return out;
     };
-    op.applyCT = [this](std::vector<Vector> const &z)
+    op.applyCT = [this](std::vector<Vector> const &z, Vector const &lambda)
     {
         Vector out = Vector::Zero(nField);
         for (Index i = 0; i < nCells; ++i)
             out += A1_transpose_cellwise[i] * z[i];
+        out += applyA1TraceTranspose(lambda);
         return out;
     };
     op.finish = [this](Vector const &zeta)
@@ -6368,7 +6984,13 @@ SystemSolver::AdjointCouplingOperator SystemSolver::reducedAdjointCouplingOperat
     AdjointCouplingOperator op;
     op.n = nCells * m;
     op.gc = G_geometry.size() == op.n ? G_geometry : Vector::Zero(op.n);
-    op.applyCT = [this, m](std::vector<Vector> const &z)
+    // The lambdas go unread here, and that is the tier-1 adjoint refusal rather
+    // than an oversight: this coupling variable is the geometry at the physics
+    // nodes, cell by cell, and the two faces the boundary data read are not
+    // among them. assembleAdjointOperator refuses boundaryReadsGeometry at this
+    // tier for exactly that reason, so nothing reaches here with a face block
+    // to transpose. See boundaryGeometryAdjointRefusal.
+    op.applyCT = [this, m](std::vector<Vector> const &z, Vector const &)
     {
         Vector out(nCells * m);
         for (Index i = 0; i < nCells; ++i)
@@ -6440,7 +7062,7 @@ bool SystemSolver::adjointCouplingSweep(AdjointCouplingOperator const &op)
 
         solveTransportAdjoint(sweep == 0 ? G_y : cellwiseSum(G_y, op.applyLT(zeta)), adjoint_squ,
                               adjoint_lambdas);
-        const Vector g = op.gc - op.applyCT(adjoint_squ);
+        const Vector g = op.gc - op.applyCT(adjoint_squ, adjoint_lambdas);
 
         deltaPrev = delta;
         delta = g - zeta;
@@ -6468,7 +7090,7 @@ bool SystemSolver::adjointCouplingKrylov(AdjointCouplingOperator const &op)
     std::vector<Vector> squ0;
     Vector lam0;
     solveTransportAdjoint(G_y, squ0, lam0);
-    const Vector rhs = op.gc - op.applyCT(squ0);
+    const Vector rhs = op.gc - op.applyCT(squ0, lam0);
 
     N_Vector b = N_VNew_Serial(op.n, ctx), x = N_VClone(b);
     std::copy(rhs.data(), rhs.data() + op.n, N_VGetArrayPointer(b));
@@ -6492,7 +7114,7 @@ bool SystemSolver::adjointCouplingKrylov(AdjointCouplingOperator const &op)
             std::vector<Vector> squ;
             Vector lam;
             d->self->solveTransportAdjoint(d->op->applyLT(vc), squ, lam);
-            Eigen::Map<Vector>(N_VGetArrayPointer(out), n) = vc + d->op->applyCT(squ);
+            Eigen::Map<Vector>(N_VGetArrayPointer(out), n) = vc + d->op->applyCT(squ, lam);
             return 0;
         }
         catch (...)
@@ -6535,10 +7157,10 @@ void SystemSolver::adjointCouplingExact(AdjointCouplingOperator const &op)
     for (Index j = 0; j < op.n; ++j)
     {
         solveTransportAdjoint(op.applyLT(Vector::Unit(op.n, j)), squ, lam);
-        S.col(j) += op.applyCT(squ);
+        S.col(j) += op.applyCT(squ, lam);
     }
     solveTransportAdjoint(G_y, squ, lam);
-    const Vector rhs = op.gc - op.applyCT(squ);
+    const Vector rhs = op.gc - op.applyCT(squ, lam);
     // Assigned before use: never slice an Eigen solve() expression.
     const Vector zeta = S.partialPivLu().solve(rhs);
 
