@@ -95,6 +95,7 @@ class TransportSystem(_TransportSystem):
     regrid: Regrid
     readsGeometry: bool
     geometryDerivatives: GeometryDerivatives
+    boundaryReadsGeometry: bool
 
     def __init__(
         self,
@@ -170,6 +171,21 @@ class TransportSystem(_TransportSystem):
     def UpperBoundary(self, i: int, t: float) -> float: ...  # type: ignore[override]
     def dLowerBoundary_dt(self, i: int, t: float) -> float: ...  # type: ignore[override]
     def dUpperBoundary_dt(self, i: int, t: float) -> float: ...  # type: ignore[override]
+    # The same datum handed the geometry at its own face, for a case that
+    # declares boundaryReadsGeometry. One hook with a side rather than a
+    # Lower/Upper pair; `geometry` is a read-only StateField of the slots
+    # there, and is empty for a case that did not declare the flag.
+    # dBoundaryValue_dGeometry returns one entry per slot where the bound base
+    # takes an out-parameter -- hence the ignore, as above.
+    def BoundaryValue(  # type: ignore[override]
+        self, i: int, side: BoundarySide, t: float, geometry: StateField
+    ) -> float: ...
+    def dBoundaryValue_dt(  # type: ignore[override]
+        self, i: int, side: BoundarySide, t: float, geometry: StateField
+    ) -> float: ...
+    def dBoundaryValue_dGeometry(  # type: ignore[override]
+        self, i: int, side: BoundarySide, t: float, geometry: StateField
+    ) -> Any: ...
     # A general end's hook rows: the rows as one array of nVars, and their
     # derivatives as a dict of "lambda", "q", "sigma" and "aux" blocks.
     def BoundaryRows(self, side: BoundarySide, face: State, t: float) -> Any: ...  # type: ignore[override]

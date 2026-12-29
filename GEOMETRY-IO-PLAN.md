@@ -43,7 +43,7 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 3 | a geometry source's own output group | **built** (P4): `ModelOutput`, the three hooks on both models, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both specs, and the four naming refusals. C++ only; `manta.OutputGroup` and the trampolines are P8's, per §10.1. `ModelOutput::addVariable` has no `timeDependent` argument -- see §10.8 |
 | 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. **4b' built** (P6): `OutputKind`, `OutputSpec::kind`, `ComputeOutputTotals`, `numOutputProfiles`/`numOutputTotals`, the `OutputTotals` plan site, the `AtOutput` basis-node geometry site (the widening), and `totalStatesAt`/`computeDeclaredOutputTotals`. The trampolines and `manta.jax`'s `output` / `output_total` are P8's, per §10.1. The `outputSlice()` accessor shipped in P1. Two rulings in §10.11 |
 | 5 | initial state with geometry (two-stage) | **5a built** (P5): `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`, `InitialState`, `InitialScalarValueFromState`, the warm-start seed, the derived `q0`, `GeometryCadence::OncePerRun`, the `InitialState` plan site, the measurement line, and the opt-in Picard loop with `InitialGeometryIterations`. **5b built** (P5b): `EquilibriumModel::ReadRestart`, `FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`, `FieldModelEquilibrium`'s forwarding, `SystemSolver::{setRestartPath, readModelRestart, modelRestartPath, haveEquilibriumAt}`, `restartFileFor`, and the gate split. The trampolines and `manta.jax` are P8's, per §10.1. The three new hooks are *not* overloads -- see §10.9 |
-| 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. **One of those refusals is retired by P7** -- a datum is no longer Dirichlet-only. C++ only; the trampolines and `manta.jax`'s `boundary_value` are P8's, per §10.1 |
+| 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. **One of those refusals is retired by P7** -- a datum is no longer Dirichlet-only. The Python half is **built (P8a)**: `SystemSpec.boundaryReadsGeometry`, the three trampolines handed a named read-only geometry view, the class attribute on `manta.TransportSystem`, and `manta.jax`'s `boundary_value` with its two gradients. It is also what first *ran* the feature against a real field model, and found the initial-condition ordering bug in §10.13 |
 | 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | **built** (P7), on `BOUNDARY-CONDITIONS-PLAN.md`'s step 6 rather than on this one (D7): `boundaryDatumTraceRows`, `A1_trace` and its transpose, `ReducedBlocks::boundaryTraceAg`, the widened `AdjointCouplingOperator::applyCT`, and the retired refusal. It covers a **linear general row** too, not only Neumann and Mixed -- see §10.12, which also records what the transposition actually cost and one prediction here that did not hold |
 | 8 | the transposed boundary coupling, for adjoints | **built at tier 2** (P2), and it arrived free exactly as predicted: nothing was written for it, because `assembleAdjointOperator` rebuilds `A1` from the forward blocks and transposes wholesale. **Tier 1 is the case the fallback was kept for** and is refused; see §10.7 |
 
@@ -1629,6 +1629,21 @@ have nothing to do with its own change.
    > and never into its right-hand side. §10.12.
 8. **P8, the Python halves of everything**, and one `stubs-update`.
 
+   > **Split into three, one per lane, built in this order.** The reason P8 is
+   > one item above is the `.pyi` conflict, and that is a hazard between
+   > *concurrent* branches only: three PRs in sequence each end with their own
+   > `stubs-update` and never meet. Against that, one PR carrying the boundary
+   > data, the outputs, the model's output group and the initial state would be
+   > four unrelated surfaces in one review, each with its own RED.
+   >
+   > * **P8a, the boundary half** (steps 6 + 7). Built.
+   > * **P8b, the output half** (steps 3, 4a and 4b'): `manta.Output`,
+   >   `OutputKind`, `ComputeOutputs`, `ComputeOutputTotals`,
+   >   `manta.OutputGroup` and the model's three output hooks.
+   > * **P8c, the initial-state half** (steps 5a + 5b): `InitialProfiles`,
+   >   `InitialState`, `InitialEquilibrium`, `InitialFieldFromProfiles`,
+   >   `InitialScalarValueFromState`, and `ReadRestart`.
+
 **Concurrency is two sustained, three at the peak**, and the ceiling is not code
 overlap:
 
@@ -2082,6 +2097,51 @@ reason: that tier's transposed coupling variable is the geometry at the physics
 nodes cell by cell, and the two faces are not among them. §10.7 has it. Tier
 2's adjoint carries both halves and is checked against a transposed finite
 difference at each.
+
+### 10.13 What the Python half found: a datum assembled before psi
+
+P8a is the first thing in either plan to run a geometry-reading boundary datum
+against a **real** field model, and it failed on the first try, in the C++ that
+shipped with P2 and passed every check P2 ran:
+
+```
+RuntimeError: ThetaPinchEquilibrium: V' = 0.000000 at x = 0.000000,
+and no equilibrium has a non-positive V'
+```
+
+`setInitialConditions` opened with `updateBoundaryConditions(t0)` -- which
+assembles `RF_cellwise` and `L_global`, and therefore evaluates every boundary
+datum -- and seeded `psi` from `InitialFieldValue` **four lines later**. So the
+first datum of the run was handed the geometry of a zero field. P2 knew that
+much: it put a second, guarded `updateBoundaryConditions(y, t0)` at the bottom
+of the same function, with a comment saying the first set of numbers is
+overwritten before anything reads them.
+
+**That reasoning holds for the numbers and not for the call.** A real
+equilibrium model does not *return* the geometry of a zero field; it refuses
+it, because its metric divides by something the field sets. The call never came
+back, so there was nothing to overwrite. Nothing in the tree caught it: no C++
+case declares `boundaryReadsGeometry`, and the unit tests' models are closed
+forms that are perfectly happy at `psi = 0`.
+
+The fix is ordering, not arithmetic. The opening assembly is skipped for a case
+that declares the flag, and `assembleInitialBoundaryData` runs it on each path
+at the point where `psi` is final -- after `InitialFieldValue` and after
+`setInitialStateFromGeometry`'s Picard passes on the cold path, after the
+restart's copy or transfer on the other -- and in both cases before
+`ApplyDirichletBCs`, which is the only reader of a boundary datum in between.
+The guarded assembly at the bottom stays, for the one path where the two
+differ: a restart at another degree rebuilds sigma and the trace between them.
+
+Two things worth carrying forward from it.
+
+* **A toy model is not a model.** Every test of this feature before P8a used a
+  geometry that is a closed form of `x` and never refuses anything, which is
+  exactly the property a real one does not have. The refusal is the interesting
+  behaviour, and it was on the other side of a boundary no test crossed.
+* **"It is overwritten before anything reads it" is an argument about values.**
+  It says nothing about whether the write itself is allowed to happen, and a
+  hook that can refuse turns the two into different questions.
 
 ### 10.6 Still open
 

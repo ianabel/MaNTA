@@ -22,9 +22,13 @@ small arrays, against an evaluation of the whole physics.
 import functools
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 INITIAL_HOOKS = ("InitialValue", "InitialAuxValue")
+
+# The three trampoline methods derived from one pure `boundary_value`.
+BOUNDARY_VALUE_HOOKS = ("BoundaryValue", "dBoundaryValue_dt", "dBoundaryValue_dGeometry")
 
 
 def jit_initial_hooks(cls):
@@ -56,6 +60,73 @@ def _jitted_hook(f):
 
     hook._manta_jitted = True
     return hook
+
+
+def derive_boundary_value(cls, base):
+    """Give `cls` the three boundary hooks, if it supplies `boundary_value`.
+
+    The pure function is ``boundary_value(index, side, t, geometry, params)``,
+    and the other two are its gradients: ``jax.grad`` in ``t`` is the datum's
+    time derivative at fixed geometry, which is what MaNTA means by
+    dBoundaryValue_dt, and ``jax.grad`` in ``geometry`` is the row of the
+    coupled Jacobian the boundary contributes. Writing them out by hand is the
+    thing manta.jax exists to avoid.
+
+    Installed on the class and only when the subclass writes the pure function,
+    for two reasons. pybind11 caches "this type has no override of that name"
+    keyed on the *type*, so an instance attribute installed later would be
+    looked for once and never again; and a case that writes LowerBoundary and
+    UpperBoundary, which is every JAX case written so far, must not acquire a
+    BoundaryValue that raises.
+
+    `index` and `side` are static: `side` is a manta.BoundarySide, which is
+    hashable and is not a JAX type, so it can be a jit constant and cannot be
+    a traced argument.
+    """
+    if getattr(cls, "boundary_value", None) is getattr(base, "boundary_value", None):
+        return
+    for name in BOUNDARY_VALUE_HOOKS:
+        if name in cls.__dict__:  # written by hand: leave it alone
+            continue
+        setattr(cls, name, _BOUNDARY_VALUE_HOOKS[name])
+
+
+def _boundary_programs(self):
+    """The jitted value and its two gradients, built once per instance."""
+    programs = self.__dict__.get("_manta_boundary_programs")
+    if programs is None:
+        value = jax.jit(type(self).boundary_value, static_argnums=(0, 1, 2))
+        programs = (
+            value,
+            jax.jit(jax.grad(type(self).boundary_value, argnums=3), static_argnums=(0, 1, 2)),
+            jax.jit(jax.grad(type(self).boundary_value, argnums=4), static_argnums=(0, 1, 2)),
+        )
+        self.__dict__["_manta_boundary_programs"] = programs
+    return programs
+
+
+def _BoundaryValue(self, index, side, t, geometry):
+    value = _boundary_programs(self)[0]
+    return float(value(self, int(index), side, float(t), jnp.asarray(geometry), self.params))
+
+
+def _dBoundaryValue_dt(self, index, side, t, geometry):
+    d_dt = _boundary_programs(self)[1]
+    return float(d_dt(self, int(index), side, float(t), jnp.asarray(geometry), self.params))
+
+
+def _dBoundaryValue_dGeometry(self, index, side, t, geometry):
+    d_dg = _boundary_programs(self)[2]
+    return np.asarray(
+        d_dg(self, int(index), side, float(t), jnp.asarray(geometry), self.params)
+    )
+
+
+_BOUNDARY_VALUE_HOOKS = {
+    "BoundaryValue": _BoundaryValue,
+    "dBoundaryValue_dt": _dBoundaryValue_dt,
+    "dBoundaryValue_dGeometry": _dBoundaryValue_dGeometry,
+}
 
 
 def input_key(*trees):

@@ -7,7 +7,7 @@ from typing import NamedTuple, Any
 from functools import partial
 from .state import MaNTA_Decorator, Physics_Decorator, State
 from .scalars import ScalarConstraints
-from .hooks import InputCache, jit_initial_hooks
+from .hooks import InputCache, derive_boundary_value, jit_initial_hooks
 from .compiling import compile_programs, in_one_shape
 from abc import abstractmethod
 import equinox as eqx
@@ -73,6 +73,12 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         jit_initial_hooks(cls)
+        # A case whose boundary data read the geometry writes one pure
+        # `boundary_value(index, side, t, geometry, params)`; the three hooks
+        # MaNTA calls are its value and two of its gradients. Installed only
+        # when the case writes it, so a case with LowerBoundary/UpperBoundary
+        # is untouched.
+        derive_boundary_value(cls, VectorizedTransportSystem)
 
     def __init__(self, spec, spatialParameters=False):
         MaNTA.TransportSystem.__init__(self, spec)

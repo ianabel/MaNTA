@@ -260,6 +260,19 @@ class TransportSystem(_core.TransportSystem):
     ``Differenced`` (the solver differences the values) or ``None_``, the
     default, which runs a field as a black box. Both are honoured like
     ``regrid``.
+
+    A case whose *boundary data* read the geometry declares
+    ``boundaryReadsGeometry = True`` as well, and writes ``BoundaryValue(index,
+    side, t, geometry)`` in place of the ``LowerBoundary``/``UpperBoundary``
+    pair -- one hook with a side, because arity cannot tell the two apart from
+    Python. ``geometry`` is a read-only view of the slots at that face, indexed
+    by name or by position, and it is **empty** unless the flag is set and a
+    model is attached, so an override checks ``len(geometry)`` before it
+    indexes. ``dBoundaryValue_dt`` is the datum's time derivative at fixed
+    geometry, and ``dBoundaryValue_dGeometry`` returns one entry per slot --
+    the boundary's factor of the coupled Jacobian, needed for the same reason
+    ``dSigmaFn_dGeometry`` is. The flag requires ``readsGeometry``, which
+    ``SystemSpec.validate`` checks.
     """
 
     # Overridden by subclasses. Empty rather than absent so that a case which
@@ -270,6 +283,7 @@ class TransportSystem(_core.TransportSystem):
     regrid = Regrid.Fixed
     readsGeometry = False
     geometryDerivatives = GeometryDerivatives.None_
+    boundaryReadsGeometry = False
 
     def __init__(self, spec=None, *, variables=None, scalars=None, aux=None):
         cls = type(self)
@@ -284,6 +298,7 @@ class TransportSystem(_core.TransportSystem):
             # default.
             regrid = spec.regrid if spec.regrid != Regrid.Fixed else cls.regrid
             reads = spec.readsGeometry or cls.readsGeometry
+            boundary_reads = spec.boundaryReadsGeometry or cls.boundaryReadsGeometry
             derivs = (
                 spec.geometryDerivatives
                 if spec.geometryDerivatives != GeometryDerivatives.None_
@@ -292,6 +307,7 @@ class TransportSystem(_core.TransportSystem):
             if (
                 regrid != spec.regrid
                 or reads != spec.readsGeometry
+                or boundary_reads != spec.boundaryReadsGeometry
                 or derivs != spec.geometryDerivatives
             ):
                 spec = SystemSpec(
@@ -301,6 +317,7 @@ class TransportSystem(_core.TransportSystem):
                     regrid=regrid,
                     readsGeometry=reads,
                     geometryDerivatives=derivs,
+                    boundaryReadsGeometry=boundary_reads,
                 )
             super().__init__(spec)
             return
@@ -312,6 +329,7 @@ class TransportSystem(_core.TransportSystem):
             regrid=cls.regrid,
             readsGeometry=cls.readsGeometry,
             geometryDerivatives=cls.geometryDerivatives,
+            boundaryReadsGeometry=cls.boundaryReadsGeometry,
         )
 
         if not spec.variables:

@@ -128,7 +128,8 @@ class PythonThetaPinch(manta.TransportSystem):
         return self.T * (self.edge + (self.centre - self.edge) * (1.0 - x * x))
 
 
-def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True, **kwargs):
+def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
+                    boundary_geometry=False, **kwargs):
     """The same case on manta.jax, its geometry derivatives by autodiff.
 
     Built in a function so the module imports without JAX; the caller needs
@@ -146,6 +147,12 @@ def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
     ``pointwise_scalar_hook`` it then has no ``dSources_dScalars`` at all, as
     pybind11's lookup sees it, so the source–scalar coupling can come only from
     that batched block.
+
+    With ``boundary_geometry``, the wall holds a density rather than a value of
+    N: the datum is ``V'(1) n_edge``, written as the pure ``boundary_value``
+    that manta.jax derives ``BoundaryValue`` and its two gradients from. The
+    gradient in the geometry is the one that matters -- it is the boundary's
+    factor of the coupled Jacobian, and nothing else in the case produces it.
     """
     from typing import NamedTuple
 
@@ -163,6 +170,7 @@ def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
         readsGeometry = True
         geometryDerivatives = manta.GeometryDerivatives.Analytic
         regrid = manta.Regrid.InPlace
+        boundaryReadsGeometry = boundary_geometry
 
         def __init__(self, D0=0.5, T=0.3, scalars=False):
             self.with_scalars = scalars
@@ -217,6 +225,16 @@ def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
 
         def UpperBoundary(self, index, t):
             return self.wallA * self.edge
+
+        # Only with `boundary_geometry`: the wall value is V' there times the
+        # edge density. One pure function; manta.jax turns it into
+        # BoundaryValue, dBoundaryValue_dt and dBoundaryValue_dGeometry.
+        if boundary_geometry:
+
+            def boundary_value(self, index, side, t, geometry, params):
+                if side == manta.BoundarySide.Upper:
+                    return geometry[0] * self.edge
+                return jnp.asarray(0.0)
 
         def InitialValue(self, index, x):
             return self.wallA * (self.edge + (self.centre - self.edge) * (1.0 - x * x))
