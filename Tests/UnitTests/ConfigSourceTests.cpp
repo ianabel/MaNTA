@@ -711,6 +711,40 @@ BOOST_AUTO_TEST_CASE(the_objective_test_refuses_what_cannot_work)
                        "agree"));
 }
 
+BOOST_AUTO_TEST_CASE(the_flux_balance_keys_are_read_and_refused_where_they_mean_nothing)
+{
+    const std::string steady = "SteadyStateSolve = true\n";
+    const std::string test = steady + "SteadyStateTest = \"FluxBalance\"\n";
+    const SolverConfig c = load(minimal + test + "FluxBalanceTolerance = [0.02]\nFluxBalanceFloor = 0.2\n");
+    BOOST_TEST(c.FluxBalanceTolerance == (std::vector<double>{0.02}), boost::test_tools::per_element());
+    BOOST_TEST(c.FluxBalanceFloor == 0.2);
+    BOOST_TEST(!c.MeasureFluxBalance);
+    BOOST_TEST(load(minimal + steady + "MeasureFluxBalance = true\nFluxBalanceFloor = 0.2\n").MeasureFluxBalance);
+
+    auto refused = [&](std::string const &extra, std::string const &needle)
+    {
+        try
+        {
+            load(minimal + extra);
+        }
+        catch (std::invalid_argument const &e)
+        {
+            return std::string(e.what()).find(needle) != std::string::npos;
+        }
+        return false;
+    };
+    const std::string on = test + "FluxBalanceTolerance = 0.02\n";
+    BOOST_TEST(refused(test, "FluxBalanceTolerance"));
+    BOOST_TEST(refused(steady + "FluxBalanceTolerance = 0.02\n", "only the FluxBalance test"));
+    BOOST_TEST(refused(steady + "FluxBalanceFloor = 0.2\n", "FluxBalanceFloor"));
+    BOOST_TEST(refused(on + "SteadyStateSolver = \"TimeMarch\"\n", "steady solve's"));
+    BOOST_TEST(refused(steady + "MeasureFluxBalance = true\nSteadyStateSolver = \"TimeMarch\"\n",
+                       "steady solve's"));
+    BOOST_TEST(refused(on + "DegreeAdaptation = true\n", "cannot be combined"));
+    BOOST_TEST(refused(on + "DegreeLadder = [1]\nGridLadder = [2]\n", "cannot be combined"));
+    BOOST_TEST(refused(on + "FieldModel = \"Anything\"\n", "FieldModel"));
+}
+
 BOOST_AUTO_TEST_CASE(the_objective_adaptation_target_takes_what_it_needs_and_refuses_the_rest)
 {
     const std::string steady = "SteadyStateSolve = true\n";

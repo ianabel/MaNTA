@@ -72,6 +72,7 @@ set(MANTA_CORE_SOURCES
   FieldModel.cpp
   FieldModelEquilibrium.cpp
   GeometrySource.cpp
+  FluxBalance.cpp
   MaNTA.cpp
   Matrices.cpp
   MeshAdaptation.cpp

@@ -1393,7 +1393,8 @@ These are deliberate and tracked, not oversights:
 
 * **`SteadyState.cpp`'s KINSOL path is covered by its output more than by its
   algorithm.** The default `NewtonStep` loop has `SteadyNewtonStepTests.cpp` and
-  the `Objective` test `ObjectiveSteadyTests.cpp`. At first nothing called `solveSteadyState`
+  the `Objective` test `ObjectiveSteadyTests.cpp`, the `FluxBalance` one
+  `FluxBalanceTests.cpp`. At first nothing called `solveSteadyState`
   from a test at all -- the only mentions of it under `Tests/` were config
   parsing in `ConfigSourceTests.cpp` and the tolerance setter in
   `SolverPlumbingTests.cpp`. Two cases in `SolverLifecycleTests.cpp` were the

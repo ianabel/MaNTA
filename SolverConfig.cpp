@@ -337,6 +337,9 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
     READ(ObjectiveTolerance, std::vector<double>);
     READ(ObjectiveAbsoluteTolerance, std::vector<double>);
     READ(ObjectiveBudget, std::vector<double>);
+    READ(FluxBalanceTolerance, std::vector<double>);
+    READ(FluxBalanceFloor, double);
+    READ(MeasureFluxBalance, bool);
     READ(SteadyStateStepTolerance, double);
     READ(SteadyStateMeasureCorrection, bool);
     READ(SteadyStateDiagnostics, bool);
@@ -793,6 +796,41 @@ SolverConfig loadSolverConfig(ConfigSource const &source, Reader reader)
                     "would change nothing.",
                     *s, c.SteadyStateTest));
 
+    // The flux balance. What the run is made of -- its scalars, its field model --
+    // is not known here; applySolverConfig and the solve's start refuse those.
+    if (c.SteadyStateTest == "FluxBalance")
+    {
+        if (c.FluxBalanceTolerance.empty())
+            throw std::invalid_argument(
+                "SteadyStateTest = \"FluxBalance\" needs FluxBalanceTolerance: the relative "
+                "difference allowed between the flux balance needs and the flux the case gives.");
+        if (c.DegreeAdaptation || c.MeshAdaptation || !c.DegreeLadder.empty() || !c.GridLadder.empty())
+            throw std::invalid_argument(
+                "SteadyStateTest = \"FluxBalance\" cannot be combined with DegreeAdaptation, "
+                "MeshAdaptation, DegreeLadder or GridLadder: each level would stop at its own "
+                "mesh's limit, which they do not read. MeasureFluxBalance reports the balance "
+                "under any other test.");
+        if (!c.FieldModel.empty())
+            throw std::invalid_argument(
+                "SteadyStateTest = \"FluxBalance\" cannot stop a solve with a FieldModel: the "
+                "flux balance does not see the field's equations converge. MeasureFluxBalance "
+                "reports it under any other test.");
+    }
+    else if (auto s = spelling("FluxBalanceTolerance"))
+        throw std::invalid_argument(std::format(
+            "{} is given, but SteadyStateTest is \"{}\": only the FluxBalance test reads it, and "
+            "it would change nothing.",
+            *s, c.SteadyStateTest));
+    else if (auto f = spelling("FluxBalanceFloor"); f && !c.MeasureFluxBalance)
+        throw std::invalid_argument(std::format(
+            "{} is given, but the run neither stops on the flux balance (SteadyStateTest = "
+            "\"FluxBalance\") nor measures it (MeasureFluxBalance).",
+            *f));
+    if ((c.SteadyStateTest == "FluxBalance" || c.MeasureFluxBalance) && c.SteadyStateSolver == "TimeMarch")
+        throw std::invalid_argument(
+            "The flux balance is a steady solve's: SteadyStateTest = \"FluxBalance\" and "
+            "MeasureFluxBalance need SteadyStateSolver = \"PseudoTransient\" or \"Newton\".");
+
     return c;
 }
 
@@ -1160,11 +1198,19 @@ void applySolverConfig(SolverConfig const &config, SystemSolver &system)
                 config.ObjectiveBudget.size()));
         system.setSteadyTest(SystemSolver::SteadyTest::Objective);
     }
+    else if (config.SteadyStateTest == "FluxBalance")
+    {
+        system.setFluxBalanceTolerance(config.FluxBalanceTolerance);
+        system.setSteadyTest(SystemSolver::SteadyTest::FluxBalance);
+        system.checkFluxBalanceTest();
+    }
     else
         throw std::invalid_argument(
-            "SteadyStateTest must be \"Residual\", \"NewtonStep\" or \"Objective\"; got \"" +
+            "SteadyStateTest must be \"Residual\", \"NewtonStep\", \"Objective\" or \"FluxBalance\"; got \"" +
             config.SteadyStateTest + "\".");
     system.setMeasureSteadyCorrection(config.SteadyStateMeasureCorrection);
+    system.setFluxBalanceFloor(config.FluxBalanceFloor);
+    system.setMeasureFluxBalance(config.MeasureFluxBalance);
 
     if (config.SteadyStateSolver == "PseudoTransient")
         system.setSteadyMode(SystemSolver::SteadyMode::PseudoTransient);

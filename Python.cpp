@@ -527,7 +527,8 @@ PYBIND11_MODULE(_manta, m) {
       .value("InitialProjection", EvaluationKind::InitialProjection)
       .value("MassMatrix", EvaluationKind::MassMatrix)
       .value("DiscretisationEstimate", EvaluationKind::DiscretisationEstimate)
-      .value("BoundaryRows", EvaluationKind::BoundaryRows);
+      .value("BoundaryRows", EvaluationKind::BoundaryRows)
+      .value("FluxBalance", EvaluationKind::FluxBalance);
 
   py::enum_<EvaluationEntry>(m, "EvaluationEntry")
       .value("ComputePhysics", EvaluationEntry::ComputePhysics)
@@ -547,7 +548,8 @@ PYBIND11_MODULE(_manta, m) {
       .value("PerAdjointSolve", EvaluationCadence::PerAdjointSolve)
       .value("OncePerRun", EvaluationCadence::OncePerRun)
       .value("OncePerSolver", EvaluationCadence::OncePerSolver)
-      .value("PerObjectiveEstimate", EvaluationCadence::PerObjectiveEstimate);
+      .value("PerObjectiveEstimate", EvaluationCadence::PerObjectiveEstimate)
+      .value("PerSteadySolve", EvaluationCadence::PerSteadySolve);
 
   auto positions = [](std::vector<Position> const &x) {
     return py::array_t<double>(static_cast<py::ssize_t>(x.size()), x.data());
@@ -1101,7 +1103,9 @@ PYBIND11_MODULE(_manta, m) {
       "the state is as converged as the solve can make it.\n"
       "Refined: a sliced solve under DegreeAdaptation converged a level and raised "
       "the degree. Not a failure, and not the end: continue_steady() solves the "
-      "next level, starting from this one's answer.\n\n"
+      "next level, starting from this one's answer.\n"
+      "MeshLimited: SteadyStateTest = FluxBalance only. The solve is done and the flux "
+      "balance is still above its target, which this mesh and degree cannot meet.\n\n"
       "An IntEnum, so a traced outcome compares with the members under jit: "
       "jnp.equal(outcome, SteadyOutcome.Converged).")
       .value("NotRun", SystemSolver::SteadyOutcome::NotRun,
@@ -1123,6 +1127,11 @@ PYBIND11_MODULE(_manta, m) {
              "A sliced solve under DegreeAdaptation converged a level and raised the "
              "degree. Not the end: continue_steady() solves the next level from this "
              "one's answer.")
+      .value("MeshLimited", SystemSolver::SteadyOutcome::MeshLimited,
+             "SteadyStateTest = FluxBalance only: the solve has converged, or its flux "
+             "balance has stopped changing, with the balance still above "
+             "FluxBalanceTolerance. What is left is the mesh's error: refine it or raise "
+             "the degree.")
       .finalize();
 
   py::class_<PyRunner, py::smart_holder>(m, "Runner")
