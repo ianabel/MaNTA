@@ -720,12 +720,19 @@ SystemSolver::evaluateFieldCoupling(DGSoln const &Y, DGSoln const &Ydot,
         for (BoundarySide side : {BoundarySide::Lower, BoundarySide::Upper})
         {
             const Matrix rows = boundaryDatumRows(side, tEval);
-            if (rows.isZero(0.0))
+            // A non-Dirichlet datum's half, which lands in that face's trace
+            // rows instead. One dGeometry/dpsi serves both: it is the geometry
+            // at one face, and the kinds differ only in which rows read it.
+            const Matrix trace = boundaryDatumTraceRows(side, tEval);
+            if (rows.isZero(0.0) && trace.isZero(0.0))
                 continue;
             const BoundaryFace f = boundaryFace(side);
             dGdPsi.setZero();
             fieldModel->dGeometry_dpsi(dGdPsi, psi, f.x, tEval);
-            d.A1[f.cell].noalias() += rows * dGdPsi;
+            if (!rows.isZero(0.0))
+                d.A1[f.cell].noalias() += rows * dGdPsi;
+            if (!trace.isZero(0.0))
+                d.A1trace[static_cast<size_t>(f.side)] = trace * dGdPsi;
         }
     }
 
@@ -808,9 +815,16 @@ void SystemSolver::applyFieldCoupling(FieldCouplingDerivatives const &d, double 
     Matrix dRdpsi = d.dRdpsi, dRddpsidt = d.dRddpsidt;
     fieldModel->updateFieldJacobian(dRdpsi, dRddpsidt, alphaValue);
 
-    // ---- A1, as evaluated, and its scalar rows.
+    // ---- A1, as evaluated, and its trace and scalar rows.
     for (Index i = 0; i < nCells; ++i)
         A1_cellwise[i] = d.A1[i];
+    // Both ends together: a record with one end's block filled and the other's
+    // empty has to leave the other empty here, not stale from a previous build.
+    A1_trace = d.A1trace;
+    if (A1_trace[0].size() == 0 && A1_trace[1].size() > 0)
+        A1_trace[0] = Matrix::Zero(nVars, nField);
+    if (A1_trace[1].size() == 0 && A1_trace[0].size() > 0)
+        A1_trace[1] = Matrix::Zero(nVars, nField);
     A1_scalar = d.A1scalar;
 }
 
@@ -821,6 +835,7 @@ void SystemSolver::scatterA1Column(Index m, N_Vector out) const
     v.setZero();
     for (Index i = 0; i < nCells; ++i)
         v.segment(i * localDOF, localDOF) = A1_cellwise[i].col(m);
+    scatterA1TraceColumn(m, out);
     if (A1_scalar.size() > 0)
         DGSoln(nVars, grid, k, N_VGetArrayPointer(out), nScalars, nAux, nField).Scalars() = A1_scalar.col(m);
 }
@@ -832,6 +847,7 @@ void SystemSolver::subtractA1Times(Vector const &dpsi, N_Vector work) const
     VectorWrapper w(N_VGetArrayPointer(work), N_VGetLength(work));
     for (Index i = 0; i < nCells; ++i)
         w.segment(i * localDOF, localDOF) -= A1_cellwise[i] * dpsi;
+    addA1TraceTo(dpsi, work, -1.0);
     if (A1_scalar.size() > 0)
         DGSoln(nVars, grid, k, N_VGetArrayPointer(work), nScalars, nAux, nField).Scalars() -= A1_scalar * dpsi;
 }
@@ -2399,6 +2415,7 @@ void SystemSolver::clearCellwiseVecs()
     CEBlocks.clear();
     MXSolvers.clear();
     A1_cellwise.clear();
+    A1_trace = {Matrix(), Matrix()};
 }
 
 // The tau terms of one cell, in the full-width cell matrices: D (u, u), E (u,
@@ -3259,6 +3276,107 @@ Matrix SystemSolver::boundaryDatumRows(BoundarySide side, Time t) const
         }
     }
     return rows;
+}
+
+// See the declaration. The one term assembleBoundaryData writes for a Neumann
+// or Mixed end -- and boundaryRows for a linear general one -- is
+//
+//     L_global(var, face) += -c   at the lower face,   += +c   at the upper
+//
+// and the trace residual is (...) - L_global, so d(row)/dc is +1 below and -1
+// above. boundaryFace's normal is -1 below and +1 above, so the pair is
+// -normal, written once rather than as two branches that have to stay opposite.
+Matrix SystemSolver::boundaryDatumTraceRows(BoundarySide side, Time t) const
+{
+    Matrix rows = Matrix::Zero(nVars, nGeom);
+    if (!problem->boundaryReadsGeometry() || nGeom == 0)
+        return rows;
+
+    const Matrix dDatum = boundaryDatumGeometryDerivative(side, t);
+    if (dDatum.isZero(0.0))
+        return rows;
+
+    const BoundaryFace f = boundaryFace(side);
+    for (Index var = 0; var < nVars; ++var)
+    {
+        // A Dirichlet variable's datum reaches the cell rows, not this one;
+        // boundaryDatumRows has it.
+        if (problem->isBoundaryDirichlet(side, var))
+            continue;
+        auto const &bc = problem->boundaryCondition(side, var);
+        // A general row the BoundaryRows hook supplies has no datum to
+        // differentiate -- and cannot read the geometry either, because
+        // boundaryFaceState builds its State with no geometry slots. A *linear*
+        // general row does have one: boundaryRows takes it from the same
+        // boundaryDatum a Mixed end's comes from, so it reads the geometry by
+        // the same route and needs the same block.
+        if (bc.isGeneral() && !bc.isLinearRow())
+            continue;
+        // The sign is boundaryRowDp's, for these same four kinds and derived
+        // the same way -- a linear row's datum enters as -c, and the kind
+        // supplies the rest:
+        //
+        //   Neumann, Mixed, FluxRow:  +1 at the lower face, -1 at the upper
+        //   TraceRow:                 -1 at both
+        rows.row(var) =
+            (bc.kind == BoundaryKind::TraceRow ? -1.0 : -f.normal) * dDatum.row(var);
+    }
+    return rows;
+}
+
+// See the declaration. The three ways A1's trace blocks meet a full-length
+// vector, written once because the forward scatter, the Gauss-Seidel sweep and
+// every transposed solve each want one of them -- and because the trace offset
+// is the sort of arithmetic CLAUDE.md has a rule about keeping in one place.
+namespace
+{
+constexpr Index boundaryTraceFaces = 2;
+}
+
+void SystemSolver::addA1TraceTo(Vector const &dpsi, N_Vector out, double scale) const
+{
+    if (A1_trace[0].size() == 0)
+        return;
+    VectorWrapper w(N_VGetArrayPointer(out), N_VGetLength(out));
+    const Index lambdaAt = static_cast<Index>(nCells) * static_cast<Index>(localDOF);
+    for (Index e = 0; e < boundaryTraceFaces; ++e)
+    {
+        const Index face = e == 0 ? 0 : static_cast<Index>(nCells);
+        const Vector contribution = A1_trace[e] * dpsi;
+        for (Index var = 0; var < nVars; ++var)
+            w(lambdaAt + var * (static_cast<Index>(nCells) + 1) + face) +=
+                scale * contribution(var);
+    }
+}
+
+void SystemSolver::scatterA1TraceColumn(Index m, N_Vector out) const
+{
+    if (A1_trace[0].size() == 0)
+        return;
+    VectorWrapper w(N_VGetArrayPointer(out), N_VGetLength(out));
+    const Index lambdaAt = static_cast<Index>(nCells) * static_cast<Index>(localDOF);
+    for (Index e = 0; e < boundaryTraceFaces; ++e)
+    {
+        const Index face = e == 0 ? 0 : static_cast<Index>(nCells);
+        for (Index var = 0; var < nVars; ++var)
+            w(lambdaAt + var * (static_cast<Index>(nCells) + 1) + face) = A1_trace[e](var, m);
+    }
+}
+
+Vector SystemSolver::applyA1TraceTranspose(Vector const &lambda) const
+{
+    Vector out = Vector::Zero(nField);
+    if (A1_trace_transpose[0].size() == 0)
+        return out;
+    for (Index e = 0; e < boundaryTraceFaces; ++e)
+    {
+        const Index face = e == 0 ? 0 : static_cast<Index>(nCells);
+        Vector faceLambda(nVars);
+        for (Index var = 0; var < nVars; ++var)
+            faceLambda(var) = lambda(var * (static_cast<Index>(nCells) + 1) + face);
+        out.noalias() += A1_trace_transpose[e] * faceLambda;
+    }
+    return out;
 }
 
 SystemSolver::BoundaryFace SystemSolver::boundaryFace(BoundarySide side) const
@@ -4385,9 +4503,20 @@ SystemSolver::ReducedBlocks SystemSolver::buildReducedBlocks(DGSoln const &Y, Ph
     {
         const Matrix lower = boundaryDatumRows(BoundarySide::Lower, tEval);
         const Matrix upper = boundaryDatumRows(BoundarySide::Upper, tEval);
-        if (!lower.isZero(0.0) || !upper.isZero(0.0))
+        // The trace half, for a Neumann or Mixed datum. The two faces go into
+        // the coupling variable once for both halves: it is one geometry per
+        // face, and a case with a Dirichlet lower end and a Neumann upper one
+        // reads each face in one of the two blocks.
+        const Matrix lowerTrace = boundaryDatumTraceRows(BoundarySide::Lower, tEval);
+        const Matrix upperTrace = boundaryDatumTraceRows(BoundarySide::Upper, tEval);
+        const bool cells = !lower.isZero(0.0) || !upper.isZero(0.0);
+        const bool traces = !lowerTrace.isZero(0.0) || !upperTrace.isZero(0.0);
+        if (cells || traces)
         {
-            b.boundaryAg = {lower, upper};
+            if (cells)
+                b.boundaryAg = {lower, upper};
+            if (traces)
+                b.boundaryTraceAg = {lowerTrace, upperTrace};
             b.couplingPoints.push_back(grid.lowerBoundary());
             b.couplingPoints.push_back(grid.upperBoundary());
         }
@@ -4919,14 +5048,29 @@ SystemSolver::CouplingOperator SystemSolver::reducedCouplingOperator()
 
         // The Dirichlet data, at the two faces that follow the physics points
         // in the coupling variable. Each lands in the cell that owns its face.
+        const Index faceAt = nCells * m;
         if (reducedBlocks.boundaryAg[0].size() > 0)
         {
-            const Index faceAt = nCells * m;
             for (Index e = 0; e < 2; ++e)
             {
                 const Index cell = e == 0 ? 0 : nCells - 1;
                 w.segment(cell * localDOF, localDOF) -=
                     reducedBlocks.boundaryAg[e] * c.segment(faceAt + e * nGeom, nGeom);
+            }
+        }
+
+        // And the Neumann and Mixed data, off the same two faces, into the
+        // trace rows those ends' rows live in.
+        if (reducedBlocks.boundaryTraceAg[0].size() > 0)
+        {
+            const Index lambdaAt = nCells * localDOF;
+            for (Index e = 0; e < 2; ++e)
+            {
+                const Index face = e == 0 ? 0 : nCells;
+                const Vector contribution =
+                    reducedBlocks.boundaryTraceAg[e] * c.segment(faceAt + e * nGeom, nGeom);
+                for (Index var = 0; var < nVars; ++var)
+                    w(lambdaAt + var * (nCells + 1) + face) -= contribution(var);
             }
         }
 
@@ -6372,6 +6516,17 @@ void SystemSolver::transposeFieldCoupling()
     A1_transpose_cellwise.reserve(nCells);
     A2_transpose_cellwise.reserve(nCells);
 
+    // A1's trace rows, transposed where its cell rows are: a geometry-reading
+    // Neumann or Mixed datum's block. Materialised beside the cellwise one, and
+    // for the same reason -- a test zeroes it and requires the gradient to go
+    // wrong, which is the only thing that can tell a transposed block from a
+    // missing one.
+    for (Index e = 0; e < 2; ++e)
+        A1_trace_transpose[static_cast<size_t>(e)] =
+            A1_trace[static_cast<size_t>(e)].size() > 0
+                ? Matrix(A1_trace[static_cast<size_t>(e)].transpose())
+                : Matrix();
+
     for (Index f = 0; f < nField; ++f)
     {
         // A2 is stored as a full-length solution vector so that contracting it
@@ -6414,20 +6569,6 @@ std::string SystemSolver::scalarGeometryAdjointRefusal()
            "couple the field, so either would drop the share of the gradient that crosses between them "
            "with G itself correct. Run the forward problem, or the adjoint without the scalars or "
            "without the field.";
-}
-
-// See the declaration.
-std::string SystemSolver::boundaryGeometryTraceRefusal()
-{
-    return "A boundary datum that reads the geometry (boundaryReadsGeometry) is carried on a "
-           "Dirichlet end only, and this case has a Neumann, Mixed or general end as well. A "
-           "Dirichlet datum enters the first and last cells' q and u rows, where the coupled "
-           "Jacobian already has a block for it; the other kinds enter the trace row, and the "
-           "coupled blocks have no trace rows at all. Coupled without one, the datum's dependence "
-           "on the field would be missing from the Jacobian -- slow Newton at best, and the same "
-           "block missing from the adjoint is a wrong gradient. Make the end Dirichlet, drop "
-           "boundaryReadsGeometry, or run the equilibrium as a black box (FieldCoupling = "
-           "\"consistent\"), where the geometry is held fixed and all three kinds are allowed.";
 }
 
 // See the declaration.
@@ -6568,6 +6709,10 @@ void SystemSolver::solveCoupledAdjointExact()
 
         for (Index i = 0; i < nCells; ++i)
             S.col(m) += A1_transpose_cellwise[i] * squCol[m][i];
+        // A1's trace rows pair with the adjoint lambdas this solve returned.
+        // See solveTransportAdjoint's declaration: the lambdas leave the solve,
+        // they do not enter it, so its right-hand-side contract is untouched.
+        S.col(m) += applyA1TraceTranspose(lamCol[m]);
     }
 
     // B^T densely, through the model's own transposed apply. A model with a
@@ -6586,6 +6731,7 @@ void SystemSolver::solveCoupledAdjointExact()
     Vector r = G_field;
     for (Index i = 0; i < nCells; ++i)
         r -= A1_transpose_cellwise[i] * squ0[i];
+    r -= applyA1TraceTranspose(lam0);
 
     // Assign to a Vector before touching it: lu.solve() returns a lazy Solve<>
     // expression with no coefficient accessor.
@@ -6662,6 +6808,7 @@ void SystemSolver::solveCoupledAdjointIterative()
         Vector r = G_field;
         for (Index i = 0; i < nCells; ++i)
             r -= A1_transpose_cellwise[i] * adjoint_squ[i];
+        r -= applyA1TraceTranspose(adjoint_lambdas);
 
         Vector g(nField);
         fieldModel->solveBTranspose(g, r);
@@ -6742,11 +6889,12 @@ SystemSolver::AdjointCouplingOperator SystemSolver::fieldAdjointCouplingOperator
             out[i] = -(A2_transpose_cellwise[i] * zpsi);
         return out;
     };
-    op.applyCT = [this](std::vector<Vector> const &z)
+    op.applyCT = [this](std::vector<Vector> const &z, Vector const &lambda)
     {
         Vector out = Vector::Zero(nField);
         for (Index i = 0; i < nCells; ++i)
             out += A1_transpose_cellwise[i] * z[i];
+        out += applyA1TraceTranspose(lambda);
         return out;
     };
     op.finish = [this](Vector const &zeta)
@@ -6770,7 +6918,13 @@ SystemSolver::AdjointCouplingOperator SystemSolver::reducedAdjointCouplingOperat
     AdjointCouplingOperator op;
     op.n = nCells * m;
     op.gc = G_geometry.size() == op.n ? G_geometry : Vector::Zero(op.n);
-    op.applyCT = [this, m](std::vector<Vector> const &z)
+    // The lambdas go unread here, and that is the tier-1 adjoint refusal rather
+    // than an oversight: this coupling variable is the geometry at the physics
+    // nodes, cell by cell, and the two faces the boundary data read are not
+    // among them. assembleAdjointOperator refuses boundaryReadsGeometry at this
+    // tier for exactly that reason, so nothing reaches here with a face block
+    // to transpose. See boundaryGeometryAdjointRefusal.
+    op.applyCT = [this, m](std::vector<Vector> const &z, Vector const &)
     {
         Vector out(nCells * m);
         for (Index i = 0; i < nCells; ++i)
@@ -6842,7 +6996,7 @@ bool SystemSolver::adjointCouplingSweep(AdjointCouplingOperator const &op)
 
         solveTransportAdjoint(sweep == 0 ? G_y : cellwiseSum(G_y, op.applyLT(zeta)), adjoint_squ,
                               adjoint_lambdas);
-        const Vector g = op.gc - op.applyCT(adjoint_squ);
+        const Vector g = op.gc - op.applyCT(adjoint_squ, adjoint_lambdas);
 
         deltaPrev = delta;
         delta = g - zeta;
@@ -6870,7 +7024,7 @@ bool SystemSolver::adjointCouplingKrylov(AdjointCouplingOperator const &op)
     std::vector<Vector> squ0;
     Vector lam0;
     solveTransportAdjoint(G_y, squ0, lam0);
-    const Vector rhs = op.gc - op.applyCT(squ0);
+    const Vector rhs = op.gc - op.applyCT(squ0, lam0);
 
     N_Vector b = N_VNew_Serial(op.n, ctx), x = N_VClone(b);
     std::copy(rhs.data(), rhs.data() + op.n, N_VGetArrayPointer(b));
@@ -6894,7 +7048,7 @@ bool SystemSolver::adjointCouplingKrylov(AdjointCouplingOperator const &op)
             std::vector<Vector> squ;
             Vector lam;
             d->self->solveTransportAdjoint(d->op->applyLT(vc), squ, lam);
-            Eigen::Map<Vector>(N_VGetArrayPointer(out), n) = vc + d->op->applyCT(squ);
+            Eigen::Map<Vector>(N_VGetArrayPointer(out), n) = vc + d->op->applyCT(squ, lam);
             return 0;
         }
         catch (...)
@@ -6937,10 +7091,10 @@ void SystemSolver::adjointCouplingExact(AdjointCouplingOperator const &op)
     for (Index j = 0; j < op.n; ++j)
     {
         solveTransportAdjoint(op.applyLT(Vector::Unit(op.n, j)), squ, lam);
-        S.col(j) += op.applyCT(squ);
+        S.col(j) += op.applyCT(squ, lam);
     }
     solveTransportAdjoint(G_y, squ, lam);
-    const Vector rhs = op.gc - op.applyCT(squ);
+    const Vector rhs = op.gc - op.applyCT(squ, lam);
     // Assigned before use: never slice an Eigen solve() expression.
     const Vector zeta = S.partialPivLu().solve(rhs);
 

@@ -1631,12 +1631,16 @@ class SystemSolver
         // assembleAdjointOperator every on-demand path.
         static std::string scalarGeometryAdjointRefusal();
 
-        // Why a geometry-reading boundary datum is refused on a trace row, and
-        // why its adjoint is refused at tier 1. Both are structural gaps rather
-        // than policy, and both are named by the same two points the refusal
-        // above is made at: initialize() for a run, and
+        // Why a geometry-reading boundary datum's adjoint is refused at tier 1.
+        // A structural gap rather than policy, named at the same two points the
+        // refusal above is made at: initialize() for a run, and
         // assembleAdjointOperator for every on-demand adjoint path.
-        static std::string boundaryGeometryTraceRefusal();
+        //
+        // There used to be a second refusal beside it, for a datum on a Neumann
+        // or Mixed end at tiers 1 and 2: that datum enters the trace row, and
+        // the coupled blocks had no trace rows at all. They have them now
+        // (A1_trace, ReducedBlocks::boundaryTraceAg), so the refusal is gone
+        // rather than narrowed.
         static std::string boundaryGeometryAdjointRefusal();
 
         // The geometry slots at x for the state Y, from whichever of the field
@@ -1698,6 +1702,40 @@ class SystemSolver
         // the sign the residual gives them. A1's q rows have been identically
         // zero since A1 existed; this is the one thing that writes them.
         Matrix boundaryDatumRows(BoundarySide side, Time t) const;
+
+        // (nVars, nGeom): d(that face's *trace* rows)/d(geometry slot at the
+        // face), the trace half of the same chain. Where boundaryDatumRows
+        // carries a Dirichlet datum, which reaches the residual through the
+        // boundary cell's q and u rows, this carries every other kind, which
+        // reaches it through that face's trace row instead.
+        //
+        // One entry per variable and slot, and no basis functions in it: a
+        // trace row is one equation per variable per face, not k+1 of them.
+        // residual subtracts L_global, which assembleBoundaryData fills with
+        // -c at the lower face and +c at the upper, so d(row)/dc is +1 below
+        // and -1 above -- the signs boundaryRowDp states for the same rows,
+        // with a TraceRow's -1 at both ends beside them.
+        //
+        // "Every other kind" includes a **linear** general row: boundaryRows
+        // takes a TraceRow's or FluxRow's c_r from the same boundaryDatum a
+        // Mixed end's comes from, so it reads the geometry by the same route
+        // and needs the same block. A general row the BoundaryRows *hook*
+        // supplies is the one thing left out, and not for want of a block:
+        // boundaryFaceState builds its State with no geometry slots, so it has
+        // no geometry to read. See docs/dev/field-coupling.md.
+        //
+        // Zero for a variable that is Dirichlet there -- boundaryDatumRows
+        // has it.
+        Matrix boundaryDatumTraceRows(BoundarySide side, Time t) const;
+
+        // The trace half of A1 applied and transposed. A1_trace is two
+        // (nVars, nField) blocks, lower face first, acting on the trace
+        // unknowns var * (nCells + 1) + {0, nCells}; these put it into a
+        // full-length vector's lambda segment and contract its transpose with
+        // an adjoint lambda. Written once because five sites want them.
+        void addA1TraceTo(Vector const &dpsi, N_Vector out, double scale) const;
+        void scatterA1TraceColumn(Index m, N_Vector out) const;
+        Vector applyA1TraceTranspose(Vector const &lambda) const;
 
         // How the coupled Jacobian is solved once a field model is attached.
         // Iterative is block Gauss-Seidel and is the default; Exact is the
@@ -1887,7 +1925,11 @@ class SystemSolver
             Index n = 0;
             Vector gc;
             std::function<std::vector<Vector>(Vector const &)> applyLT;
-            std::function<Vector(std::vector<Vector> const &)> applyCT;
+            // C^T applied to a transport adjoint state: the cellwise blocks
+            // and the traces. The traces are there for A1's trace rows, which
+            // a geometry-reading datum on a non-Dirichlet end writes; every
+            // other coupling leaves them unread.
+            std::function<Vector(std::vector<Vector> const &, Vector const &)> applyCT;
             std::function<void(Vector const &)> finish;
         };
         AdjointCouplingOperator fieldAdjointCouplingOperator();
@@ -2074,6 +2116,17 @@ class SystemSolver
             // are appended to couplingPoints after the physics points and
             // before the scalar block, so that scalarAg stays the tail.
             std::array<Matrix, 2> boundaryAg;
+
+            // The non-Dirichlet data's A_g: d(that face's trace rows)/
+            // d(geometry at the face), (nVars, nGeom) per end, lower first.
+            // Empty unless the case declares boundaryReadsGeometry with an end
+            // that is not Dirichlet.
+            //
+            // It acts on the same two faces of the coupling variable that
+            // boundaryAg does -- one geometry at a face, read by both halves of
+            // that face's data -- so a case with a Dirichlet lower end and a
+            // Neumann upper one appends the pair once, not twice.
+            std::array<Matrix, 2> boundaryTraceAg;
             Index nPerCell() const
             {
                 return Ag.empty() ? 0 : static_cast<Index>(Ag.front().cols());
@@ -2084,6 +2137,7 @@ class SystemSolver
         // and used only from here.
         //
         //   A1_transpose_cellwise[i]  (nField, localDOF)  -- A1_cellwise[i]^T
+        //   A1_trace_transpose[e]     (nField, nVars)     -- A1_trace[e]^T
         //   A2_transpose_cellwise[i]  (localDOF, nField)  -- column f is cell
         //                             i's [ sigma | q | u | aux ] segment of
         //                             the A2 row a2[f]
@@ -2095,6 +2149,7 @@ class SystemSolver
         // operator *is* the transpose, so keeping the two shapes side by side
         // is what makes a missing block visible in review.
         std::vector<Matrix> A1_transpose_cellwise;
+        std::array<Matrix, 2> A1_trace_transpose;
         std::vector<Matrix> A2_transpose_cellwise;
 
         // Tier 1's, beside them for the same reason:
@@ -2166,6 +2221,13 @@ class SystemSolver
         // because that is where nField -- and so both the count and the length
         // of these vectors -- becomes known. Null with no model attached.
         std::vector<Matrix> A1_cellwise;
+        //   A1_trace[e]     (nVars, nField) at the lower (e = 0) and upper
+        //                   (e = 1) face: d(that face's trace rows)/d(psi)
+        //                   through a non-Dirichlet datum's geometry.
+        //                   Empty unless the case declares boundaryReadsGeometry
+        //                   with an end that is not Dirichlet, which is what
+        //                   keeps every other run's arithmetic unchanged.
+        std::array<Matrix, 2> A1_trace;
         N_Vector *a2 = nullptr;
         //   A1_scalar       (nScalars, nField): A1's global-scalar rows,
         //                   d G_s / d psi through the geometry the constraints
@@ -2628,6 +2690,15 @@ class SystemSolver
             FunctionalDerivativeArray dR{0}, dRdot{0};
             Matrix dRdpsi, dRddpsidt;
             std::vector<Matrix> A1;
+            // A1's trace rows, (nVars, nField) per end, lower first: a
+            // non-Dirichlet datum's dependence on psi, through the geometry at
+            // its own face. Empty unless the case declares
+            // boundaryReadsGeometry and some end is not Dirichlet.
+            //
+            // Its own member rather than extra rows of A1[0] and A1[nCells-1],
+            // because those are a cell's [ sigma | q | u | aux ] block and a
+            // trace unknown lives on a face, between two of them.
+            std::array<Matrix, 2> A1trace;
             // A1's scalar rows, (nScalars, nField): dG_s/d(geometry) at the
             // basis nodes, chained through the model's dGeometry/dpsi there.
             // Empty without global scalars.
@@ -2896,6 +2967,15 @@ class SystemSolver
         // is handed a GlobalState, which has no trace slot at all.
         // transposeFieldCoupling *checks* the second of those rather than
         // assuming it.
+        //
+        // A1's trace rows do **not** weaken this, and the distinction is worth
+        // stating because the plan this work came from predicted that they
+        // would. A1 is d(transport residual)/d(psi): it is a *column* block of
+        // the forward Jacobian, so its transpose carries the adjoint lambdas
+        // *out of* this solve and into the field rows -- `lambdaOut` feeds
+        // applyA1TraceTranspose at every caller -- and never puts anything into
+        // the right-hand side that comes in. What would break the contract is a
+        // trace dependence in A2 or in the objective, and neither has one.
         //
         // Needs adjoint_SQU_0 and adjoint_K, so only meaningful after
         // assembleAdjointOperator.

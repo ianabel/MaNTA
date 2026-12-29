@@ -21,9 +21,16 @@
 //  * The coupled Jacobian's new boundary entries, against a finite difference
 //    of the residual, with the entries zeroed as the control. A missing block
 //    there costs Newton iterations and nothing else, so only this sees it.
-//  * The refusals: a Neumann or Mixed datum reading geometry at tiers 1 and 2,
-//    which would need a trace-row block A1 does not have.
-//  * The adjoint, whose boundary term is A1^T's and arrives by transposition.
+//  * The same, for a datum on a Neumann, Mixed or linear general end, whose
+//    term is a *trace*-row block (A1_trace, ReducedBlocks::boundaryTraceAg)
+//    rather than a cell-row one. Each end again has a closed form of its own
+//    first, and the coupled Jacobian's new block is checked against a finite
+//    difference with the block zeroed as the control. These were refused
+//    outright until the blocks existed.
+//  * The one refusal that is left: a tier-1 adjoint, whose transposed coupling
+//    variable has no room for the two faces.
+//  * The adjoint, whose boundary term is A1^T's -- the cell half by wholesale
+//    transposition, the trace half transposed beside it.
 #include <boost/test/unit_test.hpp>
 
 #include <Eigen/Core>
@@ -205,10 +212,11 @@ struct Harness
 /// A solver at a state with psi pushed off its initial value, so nothing is
 /// evaluated at a solution of its own row.
 std::unique_ptr<Harness> atState(Tier tier, Index nCells = 4, Index k = 3, double psiOffset = 0.2,
-                                 bool datumReadsGeometry = true)
+                                 bool datumReadsGeometry = true,
+                                 BoundaryCondition upperKind = BoundaryKind::Dirichlet)
 {
     auto h = std::make_unique<Harness>();
-    h->problem = std::make_unique<GeometricBoundaryDiffusion>(datumReadsGeometry);
+    h->problem = std::make_unique<GeometricBoundaryDiffusion>(datumReadsGeometry, upperKind);
     h->field = std::make_shared<ManufacturedField>();
     h->grid = std::make_unique<Grid>(0.0, 1.0, nCells);
     h->sys = std::make_unique<SystemSolver>(*h->grid, k, h->problem.get());
@@ -246,7 +254,8 @@ struct SolveReport
     double solutionError, residual;
 };
 
-SolveReport checkExactSolve(Harness &h, int trial = 0)
+SolveReport checkExactSolve(Harness &h, int trial = 0,
+                            SystemSolver::FieldSolveMode mode = SystemSolver::FieldSolveMode::Exact)
 {
     SystemSolver &sys = *h.sys;
     const Matrix J = fdjac::jacobian(sys, h.Y, h.dYdt, h.t, h.cj);
@@ -268,7 +277,7 @@ SolveReport checkExactSolve(Harness &h, int trial = 0)
     N_Vector gVec = N_VNew_Serial(n, sys.ctx), out = N_VClone(gVec);
     std::copy(g.data(), g.data() + n, N_VGetArrayPointer(gVec));
     N_VConst(0.0, out);
-    sys.setFieldSolveMode(SystemSolver::FieldSolveMode::Exact);
+    sys.setFieldSolveMode(mode);
     sys.solveJacEq(gVec, out);
 
     Vector recovered = fdjac::toVector(out);
@@ -547,6 +556,277 @@ BOOST_AUTO_TEST_CASE(the_closed_form_is_not_a_solution_without_the_geometry)
     BOOST_TEST(worst > 0.1);
 }
 
+// ---------------------------------------- a datum on a trace row -----------
+//
+// The other half of the feature, and the half that was refused outright until
+// A1 grew trace rows. A Neumann, Mixed or linear general end's datum does not
+// reach the first or last cell's rows at all: it goes into L_global, which the
+// trace row subtracts. So its share of the coupled Jacobian is a block on the
+// *traces*, which no coupling block had.
+//
+// Each end has a closed form of its own, as the Dirichlet pair does, and for
+// the same reason: a datum wrong by a constant factor converges to the wrong
+// function at the right rate.
+
+/// The exact steady state for a lower Dirichlet end and an upper end of `kind`,
+/// at t = 0, with g(x) = 1 + psi cos(pi x) so the data are (1 + psi) and
+/// (1 - psi).
+///
+/// sigma_hat = q and S = 0, so q is constant and u is the straight line
+/// u(x) = u0 + q x; the field row closes it with psi = Int u dx. Each kind
+/// gives one more equation:
+///
+///   Neumann        q(1) = 1 - psi            -> psi = 3,   u = 4 - 2x
+///   Mixed(1,b,0)   u(1) + b q(1) = 1 - psi   -> b = 1/2:   psi = 3/2, u = 5/2 - 2x
+///
+/// Both have q = -2, which is a coincidence of the arithmetic and not a
+/// property worth relying on; the test reads u0 and q from here.
+struct ClosedForm
+{
+    double psi, u0, q;
+};
+
+ClosedForm closedFormFor(BoundaryCondition const &kind)
+{
+    if (kind == BoundaryKind::Neumann)
+        return {3.0, 4.0, -2.0};
+    // a u(1) + b q(1) = 1 - psi with u(1) = u0 + q, u0 = 1 + psi and
+    // psi = u0 + q/2.
+    const double a = kind.a, b = kind.b;
+    // (1 + psi) a + (a + b) q = 1 - psi  and  psi = 1 + psi + q/2 - 0  =>
+    // solve the 2x2 directly rather than restate it per coefficient pair.
+    Matrix M(2, 2);
+    Vector r(2);
+    // unknowns (psi, q):  a psi + (a + b) q + a = 1 - psi  ->  (a + 1) psi + (a + b) q = 1 - a
+    M(0, 0) = a + 1.0;
+    M(0, 1) = a + b;
+    r(0) = 1.0 - a;
+    //                      psi = (1 + psi) + q/2        ->  0 psi - q/2 = 1
+    M(1, 0) = 0.0;
+    M(1, 1) = -0.5;
+    r(1) = 1.0;
+    const Vector x = M.partialPivLu().solve(r);
+    return {x(0), 1.0 + x(0), x(1)};
+}
+
+char const *kindName(BoundaryCondition const &kind)
+{
+    return kind == BoundaryKind::Neumann ? "Neumann" : "Mixed";
+}
+
+// The plumbing first, as for the Dirichlet pair: a Neumann end's datum is asked
+// for with the geometry at *its* face. The two ends differ by 2 psi, so a hook
+// handed the other face's geometry is a wrong number rather than a near miss.
+//
+// This is not the Dirichlet test over again: assembleBoundaryData reaches the
+// datum down a different branch for a non-Dirichlet end -- the value goes to
+// L_global rather than to RF_cellwise -- and a case that asked only on the
+// Dirichlet branch would pass that test and fail this one.
+BOOST_AUTO_TEST_CASE(a_trace_row_datum_is_handed_the_geometry_at_its_own_face)
+{
+    for (Tier tier : {Tier::Field, Tier::Consistent, Tier::Reduced})
+        for (BoundaryCondition kind :
+             {BoundaryCondition(BoundaryKind::Neumann), BoundaryCondition::mixed(1.0, 0.5, 0.0)})
+            BOOST_TEST_CONTEXT(tierName(tier) << ", upper end " << kindName(kind))
+            {
+                auto h = atState(tier, 4, 3, 0.2, true, kind);
+                const double psi = psiAt(*h, tier);
+
+                h->problem->forget();
+                h->sys->updateBoundaryConditions(h->t);
+
+                BOOST_TEST_REQUIRE(h->problem->calls.size() == 2u,
+                                   "the solver asked for " << h->problem->calls.size()
+                                                           << " boundary values, not 2");
+                for (auto const &c : h->problem->calls)
+                {
+                    const double want = closedFormGeometry(psi, c.side == BoundarySide::Lower ? 0.0 : 1.0);
+                    BOOST_TEST(c.geometry == want, boost::test_tools::tolerance(1e-10));
+                }
+            }
+}
+
+// The closed form, end by end. u is linear, so it is in the discrete space at
+// any k >= 1 and the residual on the exact state has to be machine zero -- the
+// same argument the Dirichlet closed form rests on, with the datum now reaching
+// the trace row instead.
+BOOST_AUTO_TEST_CASE(a_trace_row_closed_form_leaves_no_residual)
+{
+    for (Tier tier : {Tier::Field, Tier::Consistent, Tier::Reduced})
+        for (BoundaryCondition kind :
+             {BoundaryCondition(BoundaryKind::Neumann), BoundaryCondition::mixed(1.0, 0.5, 0.0)})
+            BOOST_TEST_CONTEXT(tierName(tier) << ", upper end " << kindName(kind))
+            {
+                const ClosedForm exact = closedFormFor(kind);
+                auto h = atState(tier, 4, 3, 0.0, true, kind);
+                SystemSolver &sys = *h->sys;
+
+                DGSoln Y = stateOf(*h);
+                Y.AssignU([&](Index, Position x) { return exact.u0 + exact.q * x; });
+                Y.AssignQ([&](Index, Position) { return exact.q; });
+                for (Index m = 0; m < sys.getFieldDOF(); ++m)
+                    Y.Field(m) = exact.psi;
+                sys.assignSigmaFromFlux(Y, 0.0);
+                Y.EvaluateLambda();
+                sys.ApplyDirichletBCs(Y, 0.0);
+
+                // The lower trace is the Dirichlet datum; the upper is an
+                // unknown, so it is u_h's own trace there. Both are checked
+                // before the residual, so a state that satisfied the rows for
+                // the wrong reason is caught here rather than passing below.
+                const Index nCells = static_cast<Index>(h->grid->getNCells());
+                BOOST_TEST(Y.lambda(0)(0) == exact.u0, boost::test_tools::tolerance(1e-10));
+                BOOST_TEST(Y.lambda(0)(nCells) == exact.u0 + exact.q,
+                           boost::test_tools::tolerance(1e-10));
+
+                N_Vector res = N_VClone(h->Y);
+                N_VConst(0.0, res);
+                N_VConst(0.0, h->dYdt);
+                BOOST_REQUIRE_EQUAL(sys.residual(0.0, h->Y, h->dYdt, res), 0);
+                const double worst = fdjac::toVector(res).cwiseAbs().maxCoeff();
+                N_VDestroy(res);
+                BOOST_TEST_MESSAGE(tierName(tier) << ", " << kindName(kind)
+                                                  << ": ||residual||_inf = " << worst);
+                BOOST_TEST(worst < 1e-12);
+            }
+}
+
+// The control: the same states, with a datum that ignores the geometry. The
+// upper datum is then 1 rather than 1 - psi and the state is not a solution.
+BOOST_AUTO_TEST_CASE(a_trace_row_closed_form_is_not_a_solution_without_the_geometry)
+{
+    const BoundaryCondition kind = BoundaryKind::Neumann;
+    const ClosedForm exact = closedFormFor(kind);
+    auto h = atState(Tier::Field, 4, 3, 0.0, /*datumReadsGeometry=*/false, kind);
+    SystemSolver &sys = *h->sys;
+
+    DGSoln Y = stateOf(*h);
+    Y.AssignU([&](Index, Position x) { return exact.u0 + exact.q * x; });
+    Y.AssignQ([&](Index, Position) { return exact.q; });
+    for (Index m = 0; m < sys.getFieldDOF(); ++m)
+        Y.Field(m) = exact.psi;
+    sys.assignSigmaFromFlux(Y, 0.0);
+    Y.EvaluateLambda();
+    sys.ApplyDirichletBCs(Y, 0.0);
+
+    N_Vector res = N_VClone(h->Y);
+    N_VConst(0.0, res);
+    N_VConst(0.0, h->dYdt);
+    BOOST_REQUIRE_EQUAL(sys.residual(0.0, h->Y, h->dYdt, res), 0);
+    const double worst = fdjac::toVector(res).cwiseAbs().maxCoeff();
+    N_VDestroy(res);
+    BOOST_TEST_MESSAGE("geometry-free datum on a Neumann end: ||residual||_inf = " << worst);
+    BOOST_TEST(worst > 0.1);
+}
+
+// The coupled Jacobian's trace block, against a finite difference of the
+// residual it is supposed to be the derivative of -- and then with the block
+// zeroed, which must cost the solve orders of magnitude.
+//
+// The guard is exact at both tiers, and more so than the Dirichlet one: the
+// trace block is the datum and nothing else at *either* tier, because no other
+// coupling writes a trace row at all. Zeroing it is therefore precisely "ship
+// the forward feature without its Jacobian".
+BOOST_AUTO_TEST_CASE(the_trace_row_geometry_coupling_matches_a_finite_difference)
+{
+    for (Tier tier : {Tier::Field, Tier::Reduced})
+        for (BoundaryCondition kind :
+             {BoundaryCondition(BoundaryKind::Neumann), BoundaryCondition::mixed(1.0, 0.5, 0.0)})
+            BOOST_TEST_CONTEXT(tierName(tier) << ", upper end " << kindName(kind))
+            {
+                auto h = atState(tier, 4, 3, 0.2, true, kind);
+                SystemSolver &sys = *h->sys;
+                const SolveReport coupled = checkExactSolve(*h);
+                BOOST_TEST_MESSAGE(tierName(tier)
+                                   << ", " << kindName(kind) << ": solution error "
+                                   << coupled.solutionError << ", residual " << coupled.residual);
+                BOOST_TEST(coupled.residual < 1e-6);
+                BOOST_TEST(coupled.solutionError < 1e-6);
+
+                if (tier == Tier::Field)
+                {
+                    BOOST_TEST_REQUIRE(sys.A1_trace[1].size() > 0,
+                                       "A1 has no trace block at all, so the check above is blind");
+                    BOOST_TEST_REQUIRE(sys.A1_trace[1].cwiseAbs().maxCoeff() > 1e-6);
+                    // The lower end is Dirichlet, so its trace block is there
+                    // and zero: the datum goes to the cell rows instead.
+                    BOOST_TEST(sys.A1_trace[0].cwiseAbs().maxCoeff() == 0.0);
+                    for (Index e = 0; e < 2; ++e)
+                        sys.A1_trace[static_cast<size_t>(e)].setZero();
+                }
+                else
+                {
+                    BOOST_TEST_REQUIRE(sys.reducedBlocks.boundaryTraceAg[1].size() > 0,
+                                       "tier 1 assembled no trace A_g at all");
+                    BOOST_TEST_REQUIRE(
+                        sys.reducedBlocks.boundaryTraceAg[1].cwiseAbs().maxCoeff() > 1e-6);
+                    BOOST_TEST(sys.reducedBlocks.boundaryTraceAg[0].cwiseAbs().maxCoeff() == 0.0);
+                    // The two faces are in the coupling variable once, for both
+                    // halves of the data: the lower end is Dirichlet and the
+                    // upper is not, so both blocks are live and the pair is
+                    // appended once.
+                    BOOST_TEST(sys.reducedBlocks.couplingPoints.size() ==
+                               sys.reducedBlocks.physicsPoints.size() + 2u);
+                    for (Index e = 0; e < 2; ++e)
+                        sys.reducedBlocks.boundaryTraceAg[static_cast<size_t>(e)].setZero();
+                }
+                const SolveReport blind = checkExactSolve(*h);
+                BOOST_TEST_MESSAGE(tierName(tier)
+                                   << ", " << kindName(kind) << ": residual " << coupled.residual
+                                   << " coupled, " << blind.residual << " with the trace block zeroed");
+                BOOST_TEST(blind.residual > 1e2 * coupled.residual);
+            }
+}
+
+// The other two ways the block is applied. The exact solve reaches it through
+// scatterA1Column, one column of A1 at a time; the sweep and GMRES reach it
+// through subtractA1Times, a whole dpsi at once. Those are different lines of
+// code with the same sign to get right, and the exact path -- which is the
+// verification tool, not the default -- is the only one the check above
+// exercises. FieldSolve = "iterative" is what a production run uses.
+BOOST_AUTO_TEST_CASE(every_coupled_solve_mode_carries_the_trace_block)
+{
+    for (auto mode : {SystemSolver::FieldSolveMode::Iterative, SystemSolver::FieldSolveMode::Krylov})
+        for (Tier tier : {Tier::Field, Tier::Reduced})
+            BOOST_TEST_CONTEXT(tierName(tier) << ", mode " << static_cast<int>(mode))
+            {
+                auto h = atState(tier, 4, 3, 0.2, true, BoundaryKind::Neumann);
+                const SolveReport r = checkExactSolve(*h, 0, mode);
+                BOOST_TEST_MESSAGE(tierName(tier) << ", mode " << static_cast<int>(mode)
+                                                  << ": solution error " << r.solutionError
+                                                  << ", residual " << r.residual);
+                BOOST_TEST(r.residual < 1e-6);
+                BOOST_TEST(r.solutionError < 1e-6);
+
+                // And blind, as above: the same solve with the block gone.
+                if (tier == Tier::Field)
+                    for (Index e = 0; e < 2; ++e)
+                        h->sys->A1_trace[static_cast<size_t>(e)].setZero();
+                else
+                    for (Index e = 0; e < 2; ++e)
+                        h->sys->reducedBlocks.boundaryTraceAg[static_cast<size_t>(e)].setZero();
+                const SolveReport blind = checkExactSolve(*h, 0, mode);
+                BOOST_TEST_MESSAGE("  blind: residual " << blind.residual);
+                BOOST_TEST(blind.residual > 1e2 * r.residual);
+            }
+}
+
+// Inertness, stated as a property of the blocks rather than left to cmp: a case
+// whose datum ignores the geometry assembles no trace block at either tier, so
+// nothing downstream can read one.
+BOOST_AUTO_TEST_CASE(a_datum_that_ignores_the_geometry_assembles_no_trace_block)
+{
+    for (Tier tier : {Tier::Field, Tier::Reduced})
+        BOOST_TEST_CONTEXT(tierName(tier))
+        {
+            auto h = atState(tier, 4, 3, 0.2, /*datumReadsGeometry=*/false, BoundaryKind::Neumann);
+            if (tier == Tier::Field)
+                BOOST_TEST(h->sys->A1_trace[0].size() == 0);
+            else
+                BOOST_TEST(h->sys->reducedBlocks.boundaryTraceAg[0].size() == 0);
+        }
+}
+
 // ------------------------------------------------------------ the refusals
 
 /// A whole run, for the refusals, which are made where a run starts.
@@ -579,49 +859,25 @@ Run makeRun(Tier tier, BoundaryCondition upperKind = BoundaryKind::Dirichlet)
     return r;
 }
 
-// A geometry-reading datum on a Neumann end is refused wherever the geometry is
-// coupled. That datum enters the *trace* row, and the coupled Jacobian's blocks
-// have no trace rows at all, so the coupling would simply be absent -- and the
-// same block missing from the adjoint is a wrong gradient beside a right G.
-//
-// Discriminating in both directions: the same case is accepted at tier 0, where
-// the geometry is held fixed, and with both ends Dirichlet at every tier.
-BOOST_AUTO_TEST_CASE(a_geometry_datum_on_a_trace_row_is_refused_when_coupled)
+// Every kind of end is accepted, at every tier. This was a refusal until the
+// coupled blocks grew trace rows: "A boundary datum that reads the geometry is
+// carried on a Dirichlet end only". The refusal is gone rather than narrowed,
+// so the test that pinned it is replaced by the statement that nothing throws
+// -- and by the Jacobian checks above, which are what make acceptance mean
+// something. A run that merely initialised, with the coupling silently absent,
+// is the failure this pair guards against together.
+BOOST_AUTO_TEST_CASE(a_geometry_datum_on_a_trace_row_is_accepted_when_coupled)
 {
-    for (Tier tier : {Tier::Field, Tier::Reduced})
+    for (Tier tier : {Tier::Field, Tier::Consistent, Tier::Reduced})
         for (BoundaryCondition kind :
-             {BoundaryCondition(BoundaryKind::Neumann), BoundaryCondition::mixed(1.0, 0.5, 0.0)})
+             {BoundaryCondition(BoundaryKind::Dirichlet), BoundaryCondition(BoundaryKind::Neumann),
+              BoundaryCondition::mixed(1.0, 0.5, 0.0)})
             BOOST_TEST_CONTEXT(tierName(tier) << ", upper end kind " << static_cast<int>(kind.kind))
             {
                 Run r = makeRun(tier, kind);
                 CapturedOutput quiet;
-                try
-                {
-                    r.sys->initialize();
-                    BOOST_FAIL("a geometry-reading datum on a trace row was accepted");
-                }
-                catch (std::invalid_argument const &e)
-                {
-                    const std::string what = e.what();
-                    BOOST_TEST(what.find("Dirichlet end only") != std::string::npos, what);
-                }
+                BOOST_CHECK_NO_THROW(r.sys->initialize());
             }
-
-    // Tier 0 holds the geometry fixed, so all three kinds are allowed there.
-    {
-        Run r = makeRun(Tier::Consistent, BoundaryKind::Neumann);
-        CapturedOutput quiet;
-        BOOST_CHECK_NO_THROW(r.sys->initialize());
-    }
-
-    // And two Dirichlet ends are what this feature is for.
-    for (Tier tier : {Tier::Field, Tier::Reduced})
-        BOOST_TEST_CONTEXT(tierName(tier))
-        {
-            Run r = makeRun(tier);
-            CapturedOutput quiet;
-            BOOST_CHECK_NO_THROW(r.sys->initialize());
-        }
 }
 
 // Tier 1's adjoint is refused: its transposed coupling variable is the geometry
@@ -736,10 +992,11 @@ struct AdjointHarness
     double t = 0.0;
 };
 
-std::unique_ptr<AdjointHarness> atAdjointState(Index nCells = 5, Index k = 2)
+std::unique_ptr<AdjointHarness> atAdjointState(Index nCells = 5, Index k = 2,
+                                              BoundaryCondition upperKind = BoundaryKind::Dirichlet)
 {
     auto h = std::make_unique<AdjointHarness>();
-    h->problem = std::make_unique<GeometricBoundaryDiffusion>();
+    h->problem = std::make_unique<GeometricBoundaryDiffusion>(true, upperKind);
     h->adjoint = std::make_unique<BoundaryAdjoint>();
     h->field = std::make_shared<ManufacturedField>();
     h->grid = std::make_unique<Grid>(0.0, 1.0, nCells);
@@ -858,6 +1115,56 @@ BOOST_AUTO_TEST_CASE(the_adjoint_inverts_the_transpose_through_a_geometry_datum)
     sys.assembleAdjointOperator(sys.adjointDerivatives);
     const double blind = adjointTransposeResidual(*h, 0);
     BOOST_TEST_MESSAGE("with the datum's transposed rows dropped: " << blind);
+    BOOST_TEST(blind > 1e-3);
+}
+
+
+// The trace half of the same transposition, which did *not* arrive free. The
+// cell half is a wholesale transpose of A1_cellwise, and the plan expected the
+// trace half to come the same way; it does not, because a trace unknown lives
+// on a face between two cells and so has no cellwise block to be transposed
+// with. transposeFieldCoupling builds A1_trace_transpose beside the cellwise
+// one, and applyA1TraceTranspose pairs it with the adjoint lambdas that
+// solveTransportAdjoint returns.
+//
+// Checked the same way: the finite-differenced coupled residual, transposed,
+// against the adjoint solve, with the forward trace block zeroed before the
+// adjoint operator is built from it as the control.
+BOOST_AUTO_TEST_CASE(the_adjoint_inverts_the_transpose_through_a_trace_row_datum)
+{
+    for (int trial = 0; trial < 2; ++trial)
+    {
+        auto h = atAdjointState(5, 2, BoundaryKind::Neumann);
+        h->sys->setFieldSolveMode(SystemSolver::FieldSolveMode::Exact);
+        const double r = adjointTransposeResidual(*h, trial);
+        BOOST_TEST_MESSAGE("Neumann, trial " << trial << ": ||J^T z - g||/||g|| = " << r);
+        BOOST_TEST(r < 1e-7);
+    }
+
+    // And through a Mixed end, whose row reads the trace as well as q.
+    {
+        auto h = atAdjointState(5, 2, BoundaryCondition::mixed(1.0, 0.5, 0.0));
+        h->sys->setFieldSolveMode(SystemSolver::FieldSolveMode::Exact);
+        const double r = adjointTransposeResidual(*h, 0);
+        BOOST_TEST_MESSAGE("Mixed: ||J^T z - g||/||g|| = " << r);
+        BOOST_TEST(r < 1e-7);
+    }
+
+    // The control. The upper end's trace block is the datum and nothing else --
+    // no other coupling writes a trace row -- so zeroing it before the adjoint
+    // operator is assembled is exactly "ship the forward coupling without its
+    // transpose".
+    auto h = atAdjointState(5, 2, BoundaryKind::Neumann);
+    h->sys->setFieldSolveMode(SystemSolver::FieldSolveMode::Exact);
+    SystemSolver &sys = *h->sys;
+    BOOST_TEST_REQUIRE(sys.adjointDerivatives.valid);
+    BOOST_TEST_REQUIRE(sys.adjointDerivatives.field.A1trace[1].size() > 0);
+    BOOST_TEST_REQUIRE(sys.adjointDerivatives.field.A1trace[1].cwiseAbs().maxCoeff() > 1e-6);
+    for (Index e = 0; e < 2; ++e)
+        sys.adjointDerivatives.field.A1trace[static_cast<size_t>(e)].setZero();
+    sys.assembleAdjointOperator(sys.adjointDerivatives);
+    const double blind = adjointTransposeResidual(*h, 0);
+    BOOST_TEST_MESSAGE("with the datum's transposed trace rows dropped: " << blind);
     BOOST_TEST(blind > 1e-3);
 }
 

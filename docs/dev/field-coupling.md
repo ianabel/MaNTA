@@ -342,19 +342,54 @@ the tail -- and the term gets `ReducedBlocks::boundaryAg`, applied into the cell
 that owns each face. `GeometryDerivatives::Differenced` differences
 `BoundaryValue` itself, two faces rather than a batch over the grid.
 
-Two refusals, each made at `initialize()` and again at
-`assembleAdjointOperator`, as the scalar one is. **A Neumann, Mixed or general
-end is refused wherever the geometry is coupled**: that datum is the trace
-row's, and the coupled blocks have no trace rows at all. Tier 0 holds the
-geometry fixed, so all three kinds stay allowed there. **Tier 1's adjoint is
+**A datum on any other kind of end goes to that face's trace row instead**, and
+has a block of its own there: `A1_trace` at tier 2 and
+`ReducedBlocks::boundaryTraceAg` at tier 1, each two `(nVars, nGeom)` or
+`(nVars, nField)` blocks, lower face first. `assembleBoundaryData` writes
+`-c` into `L_global` at the lower face and `+c` at the upper and the residual
+subtracts it, so `d(row)/dc` is `+1` below and `-1` above -- `boundaryRowDp`'s
+signs, for the same four kinds. Those blocks are **entirely** this feature:
+nothing else in either tier writes a trace row at all, which makes zeroing them
+an exact control rather than an approximate one.
+
+**It is not only Neumann and Mixed.** A *linear* general row -- `TraceRow` or
+`FluxRow` with coefficients -- takes its datum from the same `boundaryDatum`
+that a Mixed end's comes from, so it reads the geometry by the same route and
+gets the same block, with `-1` at both ends for a trace row and the flux row's
+`-n` otherwise. A general row the `BoundaryRows` hook supplies has no datum and
+cannot read the geometry at all: `boundaryFaceState` builds its `State` with no
+geometry slots. **Covering every datum that `BoundaryValue` reaches is what
+retires the refusal rather than narrowing it.**
+
+The two faces go into tier 1's `couplingPoints` **once**, for both halves of
+the data: it is one geometry per face, and a case with a Dirichlet lower end
+and a Neumann upper one reads each face in one of the two blocks.
+
+One refusal is left, made at `initialize()` and again at
+`assembleAdjointOperator` as the scalar one is. **Tier 1's adjoint is
 refused**: its transposed coupling variable is the geometry at the physics nodes
 cell by cell, with no place for the two faces, so the gradient would drop the
-boundary's share with `G` exact. **Tier 2's adjoint is not**, and nothing was
-written for it: `assembleAdjointOperator` rebuilds `A1` from the forward blocks
-and transposes wholesale, so putting the term in `A1` is what makes the
-transposition arrive. `BoundaryGeometryTests.cpp` checks that it did, against a
-finite difference of the coupled residual transposed, with the datum's rows
-dropped from the record as the control (9.6e-10 against 2.31).
+boundary's share with `G` exact. **Tier 2's adjoint is not.** The cell half of
+it arrived free -- `assembleAdjointOperator` rebuilds `A1` from the forward
+blocks and transposes wholesale -- but **the trace half did not, and the
+difference is structural**: a trace unknown lives on a face *between* two
+cells, so it has no cellwise block to be transposed along with. `A1_trace` is
+transposed explicitly in `transposeFieldCoupling`, `applyA1TraceTranspose`
+pairs it with the adjoint lambdas, and `AdjointCouplingOperator::applyCT` takes
+those lambdas for it. `BoundaryGeometryTests.cpp` checks both halves against a
+finite difference of the coupled residual transposed, with the relevant rows
+dropped from the record as the control (9.6e-10 against 2.31 for the cell half;
+8.7e-11 against 1.6e14 for the trace half -- the transposed operator is close
+to singular without it, which is what a missing trace row does).
+
+**This does not weaken `solveTransportAdjoint`'s contract**, and the plan that
+asked for the work predicted that it would. That contract is that the trace
+rows' *right-hand side* is identically zero. `A1` is `d(transport residual)/
+d(psi)`: a **column** block of the forward Jacobian, so its transpose carries
+the adjoint lambdas *out of* that solve and into the field rows and never puts
+anything into the right-hand side going in. What would break the contract is a
+trace dependence in `A2` or in the objective, and neither has one --
+`transposeFieldCoupling` still checks `A2` for it rather than assuming.
 
 The whole problem has a closed form there: `sigma_hat = q`, `S = 0` and
 `psi = Int u dx` close on `psi = 1 + t`, `u(x) = (1+t)(1 + psi - 2 psi x)`,
@@ -362,6 +397,13 @@ which is *linear* and so exactly in the discrete space. The residual on it is
 1.8e-15 at every tier and 1.26 with a datum that ignores the geometry. That is
 deliberately not a convergence study: **a boundary datum wrong by a constant
 converges beautifully to the wrong function**, so a rate alone would not see it.
+
+Each trace-row kind has a closed form of its own, by the same construction and
+for the same reason. A Neumann upper end closes on `psi = 3`, `u = 4 - 2x`; a
+`Mixed(1, 1/2, 0)` one on `psi = 3/2`, `u = 5/2 - 2x`. Both leave 4e-15 at
+every tier, and 3.77 with a geometry-free datum. The coupled Jacobian's trace
+block is then checked against a finite difference of the residual: 1.4e-10 at
+tier 2 and 1.7e-10 at tier 1, against 0.13 and 0.068 with the block zeroed.
 
 **A model that moves its own mesh** (MEQ's AS-4). `EquilibriumModel::Adapt`
 and `EquilibriumModel::WriteRestart` are optional, and a model overriding

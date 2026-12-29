@@ -138,25 +138,20 @@ void SystemSolver::initialize()
 	if (nScalars > 0 && (fieldModel || equilibriumModel) && solveAdjoint)
 		throw std::invalid_argument(scalarGeometryAdjointRefusal());
 
-	// A geometry-reading boundary datum is a Dirichlet datum. The other kinds
-	// enter the trace row, and the coupled Jacobian's blocks have no trace rows
-	// -- so a coupled run would carry the datum's dependence on the field
-	// nowhere. Tier 0 holds the geometry fixed and is not affected.
-	//
-	// The earliest point at which the three are known together, and the same
-	// one the scalar refusal above uses; a solver configured through the API
-	// reaches it too, because every run initialises.
-	if (problem->boundaryReadsGeometry() && (fieldModel || reducedCoupling()))
-	{
-		for (Index v = 0; v < nVars; ++v)
-			if (!problem->isLowerBoundaryDirichlet(v) || !problem->isUpperBoundaryDirichlet(v))
-				throw std::invalid_argument(boundaryGeometryTraceRefusal());
-	}
+	// A geometry-reading boundary datum on a Neumann, Mixed or linear general
+	// end used to be refused here: it enters the trace row, and the coupled
+	// Jacobian's blocks had no trace rows at all, so a coupled run carried the
+	// datum's dependence on the field nowhere. A1_trace and
+	// ReducedBlocks::boundaryTraceAg carry it now, at both coupled tiers, so
+	// every kind of end is allowed. A general row supplied by the BoundaryRows
+	// hook reads no geometry in the first place -- boundaryFaceState builds its
+	// State with no geometry slots -- so there is nothing left to refuse.
 
-	// And its adjoint at tier 1, whose transposed coupling variable has no room
-	// for the two faces. Tier 2's A1^T is a wholesale transpose of the forward
-	// A1, so it carries the datum without being asked;
-	// assembleAdjointOperator refuses the on-demand paths.
+	// Its adjoint at tier 1, whose transposed coupling variable has no room
+	// for the two faces. Tier 2's is not refused: the cell half of A1^T is a
+	// wholesale transpose of the forward A1, and the trace half is transposed
+	// beside it in transposeFieldCoupling. assembleAdjointOperator refuses the
+	// on-demand paths.
 	if (problem->boundaryReadsGeometry() && reducedCoupling() && solveAdjoint)
 		throw std::invalid_argument(boundaryGeometryAdjointRefusal());
 
