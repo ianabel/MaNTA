@@ -34,10 +34,10 @@ neither holds the radial drift):
 
 and, between them, the geodesic curvature along the field line alpha = 0 at
 --line-rho, as in Roberg-Clark et al. (2026), figure 6(d), under |B| over its mean on
-the line, both heavier over the quarter of the line where |B| is lowest: it vanishes about the minimum of |B| when that contour is poloidally
+the line, both heavier where |B| is within 5% (NEAR_MIN) of its minimum there: it vanishes about the minimum of |B| when that contour is poloidally
 straight. Printed and not plotted:
 
-    geodesic_low_field  its rms over the lowest-|B| quarter of all the tubes' points
+    geodesic_low_field  its rms where |B| is within 5% of the least on the radius's tubes
     radial_drift        rms of gbdrift0/shat, the B x grad B . grad x drift, which is
                         what the network sees: 2 |grad x| / B times the curvature
 
@@ -78,6 +78,7 @@ SETS = {
 }
 
 
+NEAR_MIN = 0.05  # "at the minimum of |B|" is |B| <= (1 + NEAR_MIN) B_min
 # in the table, not in the figure
 PRINTED = {"drifts": ["geodesic_low_field", "radial_drift"]}
 GRADIENT = r"$a/L_{T_i}$"
@@ -93,10 +94,10 @@ def geodesic(T):
     return gb0 * B / (2 * np.sqrt(gds22))
 
 
-def low_field(T, share=0.25):
-    """rms a kappa_g where |B| is lowest, over every tube of a radius, (n_rho, 1)."""
+def low_field(T):
+    """rms a kappa_g near the least |B| of a radius, over all its tubes, (n_rho, 1)."""
     B, k = np.asarray(T)[..., 0, :], geodesic(T)
-    low = B <= np.quantile(B, share, axis=(1, 2), keepdims=True)
+    low = B <= (1 + NEAR_MIN) * np.min(B, axis=(1, 2), keepdims=True)
     return np.sqrt(np.sum(low * k**2, axis=(1, 2)) / np.sum(low, axis=(1, 2)))[:, None]
 
 
@@ -432,7 +433,7 @@ def plot(rho, profiles, names, out, gradients=None, line_rho=None):
         field = along.twinx()
         for v, style in zip(profiles.values(), styles):
             x, k, B = v["line"]
-            low_B = B <= np.quantile(B, 0.25)
+            low_B = B <= (1 + NEAR_MIN) * B.min()
             for ax, y in ((along, k), (field, B / B.mean())):
                 ax.plot(x, y, **{**style, "lw": 0.7})
                 ax.plot(
