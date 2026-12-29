@@ -33,9 +33,9 @@ neither holds the radial drift):
     bad_curvature       mean of cvdrift, the B x kappa . grad y drift, where it is > 0
 
 and, between them, the geodesic curvature along the field line alpha = 0 at
---line-rho, as in Roberg-Clark et al. (2026), figure 6(d), heavier over the quarter of
-the line where |B| is lowest: it vanishes about the minimum of |B| when that contour
-is poloidally straight. Printed and not plotted:
+--line-rho, as in Roberg-Clark et al. (2026), figure 6(d), under |B| over its mean on
+the line, both heavier over the quarter of the line where |B| is lowest: it vanishes about the minimum of |B| when that contour is poloidally
+straight. Printed and not plotted:
 
     geodesic_low_field  its rms over the lowest-|B| quarter of all the tubes' points
     radial_drift        rms of gbdrift0/shat, the B x grad B . grad x drift, which is
@@ -429,15 +429,37 @@ def plot(rho, profiles, names, out, gradients=None, line_rho=None):
         if name not in SETS["landreman"]:
             ax.set_ylim(bottom=0)
     if line:
+        field = along.twinx()
         for v, style in zip(profiles.values(), styles):
             x, k, B = v["line"]
-            along.plot(x, k, **{**style, "lw": 0.9})
-            low = np.where(B <= np.quantile(B, 0.25), k, np.nan)
-            along.plot(x, low, color=style["color"], lw=2.6, solid_capstyle="butt")
+            low_B = B <= np.quantile(B, 0.25)
+            for ax, y in ((along, k), (field, B / B.mean())):
+                ax.plot(x, y, **{**style, "lw": 0.7})
+                ax.plot(
+                    x,
+                    np.where(low_B, y, np.nan),
+                    color=style["color"],
+                    lw=2.4,
+                    solid_capstyle="butt",
+                )
+        field.yaxis.set_major_locator(plt.MultipleLocator(0.1))
+        # one frame, |B| in the top third of it and the curvature below
+        share = 0.36
+        for ax, low, high in ((along, 0.03, 0.97 - share), (field, 1.03 - share, 0.97)):
+            y = np.concatenate([curve.get_ydata() for curve in ax.lines])
+            y = y[np.isfinite(y)]
+            scale = np.ptp(y) / (high - low)
+            bottom = y.min() - low * scale
+            ticks = [t for t in ax.get_yticks() if y.min() <= t <= y.max()]
+            ax.set_ylim(bottom, bottom + scale)
+            ax.set_yticks(ticks)
         along.axhline(0, color="0.7", lw=0.5, zorder=0)
+        along.plot([0, 1], [1 - share] * 2, "-", color="0.7", lw=0.5, transform=along.transAxes)
         along.set_xlabel(rf"$\phi/\pi$ along the field line, $\rho = {line_rho:g}$")
-        along.set_ylabel(r"$\kappa_g a$")
-        along.set_xlim(-1, 1)
+        along.set_ylabel(r"$\kappa_g a$", y=(1 - share) / 2)
+        field.set_ylabel(r"$|B|/\langle|B|\rangle$", y=1 - share / 2)
+        # the other half mirrors it: on alpha = 0, |B| is even and kappa_g odd
+        along.set_xlim(0, 1)
     if gradients:
         ax = axs[-1]
         for (label, g), style in zip(gradients.items(), styles[1:]):
