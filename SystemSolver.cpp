@@ -1696,7 +1696,33 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
     // values. That made the initial condition of every run after the first
     // subtly wrong, and was the difference that turned the once-broken
     // IDACalcIC (see Solver.cpp) into a hard failure on the second run only.
-    updateBoundaryConditions(t0);
+    //
+    // A datum that reads the **geometry** cannot be assembled here, and this is
+    // the one place in a run where that is true: psi is set a few lines below,
+    // so the geometry at the faces would be a zero field's. This used to
+    // assemble anyway and re-assemble at the bottom of the function, on the
+    // theory that the first set of numbers is overwritten before anything reads
+    // it. It is -- but a real equilibrium model does not *return* the geometry
+    // of a zero field, it refuses it, and the call never comes back.
+    // ThetaPinchEquilibrium raises "V' = 0 at x = 0", and so would any model
+    // whose metric divides by something the field sets. No case in the tree
+    // declared the flag, so nothing ran this until a Python case did.
+    //
+    // So this one waits: assembleInitialBoundaryData below runs it once psi is
+    // final, on both the restart and the cold path, and before
+    // ApplyDirichletBCs -- the only reader of a boundary datum in between.
+    const bool datumReadsGeometry = problem->boundaryReadsGeometry();
+    if (!datumReadsGeometry)
+        updateBoundaryConditions(t0);
+
+    // The same assembly for a geometry-reading datum, at the point on each path
+    // where psi is whatever that path leaves it. A no-op for every other case,
+    // which was assembled above.
+    auto assembleInitialBoundaryData = [&]
+    {
+        if (datumReadsGeometry)
+            updateBoundaryConditions(y, t0);
+    };
 
     // The field unknowns first: geometry is a function of psi, so every physics
     // evaluation below -- starting with the initial flux -- needs them set.
@@ -1789,6 +1815,11 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
         // of the run is the one that gets the warm start, and on the
         // projection path below it is assignSigmaFromFlux that takes it.
         readModelRestart();
+
+        // psi is restored -- by y.copy on the matching path, by the explicit
+        // transfer on the projecting one -- so the geometry at the faces is the
+        // field's now and not a zero field's.
+        assembleInitialBoundaryData();
 
         ApplyDirichletBCs(y, t); // If dirichlet, overwrite with those boundary conditions
 
@@ -1941,6 +1972,10 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
             }
         }
 
+        // After setInitialStateFromGeometry, which runs its own Picard passes
+        // and is the one thing on this path that moves psi.
+        assembleInitialBoundaryData();
+
         ApplyDirichletBCs(y, t);
 
         // Zero most of dydt, we only have to set it to nonzero values for the differential parts of y
@@ -1950,17 +1985,20 @@ void SystemSolver::setInitialConditions(N_Vector &Y, N_Vector &dYdt)
         y.EvaluateLambda();
     }
 
-    // The assembly at the top of this function ran before psi was set and
-    // before a restart was copied in, so for a datum that reads the geometry it
-    // used the geometry of a zero field. Everything that reads RF_cellwise and
-    // L_global is below this line, so re-assembling here is what those rows
-    // are actually solved with.
+    // RF_cellwise and L_global, with the state this function ends on.
+    //
+    // assembleInitialBoundaryData above assembled them from a psi that nothing
+    // since has moved, so on the cold path this repeats that evaluation. It is
+    // kept for the path where the two differ: a restart at another degree
+    // rebuilds sigma and the trace in between, and a datum that is not a pure
+    // function of t sees the state its rows are actually solved at. Everything
+    // that reads those two rows is below this line.
     //
     // Guarded, and not merely for the cost: unguarded it would be a second
     // evaluation of every case's boundary data at t0, which is a behaviour
     // change for a case whose hook is not a pure function of t. A case that
     // declares boundaryReadsGeometry has asked for exactly this.
-    if (problem->boundaryReadsGeometry())
+    if (datumReadsGeometry)
         updateBoundaryConditions(y, t0);
 
     dydt.zeroCoeffs();

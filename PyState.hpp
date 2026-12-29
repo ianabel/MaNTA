@@ -54,9 +54,24 @@ class StateField
 public:
     StateField() = default;
 
-    StateField(double *data, Index size, std::vector<std::string> const *names, bool negated)
-        : m_data(data), m_size(size), m_names(names), m_negated(negated)
+    StateField(double *data, Index size, std::vector<std::string> const *names, bool negated,
+               bool readOnly = false)
+        : m_data(data), m_size(size), m_names(names), m_negated(negated), m_readOnly(readOnly)
     {
+    }
+
+    /// A read-only named view of something that is not a State's field: the
+    /// geometry a boundary datum is handed, which is a column of the solver's
+    /// own buffer and is not the case's to write.
+    ///
+    /// The const_cast is what makes one class serve both, and it is safe
+    /// exactly because of the flag it is paired with: `set` refuses and
+    /// `asArray` hands back a non-writeable array, so no route through here
+    /// reaches the buffer with a store. Take the flag off and the cast becomes
+    /// a hole.
+    static StateField readOnlyView(GeometryView g, std::vector<std::string> const *names)
+    {
+        return StateField(const_cast<double *>(g.data()), g.size(), names, false, true);
     }
 
     Index size() const { return m_size; }
@@ -69,6 +84,10 @@ public:
 
     void set(py::object const &key, double value)
     {
+        if (m_readOnly)
+            throw py::attribute_error(
+                "this view is read-only: it is the solver's own buffer, handed over to be "
+                "read. Build an array of your own if you want to change the numbers.");
         if (m_negated)
             throw py::attribute_error(
                 "sigmaHat is read-only: it is the negation of the stored flux, so there "
@@ -111,8 +130,16 @@ public:
         // The capsule frees nothing: the buffer belongs to the State, which
         // outlives the call. Writable, so a hook can fill an out-parameter
         // through it.
-        return py::array_t<double>({static_cast<py::ssize_t>(m_size)}, {sizeof(double)}, m_data,
-                                   py::capsule(m_data, [](void *) {}));
+        py::array_t<double> out({static_cast<py::ssize_t>(m_size)}, {sizeof(double)}, m_data,
+                                py::capsule(m_data, [](void *) {}));
+        // Except where it is not ours to write: a view built read-only hands
+        // back a read-only array, so `np.asarray(g)[0] = 1` raises rather than
+        // writing into the solver's geometry. Clearing the flag here rather
+        // than copying keeps `np.asarray` a view, which is what every other
+        // field of a State gives.
+        if (m_readOnly)
+            py::detail::array_proxy(out.ptr())->flags &= ~py::detail::npy_api::NPY_ARRAY_WRITEABLE_;
+        return std::move(out);
     }
 
     std::string repr() const
@@ -167,6 +194,7 @@ private:
     Index m_size = 0;
     std::vector<std::string> const *m_names = nullptr;
     bool m_negated = false;
+    bool m_readOnly = false;
 };
 
 /// A non-owning view of a State, with the case's names attached.

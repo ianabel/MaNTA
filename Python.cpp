@@ -447,19 +447,22 @@ PYBIND11_MODULE(_manta, m) {
       .def(py::init([](std::vector<FieldSpec> variables,
                        std::vector<ScalarSpec> scalars,
                        std::vector<AuxSpec> aux, RegridPolicy regrid,
-                       bool readsGeometry, GeometryDerivatives geometryDerivatives) {
+                       bool readsGeometry, GeometryDerivatives geometryDerivatives,
+                       bool boundaryReadsGeometry) {
              return SystemSpec{.variables = std::move(variables),
                                .scalars = std::move(scalars),
                                .aux = std::move(aux),
                                .regrid = regrid,
                                .readsGeometry = readsGeometry,
-                               .geometryDerivatives = geometryDerivatives};
+                               .geometryDerivatives = geometryDerivatives,
+                               .boundaryReadsGeometry = boundaryReadsGeometry};
            }),
            py::arg("variables"), py::arg("scalars") = std::vector<ScalarSpec>{},
            py::arg("aux") = std::vector<AuxSpec>{},
            py::arg("regrid") = RegridPolicy::Fixed,
            py::arg("readsGeometry") = false,
-           py::arg("geometryDerivatives") = GeometryDerivatives::None)
+           py::arg("geometryDerivatives") = GeometryDerivatives::None,
+           py::arg("boundaryReadsGeometry") = false)
       .def_readwrite("variables", &SystemSpec::variables)
       .def_readwrite("scalars", &SystemSpec::scalars)
       .def_readwrite("aux", &SystemSpec::aux)
@@ -472,6 +475,12 @@ PYBIND11_MODULE(_manta, m) {
                      "only channel from a field into the physics. A field model is "
                      "refused for a case without it.")
       .def_readwrite("geometryDerivatives", &SystemSpec::geometryDerivatives)
+      .def_readwrite("boundaryReadsGeometry", &SystemSpec::boundaryReadsGeometry,
+                     "Whether any boundary datum reads the geometry at its own face -- "
+                     "a wall value that is a density times V', say. Gates the whole "
+                     "mechanism: without it BoundaryValue is handed an empty view, no "
+                     "geometry is evaluated at the ends and no coupling block is built. "
+                     "readsGeometry must be set too, which validate() checks.")
       .def("validate", &SystemSpec::validate);
 
   // Before TransportSystem, and in this order, because prepareEvaluation()
@@ -586,7 +595,11 @@ PYBIND11_MODULE(_manta, m) {
   // geometry rather than to the case, and read-only for the same reason.
   py::enum_<GeometryCadence>(m, "GeometryCadence")
       .value("EverySolve", GeometryCadence::EverySolve)
-      .value("AtOutput", GeometryCadence::AtOutput);
+      .value("AtOutput", GeometryCadence::AtOutput)
+      // Added to the enum in C++ and left unbound, so a Python model could not
+      // name the cadence the solver was announcing to it: pointsAt refused the
+      // value and sitesOf never listed those sites.
+      .value("OncePerRun", GeometryCadence::OncePerRun);
 
   py::class_<GeometrySite>(m, "GeometrySite")
       .def_readonly("cadence", &GeometrySite::cadence)
@@ -652,6 +665,39 @@ PYBIND11_MODULE(_manta, m) {
       .def("isUpperBoundaryMixed", &TransportSystem::isUpperBoundaryMixed)
       .def("isLowerBoundaryGeneral", &TransportSystem::isLowerBoundaryGeneral)
       .def("isUpperBoundaryGeneral", &TransportSystem::isUpperBoundaryGeneral)
+      // The same datum handed the geometry at its own face, and its two
+      // derivatives. Bound so the stub carries them and a case can call up to
+      // the base; the geometry crosses as a plain array here, since a caller
+      // from Python has no slot names to attach, while the *hook* a case
+      // writes is handed the named view the trampoline builds.
+      .def(
+          "BoundaryValue",
+          [](TransportSystem &self, Index i, BoundarySide side, Time t, Vector const &g) {
+            return self.BoundaryValue(i, side, t, g);
+          },
+          py::arg("index"), py::arg("side"), py::arg("t"), py::arg("geometry") = Vector(),
+          "Variable `index`'s datum at that end, given the geometry there. The "
+          "default forwards to LowerBoundary/UpperBoundary, so a case that knows "
+          "nothing about geometry needs neither this nor the flag.")
+      .def(
+          "dBoundaryValue_dt",
+          [](TransportSystem &self, Index i, BoundarySide side, Time t, Vector const &g) {
+            return self.dBoundaryValue_dt(i, side, t, g);
+          },
+          py::arg("index"), py::arg("side"), py::arg("t"), py::arg("geometry") = Vector(),
+          "d(datum)/dt at *fixed geometry*. Zero by default.")
+      .def(
+          "dBoundaryValue_dGeometry",
+          [](TransportSystem &self, Index i, BoundarySide side, Time t, Vector const &g) {
+            Vector out = Vector::Zero(
+                static_cast<Index>(self.geometrySlotNames().size()));
+            self.dBoundaryValue_dGeometry(i, side, out, t, g);
+            return out;
+          },
+          py::arg("index"), py::arg("side"), py::arg("t"), py::arg("geometry") = Vector(),
+          "d(datum)/d(geometry slot) at that face, one entry per slot. "
+          "Identically zero by default, which is right for a datum that does "
+          "not read the geometry.")
       .def("lowerBoundaryCondition", &TransportSystem::lowerBoundaryCondition,
            py::return_value_policy::copy)
       .def("upperBoundaryCondition", &TransportSystem::upperBoundaryCondition,

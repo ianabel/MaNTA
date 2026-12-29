@@ -553,10 +553,13 @@ class GeometryCadence:
       EverySolve
     
       AtOutput
+    
+      OncePerRun
     """
     AtOutput: typing.ClassVar[GeometryCadence]  # value = <GeometryCadence.AtOutput: 1>
     EverySolve: typing.ClassVar[GeometryCadence]  # value = <GeometryCadence.EverySolve: 0>
-    __members__: typing.ClassVar[dict[str, GeometryCadence]]  # value = {'EverySolve': <GeometryCadence.EverySolve: 0>, 'AtOutput': <GeometryCadence.AtOutput: 1>}
+    OncePerRun: typing.ClassVar[GeometryCadence]  # value = <GeometryCadence.OncePerRun: 2>
+    __members__: typing.ClassVar[dict[str, GeometryCadence]]  # value = {'EverySolve': <GeometryCadence.EverySolve: 0>, 'AtOutput': <GeometryCadence.AtOutput: 1>, 'OncePerRun': <GeometryCadence.OncePerRun: 2>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -911,7 +914,7 @@ class SteadyOutcome(enum.IntEnum):
         """
 class SystemSpec:
     geometryDerivatives: GeometryDerivatives
-    def __init__(self, variables: collections.abc.Sequence[Field], scalars: collections.abc.Sequence[Scalar] = [], aux: collections.abc.Sequence[Aux] = [], regrid: Regrid = ..., readsGeometry: bool = False, geometryDerivatives: GeometryDerivatives = ...) -> None:
+    def __init__(self, variables: collections.abc.Sequence[Field], scalars: collections.abc.Sequence[Scalar] = [], aux: collections.abc.Sequence[Aux] = [], regrid: Regrid = ..., readsGeometry: bool = False, geometryDerivatives: GeometryDerivatives = ..., boundaryReadsGeometry: bool = False) -> None:
         ...
     def validate(self) -> None:
         ...
@@ -920,6 +923,14 @@ class SystemSpec:
         ...
     @aux.setter
     def aux(self, arg0: collections.abc.Sequence[Aux]) -> None:
+        ...
+    @property
+    def boundaryReadsGeometry(self) -> bool:
+        """
+        Whether any boundary datum reads the geometry at its own face -- a wall value that is a density times V', say. Gates the whole mechanism: without it BoundaryValue is handed an empty view, no geometry is evaluated at the ends and no coupling block is built. readsGeometry must be set too, which validate() checks.
+        """
+    @boundaryReadsGeometry.setter
+    def boundaryReadsGeometry(self, arg0: bool) -> None:
         ...
     @property
     def readsGeometry(self) -> bool:
@@ -965,6 +976,10 @@ class TransportSystem:
         ...
     def BoundaryRows(self, arg0: BoundarySide, arg1: State, arg2: typing.SupportsFloat | typing.SupportsIndex) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
         ...
+    def BoundaryValue(self, index: typing.SupportsInt | typing.SupportsIndex, side: BoundarySide, t: typing.SupportsFloat | typing.SupportsIndex, geometry: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, 1]"] = ...) -> float:
+        """
+        Variable `index`'s datum at that end, given the geometry there. The default forwards to LowerBoundary/UpperBoundary, so a case that knows nothing about geometry needs neither this nor the flag.
+        """
     def ComputePhysics(self, arg0: dict[typing.Sequence[float]], arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], arg2: typing.SupportsFloat | typing.SupportsIndex) -> typing.Annotated[list[list[typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]]], "FixedSize(3)"]:
         ...
     def InitialAuxValue(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: typing.SupportsFloat | typing.SupportsIndex) -> float:
@@ -1007,6 +1022,14 @@ class TransportSystem:
         ...
     def dBoundaryRows_dt(self, arg0: BoundarySide, arg1: State, arg2: typing.SupportsFloat | typing.SupportsIndex) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
         ...
+    def dBoundaryValue_dGeometry(self, index: typing.SupportsInt | typing.SupportsIndex, side: BoundarySide, t: typing.SupportsFloat | typing.SupportsIndex, geometry: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, 1]"] = ...) -> typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]:
+        """
+        d(datum)/d(geometry slot) at that face, one entry per slot. Identically zero by default, which is right for a datum that does not read the geometry.
+        """
+    def dBoundaryValue_dt(self, index: typing.SupportsInt | typing.SupportsIndex, side: BoundarySide, t: typing.SupportsFloat | typing.SupportsIndex, geometry: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, 1]"] = ...) -> float:
+        """
+        d(datum)/dt at *fixed geometry*. Zero by default.
+        """
     def dLowerBoundary_dt(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: typing.SupportsFloat | typing.SupportsIndex) -> float:
         ...
     def dSigma(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: dict[typing.Sequence[float]], arg2: dict[typing.Sequence[float]], arg3: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], arg4: typing.SupportsFloat | typing.SupportsIndex) -> None:

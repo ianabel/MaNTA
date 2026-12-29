@@ -321,8 +321,28 @@ geometry to read.
 is needed for the same reason every other geometry derivative is: left
 unwritten it is zero, which costs Newton iterations rather than correctness.
 Under ``GeometryDerivatives::Differenced`` the solver differences
-``BoundaryValue`` for itself. The flag and the three hooks are C++ only: they
-are not bound to Python.
+``BoundaryValue`` for itself.
+
+In Python the flag is ``boundaryReadsGeometry``, a class attribute like
+``readsGeometry``, and the hooks are the same three with the out-parameter
+turned into a return value:
+
+.. code-block:: python
+
+   class Case(manta.TransportSystem):
+       readsGeometry = True
+       boundaryReadsGeometry = True
+
+       def BoundaryValue(self, index, side, t, geometry): ...
+       def dBoundaryValue_dt(self, index, side, t, geometry): ...
+       def dBoundaryValue_dGeometry(self, index, side, t, geometry): ...   # one entry per slot
+
+``geometry`` is a read-only view indexed by slot name or by position --
+``geometry["Vprime"]``, ``geometry[0]``, ``np.asarray(geometry)`` -- and is
+empty for the same reasons it is empty in C++, so an override checks
+``len(geometry)``. On ``manta.jax`` a case writes neither the derivatives nor
+the dispatch: one pure ``boundary_value(index, side, t, geometry, params)``,
+and the base derives all three from it, the two derivatives by ``jax.grad``.
 
 .. note::
 

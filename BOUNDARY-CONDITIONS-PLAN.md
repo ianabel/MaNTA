@@ -29,7 +29,7 @@ amends decision D6 of `GEOMETRY-IO-PLAN.md`; §3, D7 says how.
 | 3 | the adjoint: the transposed rows, and boundary-parameter gradients at every kind of end | yes | **built and merged** (PR #113): Part A the operator, Part B the gradients |
 | 4 | the autodiff layer, Python, `manta.jax`, stubs and docs | yes | Python, stubs and docs built, the adjoint interface documented with them; autodiff layer and `manta.jax` not started |
 | 5 | rows that read global scalars (optional) | yes | design |
-| 6 | rows that read geometry: replaces `GEOMETRY-IO-PLAN.md` step 7 | yes | **the linear half is built** (P7): a Neumann, Mixed or *linear* general row's datum reads the geometry at its face and has a coupling block in the trace rows at both tiers, with the tier-2 transposition. The **hook** half is not: `BoundaryRowJacobian` has no geometry block and `boundaryFaceState` hands the hook a `State` with no geometry slots. `GEOMETRY-IO-PLAN.md` §10.12 records what it took |
+| 6 | rows that read geometry: replaces `GEOMETRY-IO-PLAN.md` step 7 | yes | **the linear half is built** (P7): a Neumann, Mixed or *linear* general row's datum reads the geometry at its face and has a coupling block in the trace rows at both tiers, with the tier-2 transposition. The **hook** half is not: `BoundaryRowJacobian` has no geometry block and `boundaryFaceState` hands the hook a `State` with no geometry slots. `GEOMETRY-IO-PLAN.md` §10.12 records what it took. The **Python** half of both ends is built (P8a): one `BoundaryValue(index, side, t, geometry)` with a named read-only view, or one pure `boundary_value` on `manta.jax` |
 
 Steps 1 and 2 were the request, step 3 the "both or neither" rule's price for
 step 2, and all of 0-3 are on `main`. What is left of step 4 is the autodiff
