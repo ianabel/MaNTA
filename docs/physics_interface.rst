@@ -309,6 +309,14 @@ geometry rather than a ``State`` at the face on purpose: at a Dirichlet face
 reading :math:`q` or :math:`\sigma` is a nonlinear Robin condition that the
 trace machinery does not carry.
 
+**Every kind of end may read the geometry**, at every tier. Where the datum
+lands depends on the kind -- a Dirichlet datum enters the first or last cell's
+:math:`q` and :math:`u` rows, and a Neumann, Mixed or linear general one enters
+that face's trace row -- and the coupled Jacobian carries a block for each. A
+general row that the ``BoundaryRows`` hook supplies is the one exception, and
+not by refusal: it is handed a ``State`` with no geometry slots, so it has no
+geometry to read.
+
 ``dBoundaryValue_dGeometry`` is the datum's share of the coupled Jacobian, and
 is needed for the same reason every other geometry derivative is: left
 unwritten it is zero, which costs Newton iterations rather than correctness.
@@ -318,14 +326,16 @@ are not bound to Python.
 
 .. note::
 
-   Only a **Dirichlet** end may read the geometry once the field is *coupled*
-   (``FieldCoupling = "coupled"`` or ``"reduced"``), and a run that asks for
-   anything else is refused when it starts. A Dirichlet datum enters the first
-   and last cells' rows, where the coupled Jacobian has a block for it; a
-   Neumann or Mixed datum enters the trace row, where it has none. Under
-   ``FieldCoupling = "consistent"`` the geometry is held fixed and all three
-   kinds are allowed. An adjoint is available at ``"coupled"`` and refused at
-   ``"reduced"``.
+   An **adjoint** through a geometry-reading datum is available at
+   ``FieldCoupling = "coupled"`` and refused at ``"reduced"``: tier 1's
+   transposed coupling variable is the geometry at the physics nodes, cell by
+   cell, and the datum's two faces are not among them. The run is refused when
+   it starts, and every on-demand adjoint path refuses too.
+
+   This said something stronger until the coupled blocks grew trace rows: only
+   a Dirichlet end could read the geometry once the field was coupled, because
+   a Neumann or Mixed datum enters the trace row and the coupled Jacobian had
+   no trace rows at all. That refusal is gone, not narrowed.
 
 A Dirichlet boundary fixes :math:`u`. **A Neumann boundary fixes** :math:`q`,
 the gradient — *not* the flux :math:`\hat\sigma`, which this said until it was

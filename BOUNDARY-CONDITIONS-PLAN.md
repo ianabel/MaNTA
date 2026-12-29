@@ -29,13 +29,14 @@ amends decision D6 of `GEOMETRY-IO-PLAN.md`; §3, D7 says how.
 | 3 | the adjoint: the transposed rows, and boundary-parameter gradients at every kind of end | yes | **built and merged** (PR #113): Part A the operator, Part B the gradients |
 | 4 | the autodiff layer, Python, `manta.jax`, stubs and docs | yes | Python, stubs and docs built, the adjoint interface documented with them; autodiff layer and `manta.jax` not started |
 | 5 | rows that read global scalars (optional) | yes | design |
-| 6 | rows that read geometry: replaces `GEOMETRY-IO-PLAN.md` step 7 | yes | design; what it waited for, that plan's step 6, is built (PR #144) |
+| 6 | rows that read geometry: replaces `GEOMETRY-IO-PLAN.md` step 7 | yes | **the linear half is built** (P7): a Neumann, Mixed or *linear* general row's datum reads the geometry at its face and has a coupling block in the trace rows at both tiers, with the tier-2 transposition. The **hook** half is not: `BoundaryRowJacobian` has no geometry block and `boundaryFaceState` hands the hook a `State` with no geometry slots. `GEOMETRY-IO-PLAN.md` §10.12 records what it took |
 
 Steps 1 and 2 were the request, step 3 the "both or neither" rule's price for
 step 2, and all of 0-3 are on `main`. What is left of step 4 is the autodiff
 layer and `manta.jax`: a case written in either still writes a general row's
 derivatives by hand. Steps 5 and 6 are extensions, written down so that steps 1
-and 2 leave room for them.
+and 2 leave room for them -- and step 6's linear half has since been built,
+which is the one place the room was actually used.
 
 ---
 
@@ -303,6 +304,11 @@ wrong in two of its stated reasons once step 2 is built:
 * "A Neumann or Mixed datum would need a trace-row block." After step 2, a flux
   row reading geometry gives `dPhi/dg` in the trace row. That is geometry
   plan step 7's block. It becomes the geometry column of a general row.
+
+  *Built in P7, and the second sentence is where it landed: one block serves
+  Neumann, Mixed and a linear general row alike, because all four take their
+  datum from the same `boundaryDatum`. A hook row is still outside it, for want
+  of geometry in the `State` it is handed rather than for want of the block.*
 
 So geometry plan step 7 is replaced by step 6 here. Geometry plan step 6
 (Dirichlet with geometry, every tier forward) and step 8 (its transposition)
@@ -572,6 +578,20 @@ geometry at its face, from the same `gLower` / `gUpper` that geometry plan
 step 6 added. `BoundaryRowJacobian` gains a geometry block. At tier 2 that
 block enters `A1`'s trace rows, which is the new structure that step 7 named.
 That plan's step 6 is on `main`, so nothing holds this up.
+
+> **The linear half is built (P7); the hook half is not.** The new structure
+> step 7 named is `A1_trace` and `ReducedBlocks::boundaryTraceAg`, and it is
+> there, with its tier-2 transposition. What it carries is every datum that
+> reaches a row through `LowerBoundary` / `UpperBoundary` -- so Neumann, Mixed
+> and a **linear** `TraceRow` or `FluxRow`, since `boundaryRows` takes a linear
+> row's `c_r` from the same `boundaryDatum`. The signs are `boundaryRowDp`'s.
+>
+> `BoundaryRowJacobian` still has no geometry block, and does not need one yet:
+> `boundaryFaceState` builds the hook's `State` with `ngeom = 0`, so a hook row
+> cannot read the geometry at all. Giving it one is this step's remainder, and
+> it is a whole surface -- the `State`, the trampolines, the stubs and
+> `manta.jax` -- rather than a block. `GEOMETRY-IO-PLAN.md` §10.12 has the
+> accounting, including the two predictions that did not hold.
 
 ---
 

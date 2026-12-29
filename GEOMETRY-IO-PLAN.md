@@ -43,8 +43,8 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 3 | a geometry source's own output group | **built** (P4): `ModelOutput`, the three hooks on both models, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both specs, and the four naming refusals. C++ only; `manta.OutputGroup` and the trampolines are P8's, per §10.1. `ModelOutput::addVariable` has no `timeDependent` argument -- see §10.8 |
 | 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. **4b' built** (P6): `OutputKind`, `OutputSpec::kind`, `ComputeOutputTotals`, `numOutputProfiles`/`numOutputTotals`, the `OutputTotals` plan site, the `AtOutput` basis-node geometry site (the widening), and `totalStatesAt`/`computeDeclaredOutputTotals`. The trampolines and `manta.jax`'s `output` / `output_total` are P8's, per §10.1. The `outputSlice()` accessor shipped in P1. Two rulings in §10.11 |
 | 5 | initial state with geometry (two-stage) | **5a built** (P5): `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`, `InitialState`, `InitialScalarValueFromState`, the warm-start seed, the derived `q0`, `GeometryCadence::OncePerRun`, the `InitialState` plan site, the measurement line, and the opt-in Picard loop with `InitialGeometryIterations`. **5b built** (P5b): `EquilibriumModel::ReadRestart`, `FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`, `FieldModelEquilibrium`'s forwarding, `SystemSolver::{setRestartPath, readModelRestart, modelRestartPath, haveEquilibriumAt}`, `restartFileFor`, and the gate split. The trampolines and `manta.jax` are P8's, per §10.1. The three new hooks are *not* overloads -- see §10.9 |
-| 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. C++ only; the trampolines and `manta.jax`'s `boundary_value` are P8's, per §10.1 |
-| 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | design (superseded by `BOUNDARY-CONDITIONS-PLAN.md` D7) |
+| 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. **One of those refusals is retired by P7** -- a datum is no longer Dirichlet-only. C++ only; the trampolines and `manta.jax`'s `boundary_value` are P8's, per §10.1 |
+| 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | **built** (P7), on `BOUNDARY-CONDITIONS-PLAN.md`'s step 6 rather than on this one (D7): `boundaryDatumTraceRows`, `A1_trace` and its transpose, `ReducedBlocks::boundaryTraceAg`, the widened `AdjointCouplingOperator::applyCT`, and the retired refusal. It covers a **linear general row** too, not only Neumann and Mixed -- see §10.12, which also records what the transposition actually cost and one prediction here that did not hold |
 | 8 | the transposed boundary coupling, for adjoints | **built at tier 2** (P2), and it arrived free exactly as predicted: nothing was written for it, because `assembleAdjointOperator` rebuilds `A1` from the forward blocks and transposes wholesale. **Tier 1 is the case the fallback was kept for** and is refused; see §10.7 |
 
 Steps 0-2 fixed the immediate failure: a coupled run with output on failed at
@@ -589,6 +589,9 @@ points, and arms the refusals.
     today ("neither do the trace rows", `TransportSystem.hpp:709`), so that is
     new structure in the condensation. **Step 6 refuses Neumann and Mixed
     geometry data at tiers 1 and 2**; step 7 adds the trace block.
+    *Built in P7: `A1_trace` and `ReducedBlocks::boundaryTraceAg` are that
+    structure, and the refusal is retired. A linear general row's datum turned
+    out to come down the same route and is carried too -- §10.12.*
 * **Jacobian, tier 1.** The same Dirichlet term through `A_g`. When
   `boundaryReadsGeometry`, the coupling variable carries the geometry at the
   two boundary faces as well: `couplingPoints` gains them, and
@@ -1166,9 +1169,11 @@ must assert the hook *fires*, not merely that the name binds.
 
 ### Step 7. Neumann and Mixed data with geometry at tiers 1 and 2
 
-> **Superseded by `BOUNDARY-CONDITIONS-PLAN.md` D7.** That plan's step 6 does
-> this work, on its own general-boundary primitive rather than on this one.
-> Steps 6 and 8 here are unchanged by it.
+> **Built in P7, and superseded in its framing by `BOUNDARY-CONDITIONS-PLAN.md`
+> D7.** That plan's step 6 is the work that was done, on its own
+> general-boundary primitive rather than on this one; steps 6 and 8 here are
+> unchanged by it. §10.12 records what it took and the two things this section
+> got wrong.
 
 
 * A trace-row coupling block, carried through the condensation and every
@@ -1617,6 +1622,11 @@ have nothing to do with its own change.
    flux row. Depends on P2, and is the only change in either plan that breaks
    `solveTransportAdjoint`'s stated invariant that the trace rows' right-hand
    side is identically zero -- so it goes alone and re-states that contract.
+
+   > **Built. The last sentence was wrong**, and the contract is re-stated to
+   > say why rather than to weaken it: `A1` is a *column* block of the forward
+   > Jacobian, so its transpose carries the adjoint lambdas out of that solve
+   > and never into its right-hand side. §10.12.
 8. **P8, the Python halves of everything**, and one `stubs-update`.
 
 **Concurrency is two sustained, three at the peak**, and the ceiling is not code
@@ -1999,6 +2009,79 @@ it.**
   rather than the stored negated one". That contradicts `outputStatesAt`'s own
   comment and `an_output_reads_the_flux_with_the_sign_every_hook_does`, which
   asserts `stored == -flux`. The code is right and the sentence was wrong.
+
+### 10.12 What the trace block cost, and two things step 7 had wrong
+
+Step 7 and §10.1 between them made three claims about this work. One held, two
+did not, and both failures are the kind that is invisible once the code is
+written -- so they are recorded here rather than left for the next reader to
+re-derive.
+
+**Held: a trace-row block is new structure in the coupled Jacobian.** `A1` is
+`(3 nVars + nAux)(k+1)` rows per cell and a trace unknown is in none of them,
+so the block is a member of its own at each tier: `A1_trace`, two
+`(nVars, nField)` blocks, and `ReducedBlocks::boundaryTraceAg`, two
+`(nVars, nGeom)`. Forward they go in through `scatterA1Column` and
+`subtractA1Times` at tier 2 and through `reducedCouplingOperator`'s
+`subtractRows` at tier 1 -- the three places a coupling increment already met a
+full-length vector, so no solve changed shape. `solveHDGJac` already took a
+right-hand side in the trace rows (`F = g4`), which is why the forward half
+needed nothing else at all.
+
+**Wrong (1): "the transposition arrives free".** That is what step 8 found for
+the Dirichlet term and the reason it shipped in P2's PR, and it does not carry
+over. `assembleAdjointOperator` transposes `A1_cellwise` cell by cell; a trace
+unknown lives on a face *between* two cells and so has no cellwise block to be
+transposed along with. `A1_trace_transpose` is built explicitly beside it,
+`applyA1TraceTranspose` pairs it with the adjoint lambdas, and
+`AdjointCouplingOperator::applyCT` had to take those lambdas -- a signature
+change at five call sites, each of which already had the lambda in scope
+because `solveTransportAdjoint` returns it. The general lesson is narrower than
+"transposition is free": **it is free for a block that lives where an existing
+transposed block lives, and for no other.**
+
+**Wrong (2): this breaks `solveTransportAdjoint`'s right-hand-side contract.**
+It does not, and the contract now says why. That contract is that the trace
+rows' *right-hand side* is identically zero, which holds because the objective
+has no trace dependence and neither has `A2`. `A1` is `d(transport residual)/
+d(psi)`: a **column** block of the forward Jacobian. Its transpose therefore
+reads the adjoint lambdas *out of* the solve and writes into the field rows; it
+puts nothing into the right-hand side going in. The prediction confused a
+column block with a row block, which is exactly the confusion the declaration's
+comment now forestalls. What would break the contract is a trace dependence in
+`A2`, and `transposeFieldCoupling` still *checks* for that rather than assuming
+it away.
+
+**And one thing neither section saw: it is not only Neumann and Mixed.** A
+*linear* general row -- `BoundaryKind::TraceRow` or `FluxRow` given by
+coefficients -- takes its datum from the same `boundaryDatum` a Mixed end's
+comes from (`SystemSolver::boundaryRows`), so it reads the geometry by exactly
+the same route and would have had exactly the same missing block. Narrowing the
+refusal to "general ends" instead of retiring it would have left that hole with
+a message that said the opposite. The signs are `boundaryRowDp`'s, for the same
+four kinds: `+1` at the lower face and `-1` at the upper for Neumann, Mixed and
+`FluxRow`, and `-1` at both for `TraceRow`.
+
+A row the `BoundaryRows` **hook** supplies is the one case left out, and not by
+refusal: `boundaryFaceState` builds its `State` with `ngeom = 0`, so it has no
+geometry to read in the first place. Giving it one is
+`BOUNDARY-CONDITIONS-PLAN.md` step 6's other half -- a geometry block on
+`BoundaryRowJacobian` -- and is not done here.
+
+**What it costs.** Nothing for a case that does not declare
+`boundaryReadsGeometry`, and nothing for one whose ends are all Dirichlet: both
+blocks stay empty, every apply returns at its first line, and `cmp` holds over
+the whole regression tree. For a case that does declare it with a trace-row
+end, one `(nVars, nGeom)` by `(nGeom, nField)` product per face per Jacobian
+build, beside a `dGeometry_dpsi` call the Dirichlet half was making already --
+the two kinds share one call per face, because it is one geometry at one point
+and only the rows that read it differ.
+
+**The refusal that is left** is tier 1's adjoint, unchanged and for its own
+reason: that tier's transposed coupling variable is the geometry at the physics
+nodes cell by cell, and the two faces are not among them. §10.7 has it. Tier
+2's adjoint carries both halves and is checked against a transposed finite
+difference at each.
 
 ### 10.6 Still open
 
