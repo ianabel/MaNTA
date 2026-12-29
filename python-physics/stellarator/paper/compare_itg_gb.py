@@ -24,6 +24,18 @@ solve). Then at each radius
 
 "Near marginal" is a/L_T just above a/L_T,crit.
 
+A run with neoclassical transport (not on the test flux) also gets
+
+  Q_nc/Q_gB   the neoclassical flux, in the same units
+
+which is not solved for again: it is the total ion heat flux MaNTA saved
+(sigma, the outward flux) less the ITG flux above. The gyro-Bohm flux is the
+one the ITG term is transported with, at the normalisation's B0 and a, so at a
+given radius the two curves are in the ratio of the heat they carry. Where the
+ITG flux is nearly all of the total, the difference is a small one between
+large numbers; the table's nc/total says where, and a negative value is left
+off the log axis.
+
 CAVEAT: a/L_T,crit is the *first* a/L_T in the scan where the floored flux
 reaches w ln 2. On the doubled-NBI run's final equilibrium the network's Q was
 already above that at a/L_T = 0 inside rho ~ 0.9, yet only 0.01-0.04 at the
@@ -80,6 +92,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 import paper_style
 from netCDF4 import Dataset
 
@@ -145,6 +158,27 @@ saved = {
 }
 
 
+def at_nodes(r, x, y, cells, degree):
+    """MaNTA's solution at its nodes r, from its values y on the output grid x.
+
+    On each cell it is a polynomial, which the output points inside the cell
+    determine if there are more of them than its degree: fit it. Linear
+    interpolation is not enough for Q_nc: the ITG flux is stiff, and an error
+    in the gradient goes into it multiplied. It is what is left for a cell
+    with too few points.
+    """
+    out = np.interp(r, x, y)
+    for lo, hi in zip(cells[:-1], cells[1:]):
+        # not the points on the faces, where the solution is discontinuous
+        eps = 1e-9 * (hi - lo)
+        inside = (x > lo + eps) & (x < hi - eps)
+        here = (r >= lo) & (r <= hi)
+        if inside.sum() > degree:
+            fit = np.polynomial.Polynomial.fit(x[inside], y[inside], degree)
+            out[here] = fit(r[here])
+    return out
+
+
 def solve(eq, name):
     yw = yancc_data.from_eq(
         yancc_rho, eq=eq, nt=yancc_ntheta, nz=yancc_nzeta, **yancc_res
@@ -176,9 +210,12 @@ def solve(eq, name):
     r = np.asarray(rho)
     with Dataset(nc_file) as data:
         x = np.asarray(data.variables["x"][:])
+        cells = np.asarray(data["Grid/CellBoundaries"][:])
+        degree = int(data["Grid/PolyOrder"][...])
 
         def at(group, var):
-            return np.interp(r, x, np.asarray(data.groups[group].variables[var][-1, :]))
+            y = np.asarray(data.groups[group].variables[var][-1, :])
+            return at_nodes(r, x, y, cells, degree)
 
         # the variables in MaNTA's order: [n, Ti, Te] with the density
         # evolving, else the ion energy alone
@@ -188,6 +225,7 @@ def solve(eq, name):
             else ["IonEnergy"]
         )
         u = np.stack([at(g, "u") for g in groups], 1)
+        q_total = at("IonEnergy", "sigma")  # V' <q . grad rho> / HeatNorm
         q = np.stack([at(g, "q") for g in groups], 1)
         if not cfg["evolve_density"]:
             aux = np.zeros((len(r), 0))
@@ -204,6 +242,11 @@ def solve(eq, name):
     aLn = -s.dndrho / s.n
 
     Q = jax.vmap(itg.normalized_heat_flux)(rho, aLT, aLn)
+    # MaNTA's flux in the units of Q: the inverse of ITGFlux.local
+    c = params.constants
+    q_gB = itg.gyro_bohm(s.n, s.Ti, params, B_ref=c.B0, a=c.a)
+    Q_total = q_total * c.HeatEquationNormalization() * c.a / (vp * q_gB)
+    Q_nc = Q_total - params.config.ITGScale * Q
     # threshold: the floored flux equals w ln 2 exactly where Q_nn = Q_floor
     q_thr = float(itg.floor_width) * np.log(2.0)
     Qscan = jax.vmap(
@@ -220,19 +263,37 @@ def solve(eq, name):
             crit[i] = a0 + (q_thr - q0) * (a1 - a0) / (q1 - q0)
         elif len(above):
             crit[i] = float(aLT_scan[0])
-    return dict(Ti=np.asarray(s.Ti), aLT=np.asarray(aLT), crit=crit, Q=np.asarray(Q))
+    return dict(
+        Ti=np.asarray(s.Ti),
+        aLT=np.asarray(aLT),
+        crit=crit,
+        Q=np.asarray(Q),
+        Q_nc=np.asarray(Q_nc),
+        Q_total=np.asarray(Q_total),
+    )
 
 
 res = {"Initial": solve(eq_init, "Initial"), "Optimized": solve(eq_final, "Optimized")}
 
+# the test flux stands in for the neoclassical transport: nothing to show
+show_nc = not cfg["test_flux"]
+
 for name, r in res.items():
     print(f"\n=== {name} ===")
-    print("  rho    Ti     a/L_T  a/L_T,crit  ratio   Q/Q_gB")
+    print(
+        "  rho    Ti     a/L_T  a/L_T,crit  ratio   Q/Q_gB"
+        + ("   Q_nc/Q_gB  nc/total" if show_nc else "")
+    )
     for i in range(0, len(rho), 3):
         ratio = r["aLT"][i] / r["crit"][i] if np.isfinite(r["crit"][i]) else np.nan
         print(
             f"  {float(rho[i]):.3f}  {r['Ti'][i]:.3f}  {r['aLT'][i]:6.2f}  "
             f"{r['crit'][i]:9.2f}  {ratio:6.2f}  {r['Q'][i]:8.3f}"
+            + (
+                f"  {r['Q_nc'][i]:10.3f}  {r['Q_nc'][i] / r['Q_total'][i]:8.2f}"
+                if show_nc
+                else ""
+            )
         )
 
 paper_style.use()
@@ -242,11 +303,36 @@ for (name, r), style in zip(
 ):
     axs[0].plot(rho, r["Ti"], label=name, **style)
     axs[1].semilogy(rho, r["Q"], label=name, **style)
+    if show_nc:
+        # the colour and the dashes are the equilibrium's, so markers for this
+        axs[1].semilogy(
+            rho,
+            np.where(r["Q_nc"] > 0, r["Q_nc"], np.nan),
+            **{**style, "lw": 0.8},
+            marker="o",
+            ms=3,
+            mfc="w",
+            mew=0.8,
+            markevery=3,
+        )
 axs[0].set_ylabel(r"$T_i (keV)$")
 axs[1].set_ylabel(r"$Q_i / Q_{GB}$")
 for a in axs:
     a.set_xlabel(r"$\rho$")
-    a.legend(fontsize=7)
+axs[0].legend(fontsize=7)
+if show_nc:
+    # the equilibria are named in the left panel, the two fluxes here
+    axs[1].legend(
+        handles=[
+            Line2D([], [], color="0.4", label="ITG"),
+            Line2D([], [], color="0.4", lw=0.8, marker="o", ms=3, mfc="w", mew=0.8,
+                   label="Neoclassical"),
+        ],
+        fontsize=7,
+        loc="lower right",  # clear of the curves, which fall only near the axis
+    )
+else:
+    axs[1].legend(fontsize=7)
 fig.tight_layout()
 os.makedirs("figs", exist_ok=True)
 fig.savefig(f"figs/{eq_name}_compare_itg_gb.pdf", dpi=500)
