@@ -29,10 +29,19 @@ geometric_features.py builds one tube at a time through gx_geometry instead;
 which neither feature sees (both keep only the sign of the bad curvature, and
 neither holds the radial drift):
 
-    radial_drift   rms along the tube of gbdrift0/shat, the B x grad B . grad x drift
-    bad_curvature  mean of cvdrift, the B x kappa . grad y drift, where it is > 0
+    geodesic_curvature  rms along the tube of a B x grad B . grad psi / (B^2 |grad psi|)
+    bad_curvature       mean of cvdrift, the B x kappa . grad y drift, where it is > 0
 
-Both are in GX's normalisation, 2 a B_ref / B^3 B x grad B . grad x and
+and, between them, the geodesic curvature along the field line alpha = 0 at
+--line-rho, as in Roberg-Clark et al. (2026), figure 6(d), heavier over the quarter of
+the line where |B| is lowest: it vanishes about the minimum of |B| when that contour
+is poloidally straight. Printed and not plotted:
+
+    geodesic_low_field  its rms over the lowest-|B| quarter of all the tubes' points
+    radial_drift        rms of gbdrift0/shat, the B x grad B . grad x drift, which is
+                        what the network sees: 2 |grad x| / B times the curvature
+
+The drifts are in GX's normalisation, 2 a B_ref / B^3 B x grad B . grad x and
 2 a B_ref / B^2 B x kappa . grad y, x and y lengths and B in B_ref.
 
 Beside the features, a panel of what they multiply: the ion temperature gradient
@@ -63,17 +72,47 @@ sys.path.insert(1, os.path.dirname(HERE))  # the stellarator modules
 SETS = {
     "landreman": {"f_Q": r"$f_Q$", "f_stab": r"$f_\mathrm{stab}$"},
     "drifts": {
-        "radial_drift": r"Radial $\nabla B$ drift (rms)",
+        "geodesic_curvature": r"$\kappa_g a$ (rms)",
         "bad_curvature": r"Bad curvature (mean)",
     },
 }
 
 
+# in the table, not in the figure
+PRINTED = {"drifts": ["geodesic_low_field", "radial_drift"]}
 GRADIENT = r"$a/L_{T_i}$"
 # relative difference between a run's initial/final heating in its MaNTA files and
 # in its history, above which the initial file is not the initial state
 # (sources_table.py's)
 MISMATCH = 0.25
+
+
+def geodesic(T):
+    """a kappa_g along the tubes: gbdrift0/shat is 2 |grad x| / B of it."""
+    B, _, _, gb0, _, _, gds22 = np.moveaxis(np.asarray(T), -2, 0)
+    return gb0 * B / (2 * np.sqrt(gds22))
+
+
+def low_field(T, share=0.25):
+    """rms a kappa_g where |B| is lowest, over every tube of a radius, (n_rho, 1)."""
+    B, k = np.asarray(T)[..., 0, :], geodesic(T)
+    low = B <= np.quantile(B, share, axis=(1, 2), keepdims=True)
+    return np.sqrt(np.sum(low * k**2, axis=(1, 2)) / np.sum(low, axis=(1, 2)))[:, None]
+
+
+def geodesic_line(eq, rho, alpha=0.0, n=1601):
+    """(phi / pi, a kappa_g, |B|) over a toroidal turn of a field line."""
+    from desc.equilibrium.coords import get_rtz_grid
+
+    phi = np.linspace(-np.pi, np.pi, n)
+    grid = get_rtz_grid(
+        eq, np.array([rho]), np.array([alpha]), phi, coordinates="raz", jitable=False
+    )
+    data = eq.compute(["|B|", "B", "grad(|B|)", "grad(psi)"], grid=grid)
+    B, gradpsi = np.asarray(data["|B|"]), np.asarray(data["grad(psi)"])
+    drift = np.sum(np.cross(data["B"], data["grad(|B|)"]) * gradpsi, axis=-1)
+    a = float(eq.compute("a")["a"])
+    return phi / np.pi, a * drift / (B**2 * np.linalg.norm(gradpsi, axis=-1)), B
 
 
 def features(T):
@@ -85,6 +124,7 @@ def features(T):
         "f_Q": np.mean((np.heaviside(cv, 0.0) + 0.2) * grad_x**3 / B, axis=-1),
         "f_stab": np.mean((np.heaviside(gb, 0.0) + 0.4) * grad_x / np.sqrt(B), axis=-1),
         "radial_drift": np.sqrt(np.mean(gb0**2, axis=-1)),
+        "geodesic_curvature": np.sqrt(np.mean(geodesic(T) ** 2, axis=-1)),
         "bad_curvature": np.sum(np.maximum(cv, 0.0), axis=-1)
         / np.maximum(np.sum(cv > 0, axis=-1), 1),
     }
@@ -118,6 +158,7 @@ def main(argv=None):
     p.add_argument("--rho-min", type=float, default=0.1)
     p.add_argument("--rho-max", type=float, default=0.9, help="the runs' rho_upper")
     p.add_argument("--n-alpha", type=int, default=8, help="field lines averaged over")
+    p.add_argument("--line-rho", type=float, default=0.5, help="--set drifts' field line")
     p.add_argument("--nz-internal", type=int, default=301)
     p.add_argument(
         "--model-dir",
@@ -174,7 +215,7 @@ def main(argv=None):
         profiles = {label: job.result() for label, job in jobs.items()}
     labels = list(profiles)
 
-    for name in SETS[args.set]:
+    for name in [*SETS[args.set], *PRINTED.get(args.set, [])]:
         print(f"\n{name}, mean over field lines (min..max)")
         print("  rho " + "".join(f"{label:>28}" for label in labels))
         for i, r in enumerate(rho):
@@ -199,7 +240,7 @@ def main(argv=None):
 
     if args.check is not None:
         check(curves, args)
-    plot(rho, profiles, SETS[args.set], args.out, gradients)
+    plot(rho, profiles, SETS[args.set], args.out, gradients, args.line_rho)
 
 
 def load(path, member):
@@ -212,7 +253,12 @@ def load(path, member):
 def profile(path, member, rho, alpha, args):
     """The features of one equilibrium, each (n_rho, n_alpha)."""
     eq = load(path, member)
-    return features(signals(eq, rho, alpha, args.model_dir, args.nz_internal))
+    T = signals(eq, rho, alpha, args.model_dir, args.nz_internal)
+    out = features(T)
+    if args.set == "drifts":
+        out["geodesic_low_field"] = low_field(T)
+        out["line"] = geodesic_line(eq, args.line_rho)
+    return out
 
 
 def a_over_LT(nc_file, eq, density, rho_upper, rho_min, rho_max):
@@ -344,7 +390,7 @@ def check(curves, args):
                 print(f"  {label}: {n} {u:.4f}, gx_geometry {v:.4f} ({u / v - 1:+.2%})")
 
 
-def plot(rho, profiles, names, out, gradients=None):
+def plot(rho, profiles, names, out, gradients=None, line_rho=None):
     import matplotlib
 
     matplotlib.use("Agg")
@@ -353,8 +399,19 @@ def plot(rho, profiles, names, out, gradients=None):
     import paper_style
 
     paper_style.use()
-    n = len(names) + bool(gradients)
-    fig, axs = plt.subplots(1, n, figsize=(2.75 * n, 2.8), layout="constrained")
+    line = all("line" in v for v in profiles.values())
+    widths = [1.0] * (len(names) + bool(gradients))
+    if line:
+        widths.insert(1, 1.6)
+    fig, axs = plt.subplots(
+        1,
+        len(widths),
+        figsize=(2.75 * sum(widths), 2.8),
+        width_ratios=widths,
+        layout="constrained",
+    )
+    axs = list(axs)
+    along = axs.pop(1) if line else None
     # in the order the runs are given: w/o neoclassical, with it, then others
     styles = [
         paper_style.INITIAL,
@@ -371,6 +428,16 @@ def plot(rho, profiles, names, out, gradients=None):
         ax.set_xlim(0, 1)
         if name not in SETS["landreman"]:
             ax.set_ylim(bottom=0)
+    if line:
+        for v, style in zip(profiles.values(), styles):
+            x, k, B = v["line"]
+            along.plot(x, k, **{**style, "lw": 0.9})
+            low = np.where(B <= np.quantile(B, 0.25), k, np.nan)
+            along.plot(x, low, color=style["color"], lw=2.6, solid_capstyle="butt")
+        along.axhline(0, color="0.7", lw=0.5, zorder=0)
+        along.set_xlabel(rf"$\phi/\pi$ along the field line, $\rho = {line_rho:g}$")
+        along.set_ylabel(r"$\kappa_g a$")
+        along.set_xlim(-1, 1)
     if gradients:
         ax = axs[-1]
         for (label, g), style in zip(gradients.items(), styles[1:]):
