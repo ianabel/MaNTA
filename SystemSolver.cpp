@@ -1476,6 +1476,13 @@ void SystemSolver::setInitialStateFromGeometry()
             at.GeometryMatrix() = g;
 
         GlobalState out(n, 0, nVars, nScalars, nAux, static_cast<Index>(g.rows()));
+        // The same geometry `at` carries. `out` is not only the case's
+        // out-parameter: it is the state InitialScalarValueFromState is then
+        // handed, and a controller whose initial value is an integral of the
+        // state reads V' out of it. Left zero, that integral divides by zero
+        // and the run dies in IDACalcIC with nothing naming the geometry.
+        if (g.rows() > 0)
+            out.GeometryMatrix() = g;
         // Empty, so that hasDerivative() says whether the case filled it. A
         // case that can give q0 exactly calls useDerivative(); one that cannot
         // leaves it alone and MaNTA differentiates the interpolated u0.

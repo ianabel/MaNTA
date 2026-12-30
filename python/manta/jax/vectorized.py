@@ -7,7 +7,8 @@ from typing import NamedTuple, Any
 from functools import partial
 from .state import MaNTA_Decorator, Physics_Decorator, State
 from .scalars import ScalarConstraints
-from .hooks import InputCache, derive_boundary_value, derive_outputs, jit_initial_hooks
+from .hooks import (InputCache, derive_boundary_value, derive_initial_state,
+                    derive_outputs, jit_initial_hooks)
 from .compiling import compile_programs, in_one_shape
 from abc import abstractmethod
 import equinox as eqx
@@ -84,6 +85,7 @@ class VectorizedTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
         # `output_total(index, states, integrator, t, params)` gets
         # ComputeOutputs and ComputeOutputTotals derived from them.
         derive_outputs(cls, VectorizedTransportSystem)
+        derive_initial_state(cls, VectorizedTransportSystem)
 
     def __init__(self, spec, spatialParameters=False):
         MaNTA.TransportSystem.__init__(self, spec)

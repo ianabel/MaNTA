@@ -223,9 +223,17 @@ class EquilibriumModel:
         """
         Offered a safe point to move the model's own mesh at, under AdaptEquilibrium. Return the equilibrium on the new mesh, or the one you were handed (or None) to say nothing moved. Raise if this model's own configuration is not adaptive. The base says nothing moved.
         """
+    def InitialEquilibrium(self, profiles: typing.Any, points: typing.Any, weights: typing.Any, t0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        The equilibrium at the start of a run, solved from the case's physical profiles rather than from a transport state that does not exist yet. `profiles` is {name: one value per point} at the basis nodes, empty when the case declares none. Return None -- the base's answer -- to say this model has no initial equilibrium, and the case's InitialState then sees empty geometry rows. A non-null return becomes the warm start of the run's first Solve and never satisfies a cache lookup: it is not the equilibrium of the state that is then formed. It must be a function of its arguments and not of the model's history, or a reused solver stops matching a fresh one bit for bit.
+        """
     def OutputGeometry(self, equilibrium: typing.Any, points: typing.Any, slots: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex]) -> None:
         """
         The geometry the output file is written from: rows `slots`, in that order, at each of `points`, as a (len(slots), len(points)) array. Asked once a written state, at the plan's AtOutput points, which no residual visits -- so a model that keeps a snapshot can serve them without solving again. The base calls Geometry and selects the rows.
+        """
+    def ReadRestart(self, path: str, states: typing.Any, points: typing.Any, weights: typing.Any, t0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        The model's own state, read back from where WriteRestart put it, as an equilibrium posed on the restored transport state `states` at this run's basis nodes `points`. Return None -- the base's answer -- and the first Solve is cold. Raising is not fatal: the run reports it and starts cold.
         """
     def WriteRestart(self, equilibrium: typing.Any, path: str) -> None:
         """
@@ -369,6 +377,8 @@ class EvaluationEntry:
       ComputeOutputs
     
       ComputeOutputTotals
+    
+      InitialState
     """
     BoundaryRows: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.BoundaryRows: 7>
     ComputeOutputTotals: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputeOutputTotals: 9>
@@ -377,10 +387,11 @@ class EvaluationEntry:
     ComputePhysicsDerivatives: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputePhysicsDerivatives: 1>
     ComputeSourceTimeDerivatives: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputeSourceTimeDerivatives: 2>
     InitialScalarDerivative: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.InitialScalarDerivative: 5>
+    InitialState: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.InitialState: 10>
     Pointwise: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.Pointwise: 6>
     ScalarG: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ScalarG: 3>
     ScalarGPrime: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ScalarGPrime: 4>
-    __members__: typing.ClassVar[dict[str, EvaluationEntry]]  # value = {'ComputePhysics': <EvaluationEntry.ComputePhysics: 0>, 'ComputePhysicsDerivatives': <EvaluationEntry.ComputePhysicsDerivatives: 1>, 'ComputeSourceTimeDerivatives': <EvaluationEntry.ComputeSourceTimeDerivatives: 2>, 'ScalarG': <EvaluationEntry.ScalarG: 3>, 'ScalarGPrime': <EvaluationEntry.ScalarGPrime: 4>, 'InitialScalarDerivative': <EvaluationEntry.InitialScalarDerivative: 5>, 'Pointwise': <EvaluationEntry.Pointwise: 6>, 'BoundaryRows': <EvaluationEntry.BoundaryRows: 7>, 'ComputeOutputs': <EvaluationEntry.ComputeOutputs: 8>, 'ComputeOutputTotals': <EvaluationEntry.ComputeOutputTotals: 9>}
+    __members__: typing.ClassVar[dict[str, EvaluationEntry]]  # value = {'ComputePhysics': <EvaluationEntry.ComputePhysics: 0>, 'ComputePhysicsDerivatives': <EvaluationEntry.ComputePhysicsDerivatives: 1>, 'ComputeSourceTimeDerivatives': <EvaluationEntry.ComputeSourceTimeDerivatives: 2>, 'ScalarG': <EvaluationEntry.ScalarG: 3>, 'ScalarGPrime': <EvaluationEntry.ScalarGPrime: 4>, 'InitialScalarDerivative': <EvaluationEntry.InitialScalarDerivative: 5>, 'Pointwise': <EvaluationEntry.Pointwise: 6>, 'BoundaryRows': <EvaluationEntry.BoundaryRows: 7>, 'ComputeOutputs': <EvaluationEntry.ComputeOutputs: 8>, 'ComputeOutputTotals': <EvaluationEntry.ComputeOutputTotals: 9>, 'InitialState': <EvaluationEntry.InitialState: 10>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -444,6 +455,8 @@ class EvaluationKind:
       Output
     
       OutputTotals
+    
+      InitialState
     """
     Adjoint: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Adjoint: 9>
     BoundaryRows: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.BoundaryRows: 13>
@@ -452,6 +465,7 @@ class EvaluationKind:
     FluxBalance: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.FluxBalance: 14>
     InitialCondition: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.InitialCondition: 2>
     InitialProjection: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.InitialProjection: 10>
+    InitialState: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.InitialState: 17>
     Jacobian: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Jacobian: 1>
     MassMatrix: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.MassMatrix: 11>
     Output: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Output: 15>
@@ -462,7 +476,7 @@ class EvaluationKind:
     ScalarJacobian: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.ScalarJacobian: 6>
     TauFaces: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.TauFaces: 3>
     TauNodes: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.TauNodes: 4>
-    __members__: typing.ClassVar[dict[str, EvaluationKind]]  # value = {'Residual': <EvaluationKind.Residual: 0>, 'Jacobian': <EvaluationKind.Jacobian: 1>, 'InitialCondition': <EvaluationKind.InitialCondition: 2>, 'TauFaces': <EvaluationKind.TauFaces: 3>, 'TauNodes': <EvaluationKind.TauNodes: 4>, 'ScalarConstraint': <EvaluationKind.ScalarConstraint: 5>, 'ScalarJacobian': <EvaluationKind.ScalarJacobian: 6>, 'ScalarCoupling': <EvaluationKind.ScalarCoupling: 7>, 'FieldCoupling': <EvaluationKind.FieldCoupling: 8>, 'Adjoint': <EvaluationKind.Adjoint: 9>, 'InitialProjection': <EvaluationKind.InitialProjection: 10>, 'MassMatrix': <EvaluationKind.MassMatrix: 11>, 'DiscretisationEstimate': <EvaluationKind.DiscretisationEstimate: 12>, 'BoundaryRows': <EvaluationKind.BoundaryRows: 13>, 'FluxBalance': <EvaluationKind.FluxBalance: 14>, 'Output': <EvaluationKind.Output: 15>, 'OutputTotals': <EvaluationKind.OutputTotals: 16>}
+    __members__: typing.ClassVar[dict[str, EvaluationKind]]  # value = {'Residual': <EvaluationKind.Residual: 0>, 'Jacobian': <EvaluationKind.Jacobian: 1>, 'InitialCondition': <EvaluationKind.InitialCondition: 2>, 'TauFaces': <EvaluationKind.TauFaces: 3>, 'TauNodes': <EvaluationKind.TauNodes: 4>, 'ScalarConstraint': <EvaluationKind.ScalarConstraint: 5>, 'ScalarJacobian': <EvaluationKind.ScalarJacobian: 6>, 'ScalarCoupling': <EvaluationKind.ScalarCoupling: 7>, 'FieldCoupling': <EvaluationKind.FieldCoupling: 8>, 'Adjoint': <EvaluationKind.Adjoint: 9>, 'InitialProjection': <EvaluationKind.InitialProjection: 10>, 'MassMatrix': <EvaluationKind.MassMatrix: 11>, 'DiscretisationEstimate': <EvaluationKind.DiscretisationEstimate: 12>, 'BoundaryRows': <EvaluationKind.BoundaryRows: 13>, 'FluxBalance': <EvaluationKind.FluxBalance: 14>, 'Output': <EvaluationKind.Output: 15>, 'OutputTotals': <EvaluationKind.OutputTotals: 16>, 'InitialState': <EvaluationKind.InitialState: 17>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -998,7 +1012,7 @@ class SteadyOutcome(enum.IntEnum):
         """
 class SystemSpec:
     geometryDerivatives: GeometryDerivatives
-    def __init__(self, variables: collections.abc.Sequence[Field], scalars: collections.abc.Sequence[Scalar] = [], aux: collections.abc.Sequence[Aux] = [], regrid: Regrid = ..., readsGeometry: bool = False, geometryDerivatives: GeometryDerivatives = ..., boundaryReadsGeometry: bool = False, outputs: collections.abc.Sequence[Output] = [], outputGroup: str = 'Outputs') -> None:
+    def __init__(self, variables: collections.abc.Sequence[Field], scalars: collections.abc.Sequence[Scalar] = [], aux: collections.abc.Sequence[Aux] = [], regrid: Regrid = ..., readsGeometry: bool = False, geometryDerivatives: GeometryDerivatives = ..., boundaryReadsGeometry: bool = False, initialStateReadsGeometry: bool = False, outputs: collections.abc.Sequence[Output] = [], outputGroup: str = 'Outputs') -> None:
         ...
     def validate(self) -> None:
         ...
@@ -1015,6 +1029,14 @@ class SystemSpec:
         """
     @boundaryReadsGeometry.setter
     def boundaryReadsGeometry(self, arg0: bool) -> None:
+        ...
+    @property
+    def initialStateReadsGeometry(self) -> bool:
+        """
+        Whether the case forms its whole initial state from the geometry at the basis nodes, through InitialProfilesAt and InitialState, instead of the pointwise InitialValue / InitialDerivative / InitialAuxValue at the Gauss points. Unlike boundaryReadsGeometry it does *not* require readsGeometry: with no geometry source attached InitialState is still called, with empty geometry rows, so a case has one initial-condition path whatever it is coupled to. The pointwise hooks are still supplied -- they are the guess every case must give before it has a geometry, and they seed pass 0 of the Picard loop.
+        """
+    @initialStateReadsGeometry.setter
+    def initialStateReadsGeometry(self, arg0: bool) -> None:
         ...
     @property
     def outputGroup(self) -> str:
@@ -1094,8 +1116,20 @@ class TransportSystem:
         ...
     def InitialDerivative(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: typing.SupportsFloat | typing.SupportsIndex) -> float:
         ...
+    def InitialProfilesAt(self, points: typing.Any, t0: typing.SupportsFloat | typing.SupportsIndex) -> dict:
+        """
+        The case's physical profiles at the basis nodes, by name, as {name: one value per point}. They must depend on no geometry -- that is what breaks the chicken-and-egg at t0 -- and they are what the geometry source solves its initial equilibrium from. The base supplies none, which leaves a model solving from its own configuration.
+        """
     def InitialScalarValue(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> float:
         ...
+    def InitialScalarValueFromState(self, s: typing.SupportsInt | typing.SupportsIndex, at: typing.Any, points: typing.Any, weights: typing.Any, t0: typing.SupportsFloat | typing.SupportsIndex) -> float:
+        """
+        A global scalar's initial value, read off the nodal state with the initial geometry -- a controller whose initial value is an integral of the state reads V' too. Not an overload of InitialScalarValue: overriding one of two virtual overloads hides the other, which this build makes a hard error. The base forwards to InitialScalarValue.
+        """
+    def InitialState(self, at: typing.Any, points: typing.Any, t0: typing.SupportsFloat | typing.SupportsIndex) -> dict:
+        """
+        The transport state at the basis nodes, formed from the geometry there: {"Variable": (nPoints, nVars)[, "Aux": (nPoints, nAux)][, "Derivative": (nPoints, nVars)]}. `at` carries the geometry at `points` and nothing else -- its other rows are zero, because none of them exists yet -- and the geometry rows are empty when no source is attached. Leave "Derivative" out and MaNTA takes q0 from the derivative of the interpolated u0, which is the right default for a case whose u0 is a product of the geometry.
+        """
     def InitialValue(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: typing.SupportsFloat | typing.SupportsIndex) -> float:
         ...
     def LowerBoundary(self, arg0: typing.SupportsInt | typing.SupportsIndex, arg1: typing.SupportsFloat | typing.SupportsIndex) -> float:

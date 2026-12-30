@@ -305,6 +305,34 @@ class TransportSystem(_core.TransportSystem):
     ``outputGroup`` renames the group, which defaults to ``"Outputs"``. A case
     declaring none pays nothing: no plan site, no states built at the output
     points, no group in the file.
+
+    A case whose initial condition is a *physical profile* on a geometry it
+    does not have yet -- a mirror's ``n``, where MaNTA evolves the content
+    ``V' n`` -- declares ``initialStateReadsGeometry = True`` and forms it in
+    stages instead of pointwise::
+
+        def InitialProfilesAt(self, points, t0):
+            n = self.density(np.asarray(points))      # depends on no geometry
+            return {"n": n, "p": self.T * n}
+
+        def InitialState(self, at, points, t0):
+            Vprime = np.asarray(at["Geometry"])[:, 0]
+            n = self.density(np.asarray(points))
+            return {"Variable": (Vprime * n)[:, None]}
+
+    The source solves its initial equilibrium from the profiles in between, so
+    neither has to exist before the other. ``at`` carries the geometry at
+    ``points`` and nothing else -- its other rows are zero, because none of
+    them exists yet -- and the geometry rows are **empty** with no model
+    attached, which is deliberate: a case has one initial-condition path
+    whatever it is coupled to. ``"Variable"`` is required and ``"Aux"`` is
+    required when the case has auxiliary variables, because the alternative is
+    a zero initial condition that solves and is wrong; ``"Derivative"`` is
+    optional, and leaving it out is how a case asks for ``q0`` from the
+    derivative of the interpolated ``u0``. Unlike ``boundaryReadsGeometry``
+    this flag does **not** require ``readsGeometry``, and every case still owes
+    ``InitialValue`` and ``InitialDerivative`` -- the guess it must give before
+    it has a geometry at all.
     """
 
     # Overridden by subclasses. Empty rather than absent so that a case which
@@ -316,6 +344,7 @@ class TransportSystem(_core.TransportSystem):
     readsGeometry = False
     geometryDerivatives = GeometryDerivatives.None_
     boundaryReadsGeometry = False
+    initialStateReadsGeometry = False
     outputs = ()
     outputGroup = "Outputs"
 
@@ -333,6 +362,9 @@ class TransportSystem(_core.TransportSystem):
             regrid = spec.regrid if spec.regrid != Regrid.Fixed else cls.regrid
             reads = spec.readsGeometry or cls.readsGeometry
             boundary_reads = spec.boundaryReadsGeometry or cls.boundaryReadsGeometry
+            initial_reads = (
+                spec.initialStateReadsGeometry or cls.initialStateReadsGeometry
+            )
             outputs_ = list(spec.outputs) or list(cls.outputs)
             group = spec.outputGroup if spec.outputGroup != "Outputs" else cls.outputGroup
             derivs = (
@@ -344,6 +376,7 @@ class TransportSystem(_core.TransportSystem):
                 regrid != spec.regrid
                 or reads != spec.readsGeometry
                 or boundary_reads != spec.boundaryReadsGeometry
+                or initial_reads != spec.initialStateReadsGeometry
                 or derivs != spec.geometryDerivatives
                 or len(outputs_) != len(spec.outputs)
                 or group != spec.outputGroup
@@ -356,6 +389,7 @@ class TransportSystem(_core.TransportSystem):
                     readsGeometry=reads,
                     geometryDerivatives=derivs,
                     boundaryReadsGeometry=boundary_reads,
+                    initialStateReadsGeometry=initial_reads,
                     outputs=outputs_,
                     outputGroup=group,
                 )
@@ -370,6 +404,7 @@ class TransportSystem(_core.TransportSystem):
             readsGeometry=cls.readsGeometry,
             geometryDerivatives=cls.geometryDerivatives,
             boundaryReadsGeometry=cls.boundaryReadsGeometry,
+            initialStateReadsGeometry=cls.initialStateReadsGeometry,
             outputs=list(cls.outputs),
             outputGroup=cls.outputGroup,
         )
@@ -457,6 +492,24 @@ class EquilibriumModel(_core.EquilibriumModel):
     sides. ``writes_output`` is declared as data for ``writes_restart``'s
     reason, and a class attribute contradicting an explicit spec is refused
     the same way.
+
+    Two more are optional, and both answer ``None`` -- the base's answer -- to
+    say the model has nothing to give::
+
+        def InitialEquilibrium(self, profiles, points, weights, t0):
+            ...     # the equilibrium a run starts from, from the case's
+                    # physical profiles rather than a state that does not exist
+
+        def ReadRestart(self, path, states, points, weights, t0):
+            ...     # what WriteRestart put down, as an equilibrium posed on
+                    # the restored state
+
+    ``profiles`` is a dict keyed by the case's own names, empty when the case
+    declares none. A null ``InitialEquilibrium`` leaves the case's
+    ``InitialState`` with empty geometry rows; a null ``ReadRestart`` leaves
+    the first solve cold. Raising from ``ReadRestart`` is **not fatal**: the
+    run reports it and starts cold, so a file written by an older version of a
+    model costs a solve rather than the run.
     """
 
     geometry = ()

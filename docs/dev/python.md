@@ -102,6 +102,25 @@ zeroed out-parameter already gives. Four pieces to know:
   the message can still name it. `put` takes anything array-like, because the
   Eigen caster will not take a 1-D array for a dynamic-by-dynamic `Matrix` and a
   time series is naturally one number.
+* **The initial-state hooks return a dict and are checked by shape, not by
+  name.** `InitialProfilesAt` returns `{name: values}` and the trampoline takes
+  the names from the dict itself -- MaNTA does not interpret them, and a model
+  reading one the case does not supply already throws naming both sides.
+  `InitialState` is the other way: its keys are fixed, so `"Variable"` is
+  demanded and `"Aux"` is demanded when the case has auxiliary variables, both
+  because the alternative is a zero initial condition that solves and is wrong.
+  `"Derivative"` is the one key whose *absence* means something, so it is the
+  one that is optional. `blockFromPython` takes a 1-D array as `(nPoints, 1)`,
+  which is what a one-variable case writes without thinking about it.
+* **`InitialScalarValueFromState` is bound as its own name**, not as an
+  overload of `InitialScalarValue`: overriding one of two virtual overloads
+  hides the other, which this build makes a hard error (§10.9 of the plan). The
+  trampoline's fallback is the C++ base's, which forwards to
+  `InitialScalarValue`, so a geometry-free scalar is untouched.
+* **A model returns `None` where C++ returns a null `unique_ptr`.**
+  `InitialEquilibrium` and `ReadRestart` both mean "nothing to give" that way.
+  `Adapt` cannot: there `None` would be ambiguous with "the mesh did not move",
+  which is why it maps *identity* to null instead.
 * **`prepareEvaluation` is optional, and dispatched with `PYBIND11_OVERRIDE`**
   like `aFn`, so a case not defining it pays an override lookup per new plan. The
   plan crosses as a copy, with numpy point sets. `regrid = manta.Regrid.InPlace`

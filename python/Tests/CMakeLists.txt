@@ -44,7 +44,13 @@ exec '${Python3_EXECUTABLE}' -m pytest \\
 add_test(NAME python
          COMMAND "${MANTA_RUN_PYTEST}"
          WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
-set_tests_properties(python PROPERTIES LABELS "python")
+# TIMEOUT, because CTest's default is 1500 s and the suite outgrew it: the
+# leg is a few hundred full solves, every one of them through Python hooks, and
+# a CI runner takes about twice what this box does. The unit suite was given
+# 3600 for the same reason. A number here is a bound on a runaway, not a
+# performance budget -- a suite that is genuinely too slow shows up as a slow
+# leg, which is visible, rather than as a timeout, which reads like a failure.
+set_tests_properties(python PROPERTIES LABELS "python" TIMEOUT 3600)
 
 add_custom_target(python_tests
   COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${PROJECT_BINARY_DIR}" -R "^python$" --output-on-failure

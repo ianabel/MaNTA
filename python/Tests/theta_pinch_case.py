@@ -129,7 +129,8 @@ class PythonThetaPinch(manta.TransportSystem):
 
 
 def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
-                    boundary_geometry=False, declare_outputs=False, **kwargs):
+                    boundary_geometry=False, declare_outputs=False,
+                    declare_initial_state=False, **kwargs):
     """The same case on manta.jax, its geometry derivatives by autodiff.
 
     Built in a function so the module imports without JAX; the caller needs
@@ -159,6 +160,15 @@ def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
     ``output_total`` that manta.jax derives ``ComputeOutputs`` and
     ``ComputeOutputTotals`` from. The shapes each hook is handed are recorded,
     which is how the vmap's orientation is checked from inside the call.
+
+    With ``declare_initial_state``, the whole initial condition is formed from the
+    geometry: the density ``n`` as a physical profile and ``N = V' n`` on the
+    equilibrium solved from it, written as the pure ``initial_profiles`` and
+    ``initial_state`` that manta.jax derives ``InitialProfilesAt`` and
+    ``InitialState`` from, with the shapes recorded for the same reason. With
+    ``scalars`` as well, ``InitialScalarValueFromState`` is written by hand --
+    there is no pure form of it -- and gives H the quarter of ``Int n B dx``
+    that makes it tell its geometry-free guess of 0 apart on sight.
     """
     from typing import NamedTuple
 
@@ -194,6 +204,8 @@ def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
             )
             self.scalar_geometry, self.initial_derivative_geometry = [], []
             self.output_shapes, self.total_shapes = [], []
+            self.profile_shapes, self.state_shapes = [], []
+            self.scalar_from_state = []
             self.params = Params(D0=D0, T=T)
             self.gamma, self.S0, self.width = 2.0, 1.0, 0.3
             self.edge, self.centre, self.wallA = 0.1, 1.0, math.pi
@@ -262,6 +274,38 @@ def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
             def output_total(self, index, states, integrator, t, params):
                 self.total_shapes.append(tuple(states.Geometry.shape))
                 return integrator(states.Geometry[:, 0])
+
+        if declare_initial_state:
+            initialStateReadsGeometry = True
+
+            def initial_profiles(self, x, t0, params):
+                self.profile_shapes.append(jnp.shape(x))
+                n = self.edge + (self.centre - self.edge) * (1.0 - x * x)
+                return {"n": n, "p": params.T * n}
+
+            def initial_state(self, x, geometry, t0, params):
+                self.state_shapes.append((jnp.shape(x), jnp.shape(geometry)))
+                n = self.edge + (self.centre - self.edge) * (1.0 - x * x)
+                # No "Derivative": q0 is the derivative of the interpolated
+                # V' n, which this cannot write -- dV'/dx is not here.
+                return {
+                    "Variable": jnp.atleast_1d(geometry[0] * n),
+                    "Aux": jnp.atleast_1d(params.T * n),
+                }
+
+            if scalars:
+                # Written by hand: there is no pure form, and a controller
+                # reading the state it starts from is exactly what the hook is
+                # for. M is algebraic and IDACalcIC would correct any guess;
+                # H is differential and keeps what it is given, so H at t0 is
+                # the one place the returned number is visible from outside.
+                def InitialScalarValueFromState(self, s, at, points, weights, t0):
+                    g = np.asarray(at["Geometry"])
+                    n = np.asarray(at["Variable"])[:, 0] / g[:, 0]
+                    whole = float(np.dot(n * g[:, 3], np.asarray(weights)))
+                    self.scalar_from_state.append((s, g.shape, len(points),
+                                                   len(weights), t0, whole))
+                    return whole if s == 0 else 0.25 * whole
 
         def InitialValue(self, index, x):
             return self.wallA * (self.edge + (self.centre - self.edge) * (1.0 - x * x))

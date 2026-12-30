@@ -11,6 +11,15 @@ Three things every test relies on:
     so every test runs in one scratch directory under pytest's basetemp --
     <build>/python/Tests/tmp under CTest. Inputs are read from TESTS_DIR, and a
     config's PythonModuleFile resolves against the config file, not the cwd.
+
+`_run_in_work_dir` is autouse but *function*-scoped, and pytest sets a
+module- or session-scoped fixture up first. **A fixture wider than a function
+that starts a run must change directory itself**: otherwise it writes its
+output into whatever directory pytest was launched in -- outside the build
+tree, which CI checks -- and the test that then looks for the file in the work
+directory does not find it. test_initial_state.py's `in_work_dir` is the
+pattern, and it wraps teardown too, because teardown resumes after the autouse
+fixture has already changed back.
 """
 
 import os

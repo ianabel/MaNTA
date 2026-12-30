@@ -165,6 +165,49 @@ public:
         EquilibriumModel::prepareGeometry(std::move(plan));
     }
 
+    // D5 stage 2: the equilibrium a run starts from, solved from the case's
+    // physical profiles rather than from a transport state that does not exist
+    // yet. Optional -- the base returns null, which means "this model has no
+    // initial equilibrium" and leaves the case's InitialState with empty
+    // geometry rows.
+    //
+    // Python returns None for that, where C++ returns a null unique_ptr. Adapt
+    // cannot use None the same way (there it would be ambiguous with "the mesh
+    // did not move", which is why Adapt maps *identity* to null); here there is
+    // nothing for None to collide with.
+    std::unique_ptr<Equilibrium> InitialEquilibrium(InitialProfiles const &profiles,
+                                                    std::vector<Position> const &points,
+                                                    Vector const &weights, Time t0) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "InitialEquilibrium"))
+        {
+            py::object result = f(asDict(profiles), asArray(points), weights, t0);
+            if (result.is_none())
+                return nullptr;
+            return std::make_unique<PyEquilibrium>(std::move(result));
+        }
+        return EquilibriumModel::InitialEquilibrium(profiles, points, weights, t0);
+    }
+
+    // D5 step 5b's other half: what WriteRestart put down, read back as an
+    // equilibrium posed on the restored state. Optional, and the base returns
+    // null -- a cold first solve, which is what almost every model wants.
+    std::unique_ptr<Equilibrium> ReadRestart(std::string const &path, GlobalState const &states,
+                                             std::vector<Position> const &points,
+                                             Vector const &weights, Time t0) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "ReadRestart"))
+        {
+            py::object result = f(path, states, asArray(points), weights, t0);
+            if (result.is_none())
+                return nullptr;
+            return std::make_unique<PyEquilibrium>(std::move(result));
+        }
+        return EquilibriumModel::ReadRestart(path, states, points, weights, t0);
+    }
+
     // MEQ's AS-4. Optional, like responseStep: a model that defines no Adapt
     // keeps the base's "the mesh did not move", rather than being told it must
     // define one.
@@ -263,6 +306,18 @@ private:
         if (!p)
             throw std::logic_error("a Python EquilibriumModel was handed an equilibrium it did not make");
         return p->value;
+    }
+
+    /// The case's profiles by name. A dict and not a pair of arrays, because
+    /// the names are the whole point of the struct: a model's table-driven
+    /// solve is told which column is which.
+    static py::dict asDict(InitialProfiles const &profiles)
+    {
+        py::dict d;
+        for (Index i = 0; i < profiles.size(); ++i)
+            d[py::str(profiles.names[static_cast<size_t>(i)])] =
+                py::cast(Vector(profiles.values.row(i).transpose()));
+        return d;
     }
 
     static py::array_t<double> asArray(std::vector<Position> const &points)

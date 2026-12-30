@@ -38,6 +38,9 @@ BOUNDARY_VALUE_HOOKS = ("BoundaryValue", "dBoundaryValue_dt", "dBoundaryValue_dG
 # The two derived from the pure `output` and `output_total`.
 OUTPUT_HOOKS = ("ComputeOutputs", "ComputeOutputTotals")
 
+# The two derived from the pure `initial_profiles` and `initial_state`.
+INITIAL_STATE_HOOKS = ("InitialProfilesAt", "InitialState")
+
 
 def jit_initial_hooks(cls):
     """Wrap the initial hooks `cls` itself defines in jax.jit, the instance and
@@ -171,6 +174,44 @@ def derive_outputs(cls, base):
         setattr(cls, hook, _OUTPUT_HOOKS[hook])
 
 
+def derive_initial_state(cls, base):
+    """Give `cls` the three-stage initial-condition hooks it has the pure
+    functions for.
+
+    A case that sets ``initialStateReadsGeometry = True`` writes one or both
+    of::
+
+        def initial_profiles(self, x, t0, params): ...            # {name: value}
+        def initial_state(self, x, geometry, t0, params): ...     # {"Variable": ...}
+
+    Both are pointwise and vmapped over the basis nodes, the shape every other
+    pointwise hook on this base has: inside them `x` is one position and
+    `geometry` is that point's slots, ``(nGeometry,)``, empty when nothing is
+    attached.
+
+    Both return a dict, where GEOMETRY-IO-PLAN's §4.3 sketched a `State` for
+    the second. A `State` here would be two fields of answer and five of
+    padding -- Flux, VariableDot and Scalars do not exist at t0 and Geometry is
+    an argument -- and the dict is the hook's own contract one rank down, so a
+    case writes the same keys whether it goes through this base or writes
+    `InitialState` by hand. ``"Variable"`` is required; ``"Aux"`` is required
+    when the case has auxiliary variables; ``"Derivative"`` is optional and
+    leaving it out is how a case asks MaNTA for the derivative of the
+    interpolated u0, which is what one whose u0 is a product of the geometry
+    wants.
+
+    Installed on the class, and only where the subclass writes the pure
+    function, for `derive_boundary_value`'s two reasons.
+    """
+    for pure, hook in (("initial_profiles", "InitialProfilesAt"),
+                       ("initial_state", "InitialState")):
+        if getattr(cls, pure, None) is getattr(base, pure, None):
+            continue
+        if hook in cls.__dict__:  # written by hand: leave it alone
+            continue
+        setattr(cls, hook, _INITIAL_STATE_HOOKS[hook])
+
+
 def _output_names(self, kind):
     return [o.name for o in self.declaredOutputs if o.kind == kind]
 
@@ -223,6 +264,40 @@ def _ComputeOutputTotals(self, states, points, weights, phi_boundary, t):
 _OUTPUT_HOOKS = {
     "ComputeOutputs": _ComputeOutputs,
     "ComputeOutputTotals": _ComputeOutputTotals,
+}
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _initial_profiles(self, positions, t0, params):
+    f = type(self).initial_profiles
+    return jax.vmap(lambda x: f(self, x, t0, params))(positions)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _initial_state(self, positions, geometry, t0, params):
+    """The vmap is over the points, which is axis 0 of the geometry the caster
+    hands across -- (nPoints, nGeometry), transposing the solver's own."""
+    f = type(self).initial_state
+    return jax.vmap(lambda x, g: f(self, x, g, t0, params))(positions, geometry)
+
+
+def _InitialProfilesAt(self, points, t0):
+    out = _initial_profiles(self, jnp.asarray(points), float(t0), self.params)
+    return {name: np.asarray(v) for name, v in out.items()}
+
+
+def _InitialState(self, at, points, t0):
+    out = _initial_state(self, jnp.asarray(points), jnp.asarray(at["Geometry"]),
+                         float(t0), self.params)
+    # A key left None is a key the case did not answer, which for "Derivative"
+    # is how it asks for the derived q0. Dropping it here is what makes that
+    # reach MaNTA as an absence rather than as a block of zeros.
+    return {name: np.asarray(v) for name, v in out.items() if v is not None}
+
+
+_INITIAL_STATE_HOOKS = {
+    "InitialProfilesAt": _InitialProfilesAt,
+    "InitialState": _InitialState,
 }
 
 

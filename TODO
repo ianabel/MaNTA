@@ -388,3 +388,25 @@ none of it has been reproduced.
   * The discretisation estimate evaluates the physics at the enriched nodes
     without the NonNegative clamp (DiscretisationEstimate.cpp), which
     SystemSolver.hpp and docs/dev/solver.md say it applies.
+
+
+A C++ fixture whose scalar reads the geometry at t0.
+Raised 2026-12-30, from the geometry-I/O Python half (GEOMETRY-IO-PLAN.md §10.15).
+
+  TransportSystem::InitialScalarValueFromState shipped in P5a, is documented in
+  docs/field_coupling.rst, and had no body anywhere that used its state
+  argument: the C++ base ignores it and forwards to InitialScalarValue,
+  InitialGeometryTests.cpp's fixture has no scalars, and nothing in
+  PhysicsCases/ sets initialStateReadsGeometry. So the formed state it was
+  handed carried zero geometry for as long as the hook existed, and the first
+  body ever written for it -- a Python one, in P8c -- divided by V' = 0 and
+  took the run down in IDACalcIC with nothing naming the geometry.
+
+  The fix is one line in SystemSolver::setInitialStateFromGeometry's formState,
+  and python/Tests/test_jax_initial_state.py's
+  test_a_scalar_reads_the_state_it_starts_from covers it. What is still
+  missing is a C++ test: InitialGeometryTests.cpp's fixture would need a
+  scalar, which means ScalarG and ScalarGPrime, and the Python test proves the
+  behaviour rather than the C++ path to it. Worth having, because the defect
+  class -- a hook whose only implementation is a base that ignores its
+  arguments -- is invisible to every suite.
