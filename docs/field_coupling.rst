@@ -1582,7 +1582,8 @@ own fills it exactly instead.
 
 A global scalar whose initial value is an integral of the state reads the
 geometry too, through ``InitialScalarValueFromState``, which is handed the
-nodal states and the quadrature weights. Its default forwards to
+nodal states — carrying the geometry they were formed on, in the same slots
+``at`` had — and the quadrature weights. Its default forwards to
 ``InitialScalarValue``, so a geometry-free scalar is untouched.
 
 **The state is set by interpolation at the basis nodes, not by the** :math:`L^2`
@@ -1637,6 +1638,72 @@ takes is a function of the run, which a plan may not be, so a run that converges
 in one pass announces points it asks for once. That is the safe direction — the
 promise is that MaNTA never asks outside the plan, not that it asks everywhere
 in it.
+
+From Python
+~~~~~~~~~~~
+
+A ``manta.TransportSystem`` declares the flag as a class attribute and writes
+the two stages by name. Both return a dict, where the C++ ones fill an
+out-parameter:
+
+.. code-block:: python
+
+   class Mirror(manta.TransportSystem):
+       variables = [manta.Field("N", "content, V' n")]
+       readsGeometry = True
+       initialStateReadsGeometry = True
+
+       def InitialProfilesAt(self, points, t0):
+           n = self.density(np.asarray(points))      # no geometry here
+           return {"n": n, "p": self.T * n}
+
+       def InitialState(self, at, points, t0):
+           Vprime = np.asarray(at["Geometry"])[:, 0]
+           n = self.density(np.asarray(points))
+           return {"Variable": (Vprime * n)[:, None]}
+
+``"Variable"`` is required, and ``"Aux"`` is required when the case has
+auxiliary variables: leaving either out is a zero initial condition, which
+solves and is wrong, so MaNTA refuses rather than defaulting. ``"Derivative"``
+is the optional one, and its *absence* is the signal — it is how a case asks
+for :math:`q_0` from the derivative of the interpolated :math:`u_0`, which a
+case whose :math:`u_0` is a product of the geometry cannot easily write.
+
+A ``manta.EquilibriumModel`` supplies stage 2, and reads back whatever
+``WriteRestart`` put down:
+
+.. code-block:: python
+
+   class Balance(manta.EquilibriumModel):
+       writes_restart = True
+
+       def InitialEquilibrium(self, profiles, points, weights, t0):
+           return self.solve_from(profiles["p"], points)      # or None
+
+       def ReadRestart(self, path, states, points, weights, t0):
+           with open(path) as f:
+               return self.restore(float(f.read()), states, points)
+
+``profiles`` is a dict keyed by the case's own names, empty when the case
+declares none. Both hooks return ``None`` — the base's answer — to say the
+model has nothing to give; a null ``InitialEquilibrium`` leaves the case's
+``InitialState`` with empty geometry rows, and a null ``ReadRestart`` leaves
+the first solve cold. A ``ReadRestart`` that *raises* is not fatal either: the
+run reports it and starts cold, so a file from an older version of a model
+costs a solve rather than the run.
+
+On ``manta.jax`` a case writes the pointwise pure forms and the base derives
+both hooks:
+
+.. code-block:: python
+
+   def initial_profiles(self, x, t0, params): ...           # {name: value}
+   def initial_state(self, x, geometry, t0, params): ...    # {"Variable": ...}
+
+``x`` is one position and ``geometry`` that point's slots, as in every other
+pointwise hook on that base. ``InitialScalarValueFromState`` has no pure form —
+it is a functional of the whole nodal state, as ``scalar`` is — so a case that
+needs it writes it by hand.
 
 Current restrictions
 --------------------

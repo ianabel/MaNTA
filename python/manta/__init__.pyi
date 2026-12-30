@@ -99,6 +99,7 @@ class TransportSystem(_TransportSystem):
     readsGeometry: bool
     geometryDerivatives: GeometryDerivatives
     boundaryReadsGeometry: bool
+    initialStateReadsGeometry: bool
     outputs: Sequence[Output]
     outputGroup: str
 
@@ -231,6 +232,16 @@ class TransportSystem(_TransportSystem):
         self, states: Any, points: Any, weights: Any, phi_boundary: Any, t: float
     ) -> dict[str, float]: ...
 
+    # The three-stage initial condition, for a case that declares
+    # initialStateReadsGeometry. Both return a dict where the bound base fills
+    # an out-parameter; hence the ignores. `at` is the GlobalState dict whose
+    # "Geometry" rows are filled and whose others are zero.
+    def InitialProfilesAt(self, points: Any, t0: float) -> dict[str, Any]: ...  # type: ignore[override]
+    def InitialState(self, at: Any, points: Any, t0: float) -> dict[str, Any]: ...  # type: ignore[override]
+    def InitialScalarValueFromState(  # type: ignore[override]
+        self, s: int, at: Any, points: Any, weights: Any, t0: float
+    ) -> float: ...
+
     # Where the solver will evaluate the case, before the first physics call of
     # a run whose plan is new to this instance. Optional. It matches the bound
     # base exactly, so it carries no ignore.
@@ -260,5 +271,9 @@ class EquilibriumModel(_EquilibriumModel):
     def initialiseOutput(self, out: OutputGroup, equilibrium: Any, t: float) -> None: ...  # type: ignore[override]
     def writeOutput(self, out: OutputGroup, equilibrium: Any, t: float, t_index: int) -> None: ...  # type: ignore[override]
     def finaliseOutput(self, out: OutputGroup) -> None: ...
+    # The equilibrium a run starts from, and the one a restart resumes with.
+    # Both return None to say the model has nothing to give.
+    def InitialEquilibrium(self, profiles: dict[str, Any], points: Any, weights: Any, t0: float) -> Any: ...  # type: ignore[override]
+    def ReadRestart(self, path: str, states: Any, points: Any, weights: Any, t0: float) -> Any: ...  # type: ignore[override]
     def applyResponse(self, equilibrium: Any, states: Any, dp: Any, inputPoints: Any, weights: Any, t: float, geometryPoints: Any) -> Any: ...
     def applyResponseTranspose(self, equilibrium: Any, states: Any, dg: Any, inputPoints: Any, weights: Any, t: float, geometryPoints: Any) -> Any: ...

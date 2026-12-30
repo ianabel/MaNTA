@@ -42,7 +42,7 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **built**: the batched call, the separate output cache and `WriteGeometry` by `477f96d` (2026-12-03, two days after this was written and without reference to it); `OutputGeometry`, `FieldSlot::output`, the `GeometryOutputSlots` key and the fill-value guard by `GEOMETRY-OUTPUT-PLAN.md` tasks 4-6. **D2 and §1.1 below are the design, not the code**; `GEOMETRY-OUTPUT-PLAN.md` §1 and §1.2 have the accounting |
 | 3 | a geometry source's own output group | **built** (P4): `ModelOutput`, the three hooks on both models, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both specs, and the four naming refusals. The Python half is **built (P8b)**: `manta.OutputGroup` as a per-call handle (§10.14), the three hooks on `manta.EquilibriumModel`, and `writes_output`. `ModelOutput::addVariable` has no `timeDependent` argument -- see §10.8 |
 | 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. **4b' built** (P6): `OutputKind`, `OutputSpec::kind`, `ComputeOutputTotals`, `numOutputProfiles`/`numOutputTotals`, the `OutputTotals` plan site, the `AtOutput` basis-node geometry site (the widening), and `totalStatesAt`/`computeDeclaredOutputTotals`. The Python half is **built (P8b)**: `manta.Output`, `manta.OutputKind`, `SystemSpec.outputs`/`outputGroup`, both trampolines keyed by output name, and `manta.jax`'s `output` / `output_total`. The `outputSlice()` accessor shipped in P1. Two rulings in §10.11 |
-| 5 | initial state with geometry (two-stage) | **5a built** (P5): `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`, `InitialState`, `InitialScalarValueFromState`, the warm-start seed, the derived `q0`, `GeometryCadence::OncePerRun`, the `InitialState` plan site, the measurement line, and the opt-in Picard loop with `InitialGeometryIterations`. **5b built** (P5b): `EquilibriumModel::ReadRestart`, `FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`, `FieldModelEquilibrium`'s forwarding, `SystemSolver::{setRestartPath, readModelRestart, modelRestartPath, haveEquilibriumAt}`, `restartFileFor`, and the gate split. The trampolines and `manta.jax` are P8's, per §10.1. The three new hooks are *not* overloads -- see §10.9 |
+| 5 | initial state with geometry (two-stage) | **5a built** (P5): `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`, `InitialState`, `InitialScalarValueFromState`, the warm-start seed, the derived `q0`, `GeometryCadence::OncePerRun`, the `InitialState` plan site, the measurement line, and the opt-in Picard loop with `InitialGeometryIterations`. **5b built** (P5b): `EquilibriumModel::ReadRestart`, `FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`, `FieldModelEquilibrium`'s forwarding, `SystemSolver::{setRestartPath, readModelRestart, modelRestartPath, haveEquilibriumAt}`, `restartFileFor`, and the gate split. The Python half of both is **built (P8c)**: `SystemSpec.initialStateReadsGeometry`, `InitialProfilesAt`, `InitialState`, `InitialScalarValueFromState`, `InitialEquilibrium`, `ReadRestart`, and `manta.jax`'s `initial_profiles` / `initial_state`. It is what first ran stage 3 with a scalar that reads the geometry, and found §10.15. The three new hooks are *not* overloads -- see §10.9 |
 | 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. **One of those refusals is retired by P7** -- a datum is no longer Dirichlet-only. The Python half is **built (P8a)**: `SystemSpec.boundaryReadsGeometry`, the three trampolines handed a named read-only geometry view, the class attribute on `manta.TransportSystem`, and `manta.jax`'s `boundary_value` with its two gradients. It is also what first *ran* the feature against a real field model, and found the initial-condition ordering bug in §10.13 |
 | 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | **built** (P7), on `BOUNDARY-CONDITIONS-PLAN.md`'s step 6 rather than on this one (D7): `boundaryDatumTraceRows`, `A1_trace` and its transpose, `ReducedBlocks::boundaryTraceAg`, the widened `AdjointCouplingOperator::applyCT`, and the retired refusal. It covers a **linear general row** too, not only Neumann and Mixed -- see §10.12, which also records what the transposition actually cost and one prediction here that did not hold |
 | 8 | the transposed boundary coupling, for adjoints | **built at tier 2** (P2), and it arrived free exactly as predicted: nothing was written for it, because `assembleAdjointOperator` rebuilds `A1` from the forward blocks and transposes wholesale. **Tier 1 is the case the fallback was kept for** and is refused; see §10.7 |
@@ -1641,9 +1641,13 @@ have nothing to do with its own change.
    >   `OutputKind`, `ComputeOutputs`, `ComputeOutputTotals`,
    >   `manta.OutputGroup` and the model's three output hooks. Built; §10.14
    >   has what it found.
-   > * **P8c, the initial-state half** (steps 5a + 5b): `InitialProfiles`,
-   >   `InitialState`, `InitialEquilibrium`, `InitialFieldFromProfiles`,
-   >   `InitialScalarValueFromState`, and `ReadRestart`.
+   > * **P8c, the initial-state half** (steps 5a + 5b): `InitialProfilesAt`,
+   >   `InitialState`, `InitialEquilibrium`, `InitialScalarValueFromState`, and
+   >   `ReadRestart`. Built; §10.15 has what it found.
+   >   `InitialFieldFromProfiles` is **not** in it, and cannot be: `FieldModel`
+   >   has no pybind11 class at all, so there is nothing for a tier-2 hook to
+   >   hang on. That is a known limitation of the Python surface as a whole,
+   >   not a gap in this lane.
 
 **Concurrency is two sustained, three at the peak**, and the ceiling is not code
 overlap:
@@ -2198,6 +2202,38 @@ Two smaller things:
   being promised. `the_output_sites_of_the_plan_are_nameable_from_python` is
   the check, and it is worth having one per lane: the gap is invisible from the
   C++ side and costs nothing to leave.
+
+### 10.15 What the initial-state half found: a formed state with no geometry
+
+The hook `InitialScalarValueFromState` exists so that a controller whose
+initial value is an integral of the state can read :math:`V'` out of it --
+`SystemSolver.cpp`'s own comment at the call site says so, and
+`docs/field_coupling.rst` documents it. The state it was handed had **no
+geometry**: `formState` built its out-parameter with the right number of
+geometry rows and never filled them, so every slot was zero.
+
+Nothing saw it, for one reason: **no case had ever overridden the hook.** The
+C++ base ignores its state argument entirely and forwards to
+`InitialScalarValue`, `InitialGeometryTests.cpp`'s fixture has no scalars, and
+nothing in `PhysicsCases/` sets `initialStateReadsGeometry`. So the first body
+ever written for it was a Python one, in this lane, and it divided by
+:math:`V' = 0`. The symptom was not a zero or a wrong number -- it was `nan`
+in the scalar, then `IDACalcIC could not complete` with retval -14, which
+names neither the geometry nor the hook.
+
+Two things are worth taking from it beyond the one-line fix (`out` gets the
+same geometry `at` has):
+
+* **A hook whose only implementation is the base that ignores its arguments is
+  untested however green the suite is.** `InitialScalarValueFromState` had
+  shipped, was documented, and had a plan row; what it did not have was a
+  caller that used the argument in question. The three other hooks of step 5
+  all had fixtures. This one had a default that could not fail.
+* **The bindings are a second implementation of the contract, and that is
+  what makes them worth more than their surface.** P8a found the
+  initial-condition ordering bug (§10.13) and P8b found a lifetime one
+  (§10.14), both the same way: writing the first real client. A lane that
+  looks like plumbing has now found one core defect each.
 
 ### 10.6 Still open
 

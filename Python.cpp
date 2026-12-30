@@ -485,8 +485,8 @@ PYBIND11_MODULE(_manta, m) {
                        std::vector<ScalarSpec> scalars,
                        std::vector<AuxSpec> aux, RegridPolicy regrid,
                        bool readsGeometry, GeometryDerivatives geometryDerivatives,
-                       bool boundaryReadsGeometry, std::vector<OutputSpec> outputs,
-                       std::string outputGroup) {
+                       bool boundaryReadsGeometry, bool initialStateReadsGeometry,
+                       std::vector<OutputSpec> outputs, std::string outputGroup) {
              return SystemSpec{.variables = std::move(variables),
                                .scalars = std::move(scalars),
                                .aux = std::move(aux),
@@ -494,6 +494,7 @@ PYBIND11_MODULE(_manta, m) {
                                .readsGeometry = readsGeometry,
                                .geometryDerivatives = geometryDerivatives,
                                .boundaryReadsGeometry = boundaryReadsGeometry,
+                               .initialStateReadsGeometry = initialStateReadsGeometry,
                                .outputs = std::move(outputs),
                                .outputGroup = std::move(outputGroup)};
            }),
@@ -503,6 +504,7 @@ PYBIND11_MODULE(_manta, m) {
            py::arg("readsGeometry") = false,
            py::arg("geometryDerivatives") = GeometryDerivatives::None,
            py::arg("boundaryReadsGeometry") = false,
+           py::arg("initialStateReadsGeometry") = false,
            py::arg("outputs") = std::vector<OutputSpec>{},
            py::arg("outputGroup") = std::string("Outputs"))
       .def_readwrite("variables", &SystemSpec::variables)
@@ -523,6 +525,17 @@ PYBIND11_MODULE(_manta, m) {
                      "mechanism: without it BoundaryValue is handed an empty view, no "
                      "geometry is evaluated at the ends and no coupling block is built. "
                      "readsGeometry must be set too, which validate() checks.")
+      .def_readwrite("initialStateReadsGeometry", &SystemSpec::initialStateReadsGeometry,
+                     "Whether the case forms its whole initial state from the geometry "
+                     "at the basis nodes, through InitialProfilesAt and InitialState, "
+                     "instead of the pointwise InitialValue / InitialDerivative / "
+                     "InitialAuxValue at the Gauss points. Unlike boundaryReadsGeometry "
+                     "it does *not* require readsGeometry: with no geometry source "
+                     "attached InitialState is still called, with empty geometry rows, "
+                     "so a case has one initial-condition path whatever it is coupled "
+                     "to. The pointwise hooks are still supplied -- they are the guess "
+                     "every case must give before it has a geometry, and they seed pass "
+                     "0 of the Picard loop.")
       .def_readwrite("outputs", &SystemSpec::outputs,
                      "Derived quantities the case asks the solver to write, in "
                      "declaration order. Empty in a case that declares none, and then "
@@ -582,7 +595,8 @@ PYBIND11_MODULE(_manta, m) {
       .value("BoundaryRows", EvaluationKind::BoundaryRows)
       .value("FluxBalance", EvaluationKind::FluxBalance)
       .value("Output", EvaluationKind::Output)
-      .value("OutputTotals", EvaluationKind::OutputTotals);
+      .value("OutputTotals", EvaluationKind::OutputTotals)
+      .value("InitialState", EvaluationKind::InitialState);
 
   py::enum_<EvaluationEntry>(m, "EvaluationEntry")
       .value("ComputePhysics", EvaluationEntry::ComputePhysics)
@@ -595,7 +609,8 @@ PYBIND11_MODULE(_manta, m) {
       .value("Pointwise", EvaluationEntry::Pointwise)
       .value("BoundaryRows", EvaluationEntry::BoundaryRows)
       .value("ComputeOutputs", EvaluationEntry::ComputeOutputs)
-      .value("ComputeOutputTotals", EvaluationEntry::ComputeOutputTotals);
+      .value("ComputeOutputTotals", EvaluationEntry::ComputeOutputTotals)
+      .value("InitialState", EvaluationEntry::InitialState);
 
   py::enum_<EvaluationCadence>(m, "EvaluationCadence")
       .value("PerResidual", EvaluationCadence::PerResidual)
@@ -824,6 +839,43 @@ PYBIND11_MODULE(_manta, m) {
           "`weights @ states[\"Variable\"][:, i]`. `phi_boundary` is (k+1, 2), the "
           "first and last cells' basis functions at the two ends. One call a "
           "written slice. The base computes nothing.")
+      // The three-stage initial condition (GEOMETRY-IO-PLAN.md D5), as
+      // discoverability stubs matching the C++ defaults: no profiles, the
+      // pointwise guess interpolated at these points, and the geometry-free
+      // scalar value. Never what the solver reaches, for the reason the output
+      // stubs above give.
+      .def(
+          "InitialProfilesAt",
+          [](TransportSystem &, py::object, Time) { return py::dict(); },
+          py::arg("points"), py::arg("t0"),
+          "The case's physical profiles at the basis nodes, by name, as {name: "
+          "one value per point}. They must depend on no geometry -- that is what "
+          "breaks the chicken-and-egg at t0 -- and they are what the geometry "
+          "source solves its initial equilibrium from. The base supplies none, "
+          "which leaves a model solving from its own configuration.")
+      .def(
+          "InitialState",
+          [](TransportSystem &, py::object, py::object, Time) { return py::dict(); },
+          py::arg("at"), py::arg("points"), py::arg("t0"),
+          "The transport state at the basis nodes, formed from the geometry "
+          "there: {\"Variable\": (nPoints, nVars)[, \"Aux\": (nPoints, nAux)][, "
+          "\"Derivative\": (nPoints, nVars)]}. `at` carries the geometry at "
+          "`points` and nothing else -- its other rows are zero, because none of "
+          "them exists yet -- and the geometry rows are empty when no source is "
+          "attached. Leave \"Derivative\" out and MaNTA takes q0 from the "
+          "derivative of the interpolated u0, which is the right default for a "
+          "case whose u0 is a product of the geometry.")
+      .def(
+          "InitialScalarValueFromState",
+          [](TransportSystem &self, Index s, py::object, py::object, py::object, Time) {
+            return self.InitialScalarValue(s);
+          },
+          py::arg("s"), py::arg("at"), py::arg("points"), py::arg("weights"), py::arg("t0"),
+          "A global scalar's initial value, read off the nodal state with the "
+          "initial geometry -- a controller whose initial value is an integral "
+          "of the state reads V' too. Not an overload of InitialScalarValue: "
+          "overriding one of two virtual overloads hides the other, which this "
+          "build makes a hard error. The base forwards to InitialScalarValue.")
       .def_property_readonly(
           "declaredOutputs", &TransportSystem::outputs,
           "The spec's declared outputs, in declaration order -- what MaNTA "
@@ -1194,6 +1246,32 @@ PYBIND11_MODULE(_manta, m) {
           "path. Called only when the spec sets writesRestart, since handing the "
           "model the equilibrium at the restart state can cost a solve. The base "
           "writes nothing.")
+      .def(
+          "InitialEquilibrium",
+          [](EquilibriumModel &, py::object, py::object, py::object, double)
+          { return py::none(); },
+          py::arg("profiles"), py::arg("points"), py::arg("weights"), py::arg("t0"),
+          "The equilibrium at the start of a run, solved from the case's physical "
+          "profiles rather than from a transport state that does not exist yet. "
+          "`profiles` is {name: one value per point} at the basis nodes, empty "
+          "when the case declares none. Return None -- the base's answer -- to "
+          "say this model has no initial equilibrium, and the case's InitialState "
+          "then sees empty geometry rows. A non-null return becomes the warm "
+          "start of the run's first Solve and never satisfies a cache lookup: it "
+          "is not the equilibrium of the state that is then formed. It must be a "
+          "function of its arguments and not of the model's history, or a reused "
+          "solver stops matching a fresh one bit for bit.")
+      .def(
+          "ReadRestart",
+          [](EquilibriumModel &, std::string const &, py::object, py::object, py::object,
+             double) { return py::none(); },
+          py::arg("path"), py::arg("states"), py::arg("points"), py::arg("weights"),
+          py::arg("t0"),
+          "The model's own state, read back from where WriteRestart put it, as an "
+          "equilibrium posed on the restored transport state `states` at this "
+          "run's basis nodes `points`. Return None -- the base's answer -- and the "
+          "first Solve is cold. Raising is not fatal: the run reports it and "
+          "starts cold.")
       .def(
           "OutputGeometry",
           [](EquilibriumModel &, py::object, py::object, std::vector<Index> const &)

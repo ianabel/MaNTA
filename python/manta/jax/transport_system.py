@@ -7,7 +7,8 @@ from abc import abstractmethod
 from .adjoint_problem import JAXAdjointProblem
 from .state import MaNTA_Decorator, ShiftedState_Decorator
 from .scalars import ScalarConstraints
-from .hooks import derive_boundary_value, derive_outputs, jit_initial_hooks
+from .hooks import (derive_boundary_value, derive_initial_state, derive_outputs,
+                    jit_initial_hooks)
 
 """
 JAX-based transport system base class that overloads MaNTA TransportSystem.
@@ -30,6 +31,7 @@ class JAXTransportSystem(ScalarConstraints, MaNTA.TransportSystem):
         # `output_total(index, states, integrator, t, params)` gets
         # ComputeOutputs and ComputeOutputTotals derived from them.
         derive_outputs(cls, JAXTransportSystem)
+        derive_initial_state(cls, JAXTransportSystem)
 
     # The spec comes from the concrete case and is forwarded: this base has no
     # way to know how many variables its subclass has.

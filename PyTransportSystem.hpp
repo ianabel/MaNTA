@@ -232,6 +232,27 @@ public:
   }
 
   // A batched value hook's result, checked for one value per point.
+  /// A (nPoints, n) block from Python as the solver's (n, nPoints). A 1-D
+  /// array is taken as (nPoints, 1), which is what a one-variable case writes
+  /// without thinking about it; anything else is a shape error naming both.
+  static Matrix blockFromPython(py::handle h, Index nPoints, Index n, char const *key) {
+    auto a = py::array_t<double, py::array::c_style | py::array::forcecast>::ensure(h);
+    if (!a)
+      throw std::runtime_error(std::string("InitialState's \"") + key +
+                               "\" is not an array of numbers.");
+    const Index rows = a.ndim() >= 1 ? static_cast<Index>(a.shape(0)) : 1;
+    const Index cols = a.ndim() == 2 ? static_cast<Index>(a.shape(1)) : 1;
+    if (a.ndim() > 2 || rows != nPoints || cols != n)
+      throw std::runtime_error(
+          std::string("InitialState returned \"") + key + "\" with shape " +
+          std::to_string(rows) + (a.ndim() == 2 ? "x" + std::to_string(cols) : "") +
+          ", and it is asked for (" + std::to_string(nPoints) + ", " +
+          std::to_string(n) + ") -- one row per point, one column per unknown.");
+    Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>
+        m(a.data(), rows, cols);
+    return m.transpose();
+  }
+
   static Values batchedValues(py::object const &result, Index nPoints, std::string_view hook) {
     Values v = result.cast<Values>();
     if (v.size() != nPoints)
@@ -442,6 +463,89 @@ public:
 
     for (size_t o = 0; o < wanted.size(); ++o)
       out(static_cast<Index>(o)) = d[py::str(wanted[o])].cast<Value>();
+  }
+
+  // ---- the initial state formed from the geometry (D5) ------------------
+  //
+  // All three are optional, and each falls back to the C++ base rather than
+  // being demanded: a case that does not set initialStateReadsGeometry never
+  // reaches them, and one that does may still want the base's answer for a
+  // stage it has nothing to say about. The flag is what opts in; these are
+  // what it opts into.
+
+  InitialProfiles InitialProfilesAt(std::vector<Position> const &points,
+                                    Time t0) const override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "InitialProfilesAt");
+    if (!f)
+      return TransportSystem::InitialProfilesAt(points, t0);
+
+    py::dict d = f(points, t0).cast<py::dict>();
+    InitialProfiles out;
+    out.values.setZero(static_cast<Index>(d.size()), static_cast<Index>(points.size()));
+    Index row = 0;
+    for (auto const &item : d) {
+      std::string name = py::cast<std::string>(py::str(item.first));
+      Values v = py::cast<Values>(py::reinterpret_borrow<py::object>(item.second));
+      if (static_cast<size_t>(v.size()) != points.size())
+        throw std::runtime_error(
+            "InitialProfilesAt returned " + std::to_string(v.size()) +
+            " values for the profile '" + name + "', and it was asked at " +
+            std::to_string(points.size()) + " points.");
+      out.names.push_back(std::move(name));
+      out.values.row(row++) = v.transpose();
+    }
+    return out;
+  }
+
+  void InitialState(GlobalState &out, GlobalState const &at,
+                    std::vector<Position> const &points, Time t0) const override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "InitialState");
+    if (!f) {
+      TransportSystem::InitialState(out, at, points, t0);
+      return;
+    }
+
+    py::dict d = f(at, points, t0).cast<py::dict>();
+    const Index n = static_cast<Index>(points.size());
+
+    // Required, because there is no sensible default: leaving it alone is a
+    // zero initial condition, which a solve accepts and reports as an answer.
+    if (!d.contains("Variable") || d["Variable"].is_none())
+      throw std::runtime_error(
+          "InitialState returned no \"Variable\". It is the state at the basis "
+          "nodes and has no default -- the alternative is a zero initial "
+          "condition, which solves and is wrong.");
+    out.Variable() = blockFromPython(d["Variable"], n, nVars, "Variable");
+
+    // Required when the case has auxiliary variables, for the same reason:
+    // phi is an unknown of the system and a zero guess is a guess.
+    if (nAux > 0) {
+      if (!d.contains("Aux") || d["Aux"].is_none())
+        throw std::runtime_error(
+            "InitialState returned no \"Aux\", and this case has " +
+            std::to_string(nAux) +
+            " auxiliary variable(s). They are unknowns of the system, so "
+            "leaving them zero is a guess the case did not make.");
+      out.Aux() = blockFromPython(d["Aux"], n, nAux, "Aux");
+    }
+
+    // Optional, and the absence is the signal: MaNTA then takes q0 from the
+    // derivative of the interpolated u0, which is what a case whose u0 is a
+    // product of the geometry wants and cannot easily write.
+    if (d.contains("Derivative") && !d["Derivative"].is_none())
+      out.useDerivative() = blockFromPython(d["Derivative"], n, nVars, "Derivative");
+  }
+
+  Value InitialScalarValueFromState(Index s, GlobalState const &at,
+                                    std::vector<Position> const &points,
+                                    Vector const &weights, Time t0) const override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "InitialScalarValueFromState");
+    if (!f)
+      return TransportSystem::InitialScalarValueFromState(s, at, points, weights, t0);
+    return f(s, at, points, weights, t0).cast<Value>();
   }
 
   // A general end's hook rows. In Python they return rather than fill: the rows
