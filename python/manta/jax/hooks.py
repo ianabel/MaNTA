@@ -21,14 +21,22 @@ small arrays, against an evaluation of the whole physics.
 
 import functools
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
+import manta as MaNTA
 import numpy as np
+
+from .integrator import scalar_integrator
+from .state import State
 
 INITIAL_HOOKS = ("InitialValue", "InitialAuxValue")
 
 # The three trampoline methods derived from one pure `boundary_value`.
 BOUNDARY_VALUE_HOOKS = ("BoundaryValue", "dBoundaryValue_dt", "dBoundaryValue_dGeometry")
+
+# The two derived from the pure `output` and `output_total`.
+OUTPUT_HOOKS = ("ComputeOutputs", "ComputeOutputTotals")
 
 
 def jit_initial_hooks(cls):
@@ -126,6 +134,95 @@ _BOUNDARY_VALUE_HOOKS = {
     "BoundaryValue": _BoundaryValue,
     "dBoundaryValue_dt": _dBoundaryValue_dt,
     "dBoundaryValue_dGeometry": _dBoundaryValue_dGeometry,
+}
+
+
+
+def derive_outputs(cls, base):
+    """Give `cls` the declared-output hooks it has the pure functions for.
+
+    A case declares its outputs as data and writes one of::
+
+        def output(self, index, state, x, t, params): ...        # a Profile
+        def output_total(self, index, states, integrator, t, params): ...  # a Total
+
+    ``output`` is pointwise and vmapped over the output grid, the shape every
+    other pointwise hook on this base has; ``output_total`` is handed the whole
+    nodal state and the run's own quadrature, exactly as ``scalar`` is, because
+    a total *is* a functional of the state and integrating it with a private
+    rule is the mistake ScalarG's signature exists to prevent.
+
+    The hooks MaNTA calls return a dict keyed by output name, and the names
+    come from the spec -- ``declaredOutputs``, not the class attribute, so a
+    case that builds its spec in ``__init__`` is served too. Each kind is
+    indexed within itself, so ``index`` is the position among the profiles or
+    among the totals and not in the declaration as a whole.
+
+    Installed on the class, and only where the subclass writes the pure
+    function, for `derive_boundary_value`'s two reasons: pybind11 caches the
+    miss by type, and a case that writes ``ComputeOutputs`` by hand must keep
+    it.
+    """
+    for pure, hook in (("output", "ComputeOutputs"), ("output_total", "ComputeOutputTotals")):
+        if getattr(cls, pure, None) is getattr(base, pure, None):
+            continue
+        if hook in cls.__dict__:  # written by hand: leave it alone
+            continue
+        setattr(cls, hook, _OUTPUT_HOOKS[hook])
+
+
+def _output_names(self, kind):
+    return [o.name for o in self.declaredOutputs if o.kind == kind]
+
+
+def _batched(states):
+    """The State a batched hook is handed, with its empty fields partitioned
+    away -- the same shape `MaNTA_Decorator` gives a pointwise one."""
+    return eqx.partition(State.from_manta(states), lambda a: a is not None and a.size > 0)[0]
+
+
+@functools.partial(jax.jit, static_argnums=(0, 1))
+def _output_profile(self, index, states, positions, t, params):
+    """One declared profile at every output point.
+
+    The vmap is over the points, which is axis 0 of every per-point field --
+    the caster hands (nPoints, nVars) dicts across, transposing the solver's
+    (nVars, nPoints) -- so inside `output` the state is one point's: Variable
+    is (nVars,) and Geometry (nGeometry,), as in every other pointwise hook.
+    Scalars are global and `State.vmap_axes()` maps None over them.
+    """
+    f = type(self).output
+    return jax.vmap(lambda s, x: f(self, index, s, x, t, params),
+                    in_axes=(State.vmap_axes(), 0))(states, positions)
+
+
+@functools.partial(jax.jit, static_argnums=(0, 1))
+def _output_sum(self, index, states, integrator, t, params):
+    return type(self).output_total(self, index, states, integrator, t, params)
+
+
+def _ComputeOutputs(self, states, points, t):
+    y = _batched(states)
+    xs = jnp.asarray(points)
+    return {
+        name: np.asarray(_output_profile(self, i, y, xs, float(t), self.params))
+        for i, name in enumerate(_output_names(self, MaNTA.OutputKind.Profile))
+    }
+
+
+def _ComputeOutputTotals(self, states, points, weights, phi_boundary, t):
+    del points  # the nodal positions; a case integrates with `integrator`
+    y = _batched(states)
+    integrator = scalar_integrator(self, np.asarray(weights), np.asarray(phi_boundary))
+    return {
+        name: float(_output_sum(self, i, y, integrator, float(t), self.params))
+        for i, name in enumerate(_output_names(self, MaNTA.OutputKind.Total))
+    }
+
+
+_OUTPUT_HOOKS = {
+    "ComputeOutputs": _ComputeOutputs,
+    "ComputeOutputTotals": _ComputeOutputTotals,
 }
 
 

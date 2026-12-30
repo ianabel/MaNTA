@@ -129,7 +129,7 @@ class PythonThetaPinch(manta.TransportSystem):
 
 
 def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
-                    boundary_geometry=False, **kwargs):
+                    boundary_geometry=False, declare_outputs=False, **kwargs):
     """The same case on manta.jax, its geometry derivatives by autodiff.
 
     Built in a function so the module imports without JAX; the caller needs
@@ -153,6 +153,12 @@ def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
     that manta.jax derives ``BoundaryValue`` and its two gradients from. The
     gradient in the geometry is the one that matters -- it is the boundary's
     factor of the coupled Jacobian, and nothing else in the case produces it.
+
+    With ``declare_outputs``, the density ``n = N / V'`` as a declared profile
+    and ``Int V' dx`` as a declared total, written as the pure ``output`` and
+    ``output_total`` that manta.jax derives ``ComputeOutputs`` and
+    ``ComputeOutputTotals`` from. The shapes each hook is handed are recorded,
+    which is how the vmap's orientation is checked from inside the call.
     """
     from typing import NamedTuple
 
@@ -187,6 +193,7 @@ def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
                 )
             )
             self.scalar_geometry, self.initial_derivative_geometry = [], []
+            self.output_shapes, self.total_shapes = [], []
             self.params = Params(D0=D0, T=T)
             self.gamma, self.S0, self.width = 2.0, 1.0, 0.3
             self.edge, self.centre, self.wallA = 0.1, 1.0, math.pi
@@ -235,6 +242,26 @@ def jax_theta_pinch(scalars=False, vectorized=False, pointwise_scalar_hook=True,
                 if side == manta.BoundarySide.Upper:
                     return geometry[0] * self.edge
                 return jnp.asarray(0.0)
+
+        # Only with `declare_outputs`: one profile and one total, written as
+        # pure functions. The shapes are appended at trace time -- `self` is a
+        # jit constant, so each program traces once -- which is all a check of
+        # the vmap's orientation needs.
+        if declare_outputs:
+            outputs = [
+                manta.Output("n", "density, N / V'", "n0"),
+                manta.Output("area", "Int V' dx", "", kind=manta.OutputKind.Total),
+            ]
+
+            def output(self, index, state, x, t, params):
+                self.output_shapes.append(
+                    (tuple(state.Variable.shape), tuple(state.Geometry.shape))
+                )
+                return state.Variable[0] / state.Geometry[0]
+
+            def output_total(self, index, states, integrator, t, params):
+                self.total_shapes.append(tuple(states.Geometry.shape))
+                return integrator(states.Geometry[:, 0])
 
         def InitialValue(self, index, x):
             return self.wallA * (self.edge + (self.centre - self.edge) * (1.0 - x * x))

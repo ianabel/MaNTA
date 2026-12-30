@@ -7,6 +7,7 @@
 #include "Types.hpp"
 #include "extern/pybind11/include/pybind11/pybind11.h"
 #include "pybind11/gil.h"
+#include <algorithm>
 #include <functional>
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
@@ -190,6 +191,46 @@ public:
     }
   }
 
+  /// The declared outputs of one kind, in declaration order within that kind.
+  std::vector<std::string> outputNames(OutputKind kind) const {
+    std::vector<std::string> names;
+    for (auto const &o : outputs())
+      if (o.kind == kind)
+        names.push_back(o.name);
+    return names;
+  }
+
+  /// The same, for an error message.
+  std::string namesOf(OutputKind kind) const {
+    std::string out;
+    for (auto const &name : outputNames(kind))
+      out += (out.empty() ? "" : ", ") + name;
+    return out;
+  }
+
+  /// Exactly these keys and no others, naming the first one that is wrong.
+  static void requireExactly(py::dict const &d, std::vector<std::string> const &wanted,
+                             char const *hook, char const *what) {
+    auto listed = [&] {
+      std::string out;
+      for (auto const &name : wanted)
+        out += (out.empty() ? "" : ", ") + name;
+      return out.empty() ? std::string("none") : out;
+    };
+    for (auto const &item : d) {
+      std::string key = py::cast<std::string>(py::str(item.first));
+      if (std::find(wanted.begin(), wanted.end(), key) == wanted.end())
+        throw std::runtime_error(std::string(hook) + " returned \"" + key +
+                                 "\", which this case does not declare as an " + what +
+                                 ". It declares: " + listed() + ".");
+    }
+    for (auto const &name : wanted)
+      if (!d.contains(py::str(name)))
+        throw std::runtime_error(std::string(hook) + " returned no \"" + name +
+                                 "\", which this case declares as an " + what +
+                                 ". It must return exactly: " + listed() + ".");
+  }
+
   // A batched value hook's result, checked for one value per point.
   static Values batchedValues(py::object const &result, Index nPoints, std::string_view hook) {
     Values v = result.cast<Values>();
@@ -339,6 +380,68 @@ public:
           std::string("Error occurred when trying to calculate dBoundaryValue_dGeometry: ") +
           e.what());
     }
+  }
+
+  // ---- the declared outputs ------------------------------------------
+  //
+  // Both hooks return a dict keyed by output name, where the C++ ones fill a
+  // row of a matrix or an entry of a vector indexed by position within the
+  // kind. Deliberately: a declared output nobody computed is *written*, as
+  // zero, and nothing downstream can tell that from a computed zero. Keyed by
+  // name, a missing or misspelt output is an error naming it, at the first
+  // written slice, which is the only place the mistake is visible at all.
+  //
+  // Not PYBIND11_OVERRIDE for the same reason as the boundary data: the
+  // out-parameter and the return value are different things here, and the
+  // absence of an override is not "fall through to the base" but "the case
+  // declared outputs and wrote no hook", which is a mistake rather than a
+  // default.
+  void ComputeOutputs(MatrixRef out, GlobalState const &states,
+                      std::vector<Position> const &points, Time t) const override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "ComputeOutputs");
+    if (!f)
+      throw std::runtime_error(
+          "This case declares " + std::to_string(numOutputProfiles()) +
+          " output profile(s) (" + namesOf(OutputKind::Profile) +
+          ") and defines no ComputeOutputs(states, points, t). Write it, "
+          "returning {name: one value per point}, or drop the declarations: an "
+          "output nobody computes is written as zero, and nothing says so.");
+
+    py::dict d = f(states, points, t).cast<py::dict>();
+    std::vector<std::string> wanted = outputNames(OutputKind::Profile);
+    requireExactly(d, wanted, "ComputeOutputs", "output profile");
+
+    for (size_t o = 0; o < wanted.size(); ++o) {
+      Values v = d[py::str(wanted[o])].cast<Values>();
+      if (static_cast<size_t>(v.size()) != points.size())
+        throw std::runtime_error("ComputeOutputs returned " + std::to_string(v.size()) +
+                                 " values for \"" + wanted[o] + "\" and was given " +
+                                 std::to_string(points.size()) + " points.");
+      out.row(static_cast<Index>(o)) = v.transpose();
+    }
+  }
+
+  void ComputeOutputTotals(VectorRef out, GlobalState const &states,
+                           std::vector<Position> const &points, Values const &weights,
+                           Matrix const &phiBoundary, Time t) const override {
+    py::gil_scoped_acquire gil;
+    py::function f = py::get_override(this, "ComputeOutputTotals");
+    if (!f)
+      throw std::runtime_error(
+          "This case declares " + std::to_string(numOutputTotals()) + " output total(s) (" +
+          namesOf(OutputKind::Total) +
+          ") and defines no ComputeOutputTotals(states, points, weights, "
+          "phi_boundary, t). Write it, returning {name: one number}, or drop the "
+          "declarations: a total nobody computes is written as zero, and nothing "
+          "says so.");
+
+    py::dict d = f(states, points, weights, phiBoundary, t).cast<py::dict>();
+    std::vector<std::string> wanted = outputNames(OutputKind::Total);
+    requireExactly(d, wanted, "ComputeOutputTotals", "output total");
+
+    for (size_t o = 0; o < wanted.size(); ++o)
+      out(static_cast<Index>(o)) = d[py::str(wanted[o])].cast<Value>();
   }
 
   // A general end's hook rows. In Python they return rather than fill: the rows

@@ -43,6 +43,9 @@ from ._manta import (
     GeometrySlot as GeometrySlot,
     Grid as Grid,
     Mixed as Mixed,
+    Output as Output,
+    OutputGroup as OutputGroup,
+    OutputKind as OutputKind,
     Regrid as Regrid,
     Runner as Runner,
     Scalar as Scalar,
@@ -96,6 +99,8 @@ class TransportSystem(_TransportSystem):
     readsGeometry: bool
     geometryDerivatives: GeometryDerivatives
     boundaryReadsGeometry: bool
+    outputs: Sequence[Output]
+    outputGroup: str
 
     def __init__(
         self,
@@ -216,6 +221,16 @@ class TransportSystem(_TransportSystem):
     def ScalarGPrime(self, states: Any, states_dot: Any, abscissae: Any, weights: Any, phi_boundary: Any, t: float) -> tuple[list[Any], list[Any]]: ...
     def dSources_dScalars(self, s: int, state: State, x: float, t: float) -> Any: ...  # type: ignore[override]
 
+    # The declared outputs, for a case whose `outputs` is not empty. Both
+    # return a dict keyed by output name -- exactly the declared names of that
+    # kind -- where the bound base fills a matrix or a vector; hence the
+    # ignores, as above. `states` is the GlobalState dict with its "Geometry"
+    # rows filled.
+    def ComputeOutputs(self, states: Any, points: Any, t: float) -> dict[str, Any]: ...  # type: ignore[override]
+    def ComputeOutputTotals(  # type: ignore[override]
+        self, states: Any, points: Any, weights: Any, phi_boundary: Any, t: float
+    ) -> dict[str, float]: ...
+
     # Where the solver will evaluate the case, before the first physics call of
     # a run whose plan is new to this instance. Optional. It matches the bound
     # base exactly, so it carries no ignore.
@@ -234,9 +249,16 @@ class EquilibriumModel(_EquilibriumModel):
     label: str
     name: str
     response: EquilibriumResponse
+    writes_restart: bool
+    writes_output: bool
 
     def __init__(self, spec: EquilibriumSpec | None = ...) -> None: ...
     def Solve(self, states: Any, points: Any, weights: Any, t: float, warm: Any) -> Any: ...
     def Geometry(self, equilibrium: Any, points: Any) -> Any: ...
+    # The model's own output group, for a model whose spec says writesOutput.
+    # `out` is valid only inside the call.
+    def initialiseOutput(self, out: OutputGroup, equilibrium: Any, t: float) -> None: ...  # type: ignore[override]
+    def writeOutput(self, out: OutputGroup, equilibrium: Any, t: float, t_index: int) -> None: ...  # type: ignore[override]
+    def finaliseOutput(self, out: OutputGroup) -> None: ...
     def applyResponse(self, equilibrium: Any, states: Any, dp: Any, inputPoints: Any, weights: Any, t: float, geometryPoints: Any) -> Any: ...
     def applyResponseTranspose(self, equilibrium: Any, states: Any, dg: Any, inputPoints: Any, weights: Any, t: float, geometryPoints: Any) -> Any: ...

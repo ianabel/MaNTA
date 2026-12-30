@@ -75,6 +75,33 @@ zeroed out-parameter already gives. Four pieces to know:
   type, so an instance attribute added later would be looked for once and never
   again. `index` and `side` are jit-static: a `BoundarySide` is hashable and is
   not a JAX type.
+* **The declared-output hooks return a dict keyed by name, where C++ fills a
+  row.** `ComputeOutputs` and `ComputeOutputTotals` are bound as
+  discoverability stubs on the base (the `Adapt`/`WriteRestart` shape) and
+  reached through `py::get_override`; the trampoline checks the returned dict
+  against `outputNames(kind)` for *exactly* those keys. The asymmetry with C++
+  is deliberate and is the whole reason for the name keying: a declared output
+  nobody computed is **written**, as zero, and nothing downstream can tell that
+  from a computed zero — so a missing or misspelt name is an error naming it,
+  and declaring outputs with no hook at all is refused rather than defaulted.
+  The names come from the spec, not the class attribute: `declaredOutputs` is
+  the bound accessor, named apart from the `outputs` class attribute precisely
+  so the attribute can shadow nothing. `manta.jax` derives both hooks from
+  `output` (pointwise, vmapped over the output grid with `State.vmap_axes()`)
+  and `output_total` (`scalar`'s shape, with the run's own `Integrator`), on
+  the class, for `derive_boundary_value`'s reason.
+* **A model's `OutputGroup` is a handle, not the writer.** `ModelOutput` already
+  refuses any use outside the hook call it was handed to, and that is enough for
+  a C++ model; it is not enough here, because the writer belongs to the solver
+  and dies with the run. A Python model that kept the object and wrote after the
+  run would read freed memory through a `reference` cast — the first version of
+  the binding did exactly that, and the symptom was the refusal's own message
+  coming back with the group's name missing from it. So `PyModelOutput.hpp`
+  hands over an `OutputGroupHandle`, made by an `OutputGroupScope` for one call
+  and cleared when the call returns, holding the group's name **by value** so
+  the message can still name it. `put` takes anything array-like, because the
+  Eigen caster will not take a 1-D array for a dynamic-by-dynamic `Matrix` and a
+  time series is naturally one number.
 * **`prepareEvaluation` is optional, and dispatched with `PYBIND11_OVERRIDE`**
   like `aFn`, so a case not defining it pays an override lookup per new plan. The
   plan crosses as a copy, with numpy point sets. `regrid = manta.Regrid.InPlace`

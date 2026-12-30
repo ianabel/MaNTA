@@ -9,7 +9,9 @@
 #include <toml.hpp>
 
 #include "AdjointProblem.hpp"
+#include "ModelOutput.hpp"
 #include "PhysicsCases.hpp"
+#include "PyModelOutput.hpp"
 #include "PyAdjointProblem.hpp"
 #include "PyEquilibriumModel.hpp"
 #include "PyGrid.hpp"
@@ -127,6 +129,7 @@ public:
 };
 } // namespace detail
 }; // namespace pybind11
+
 
 // Defines the MaNTA module and what can be called
 // The extension is private to the `manta` package: python/manta/__init__.py
@@ -443,26 +446,65 @@ PYBIND11_MODULE(_manta, m) {
       .value("Analytic", GeometryDerivatives::Analytic)
       .value("Differenced", GeometryDerivatives::Differenced);
 
+  // What a declared output is written as: SystemSpec.hpp's OutputKind. A
+  // Profile is a value at each output point, written on (t, x); a Total is one
+  // number a written slice, a time series on (t) alone. They come from two
+  // different hooks, handed two different states -- a profile the state at the
+  // output points, a total the nodal state with the run's own quadrature
+  // weights -- which is why the kind is declared rather than inferred from
+  // what the case returns.
+  py::native_enum<OutputKind>(m, "OutputKind", "enum.Enum",
+                              "Whether a declared output is a profile on the output grid "
+                              "(ComputeOutputs) or one number a slice (ComputeOutputTotals).")
+      .value("Profile", OutputKind::Profile)
+      .value("Total", OutputKind::Total)
+      .finalize();
+
+  // One declared output: SystemSpec.hpp's OutputSpec. Named `Output` on the
+  // Python side, the way a case writes it -- `manta.Output("n", "density")`.
+  py::class_<OutputSpec>(m, "Output")
+      .def(py::init([](std::string name, std::string description, std::string units,
+                       OutputKind kind) {
+             return OutputSpec{std::move(name), std::move(description), std::move(units), kind};
+           }),
+           py::arg("name"), py::arg("description") = "", py::arg("units") = "",
+           py::arg("kind") = OutputKind::Profile)
+      .def_readwrite("name", &OutputSpec::name)
+      .def_readwrite("description", &OutputSpec::description)
+      .def_readwrite("units", &OutputSpec::units)
+      .def_readwrite("kind", &OutputSpec::kind,
+                     "Profile, the default, so a declaration written before totals "
+                     "existed still means what it did.")
+      .def("__repr__", [](OutputSpec const &o) {
+        return "Output('" + o.name + "'" +
+               (o.kind == OutputKind::Total ? ", kind=OutputKind.Total" : "") + ")";
+      });
+
   py::class_<SystemSpec>(m, "SystemSpec")
       .def(py::init([](std::vector<FieldSpec> variables,
                        std::vector<ScalarSpec> scalars,
                        std::vector<AuxSpec> aux, RegridPolicy regrid,
                        bool readsGeometry, GeometryDerivatives geometryDerivatives,
-                       bool boundaryReadsGeometry) {
+                       bool boundaryReadsGeometry, std::vector<OutputSpec> outputs,
+                       std::string outputGroup) {
              return SystemSpec{.variables = std::move(variables),
                                .scalars = std::move(scalars),
                                .aux = std::move(aux),
                                .regrid = regrid,
                                .readsGeometry = readsGeometry,
                                .geometryDerivatives = geometryDerivatives,
-                               .boundaryReadsGeometry = boundaryReadsGeometry};
+                               .boundaryReadsGeometry = boundaryReadsGeometry,
+                               .outputs = std::move(outputs),
+                               .outputGroup = std::move(outputGroup)};
            }),
            py::arg("variables"), py::arg("scalars") = std::vector<ScalarSpec>{},
            py::arg("aux") = std::vector<AuxSpec>{},
            py::arg("regrid") = RegridPolicy::Fixed,
            py::arg("readsGeometry") = false,
            py::arg("geometryDerivatives") = GeometryDerivatives::None,
-           py::arg("boundaryReadsGeometry") = false)
+           py::arg("boundaryReadsGeometry") = false,
+           py::arg("outputs") = std::vector<OutputSpec>{},
+           py::arg("outputGroup") = std::string("Outputs"))
       .def_readwrite("variables", &SystemSpec::variables)
       .def_readwrite("scalars", &SystemSpec::scalars)
       .def_readwrite("aux", &SystemSpec::aux)
@@ -481,6 +523,16 @@ PYBIND11_MODULE(_manta, m) {
                      "mechanism: without it BoundaryValue is handed an empty view, no "
                      "geometry is evaluated at the ends and no coupling block is built. "
                      "readsGeometry must be set too, which validate() checks.")
+      .def_readwrite("outputs", &SystemSpec::outputs,
+                     "Derived quantities the case asks the solver to write, in "
+                     "declaration order. Empty in a case that declares none, and then "
+                     "nothing about the run changes: no plan site, no states built at "
+                     "the output points, no group in the file.")
+      .def_readwrite("outputGroup", &SystemSpec::outputGroup,
+                     "The netCDF group the declared outputs go in. A group at the "
+                     "file's root, so it shares a namespace with the variables' and "
+                     "the field's groups; renamable because \"Outputs\" is a plausible "
+                     "name for a case's own variable.")
       .def("validate", &SystemSpec::validate);
 
   // Before TransportSystem, and in this order, because prepareEvaluation()
@@ -528,7 +580,9 @@ PYBIND11_MODULE(_manta, m) {
       .value("MassMatrix", EvaluationKind::MassMatrix)
       .value("DiscretisationEstimate", EvaluationKind::DiscretisationEstimate)
       .value("BoundaryRows", EvaluationKind::BoundaryRows)
-      .value("FluxBalance", EvaluationKind::FluxBalance);
+      .value("FluxBalance", EvaluationKind::FluxBalance)
+      .value("Output", EvaluationKind::Output)
+      .value("OutputTotals", EvaluationKind::OutputTotals);
 
   py::enum_<EvaluationEntry>(m, "EvaluationEntry")
       .value("ComputePhysics", EvaluationEntry::ComputePhysics)
@@ -539,7 +593,9 @@ PYBIND11_MODULE(_manta, m) {
       .value("ScalarGPrime", EvaluationEntry::ScalarGPrime)
       .value("InitialScalarDerivative", EvaluationEntry::InitialScalarDerivative)
       .value("Pointwise", EvaluationEntry::Pointwise)
-      .value("BoundaryRows", EvaluationEntry::BoundaryRows);
+      .value("BoundaryRows", EvaluationEntry::BoundaryRows)
+      .value("ComputeOutputs", EvaluationEntry::ComputeOutputs)
+      .value("ComputeOutputTotals", EvaluationEntry::ComputeOutputTotals);
 
   py::enum_<EvaluationCadence>(m, "EvaluationCadence")
       .value("PerResidual", EvaluationCadence::PerResidual)
@@ -549,7 +605,8 @@ PYBIND11_MODULE(_manta, m) {
       .value("OncePerRun", EvaluationCadence::OncePerRun)
       .value("OncePerSolver", EvaluationCadence::OncePerSolver)
       .value("PerObjectiveEstimate", EvaluationCadence::PerObjectiveEstimate)
-      .value("PerSteadySolve", EvaluationCadence::PerSteadySolve);
+      .value("PerSteadySolve", EvaluationCadence::PerSteadySolve)
+      .value("PerOutput", EvaluationCadence::PerOutput);
 
   auto positions = [](std::vector<Position> const &x) {
     return py::array_t<double>(static_cast<py::ssize_t>(x.size()), x.data());
@@ -731,6 +788,53 @@ PYBIND11_MODULE(_manta, m) {
              return out;
            })
       .def("ComputePhysics", &TransportSystem::ComputePhysics)
+      // The two declared-output hooks, as discoverability stubs on the base --
+      // the shape `Adapt` and `WriteRestart` use on EquilibriumModel, and for
+      // the same reason: nothing on the class said these existed, so a reader
+      // had only the docstring. They match the C++ defaults, which write
+      // nothing, and are never what the solver reaches: py::get_override
+      // returns nothing when the attribute resolves to a cpp_function, so a
+      // case that defines no ComputeOutputs still falls through to the base,
+      // and one that defines it in Python still overrides.
+      //
+      // The dict a case returns is keyed by output name rather than indexed by
+      // position, so a misspelt or missing output is an error naming it rather
+      // than a column of zeros -- which is the whole failure mode here, since a
+      // declared output nobody computed is written, quietly, as zero.
+      .def(
+          "ComputeOutputs",
+          [](TransportSystem &, py::object, py::object, Time) { return py::dict(); },
+          py::arg("states"), py::arg("points"), py::arg("t"),
+          "The declared Profile outputs at the output points, as {name: array of "
+          "len(points)} -- exactly the names the spec declares with kind "
+          "Profile. `states` is the batched state there with its geometry rows "
+          "filled: the state the physics would see at that point. One call a "
+          "written slice. The base computes nothing.")
+      .def(
+          "ComputeOutputTotals",
+          [](TransportSystem &, py::object, py::object, py::object, py::object, Time) {
+            return py::dict();
+          },
+          py::arg("states"), py::arg("points"), py::arg("weights"),
+          py::arg("phi_boundary"), py::arg("t"),
+          "The declared Total outputs, as {name: float} -- exactly the names the "
+          "spec declares with kind Total. `states` is the nodal state on the k+1 "
+          "basis nodes with its geometry, and `weights` the run's own quadrature "
+          "over them, so an integral over the domain is "
+          "`weights @ states[\"Variable\"][:, i]`. `phi_boundary` is (k+1, 2), the "
+          "first and last cells' basis functions at the two ends. One call a "
+          "written slice. The base computes nothing.")
+      .def_property_readonly(
+          "declaredOutputs", &TransportSystem::outputs,
+          "The spec's declared outputs, in declaration order -- what MaNTA "
+          "reads. A case declares them as the class attribute `outputs`, or in "
+          "the spec it passes up; this is the list that ended up in the spec.")
+      .def_property_readonly("numOutputProfiles", &TransportSystem::numOutputProfiles,
+                             "How many declared outputs have kind Profile. Each hook's "
+                             "result is indexed within its own kind, so a spec that "
+                             "interleaves the two still reads its first profile first.")
+      .def_property_readonly("numOutputTotals", &TransportSystem::numOutputTotals)
+      .def_property_readonly("outputGroupName", &TransportSystem::outputGroupName)
       // Not exposed, for the same reason as ScalarGPrime: its output parameter
       // is an array of GlobalDerivativeArray references, which has no Python type,
       // so the bound base method was never callable from Python. A vectorised
@@ -970,22 +1074,86 @@ PYBIND11_MODULE(_manta, m) {
       .value("Model", EquilibriumResponse::Model)
       .finalize();
 
+  // A model's own writer over its own netCDF group: ModelOutput.hpp. Named
+  // OutputGroup on the Python side, because that is what it is -- the group the
+  // model already owns, with `label`, the field DOFs and the geometry slots in
+  // it -- and because `ModelOutput` beside `manta.Output` would read as the
+  // same thing.
+  //
+  // Handed over by reference and never owned here: it lives for the length of a
+  // run and is *usable* only inside initialiseOutput, writeOutput and
+  // finaliseOutput, which ModelOutput::Scope enforces. So a model that stashes
+  // it and writes at its own convenience is refused by the C++ object, naming
+  // the group, rather than by a Python-side guard that would have to be kept in
+  // step with it.
+  py::class_<OutputGroupHandle, std::shared_ptr<OutputGroupHandle>>(m, "OutputGroup")
+      .def(
+          "add_dimension",
+          [](OutputGroupHandle const &h, std::string const &name,
+             std::vector<double> const &coordinate) { h.get().addDimension(name, coordinate); },
+          py::arg("name"), py::arg("coordinate"),
+           "A dimension of the model's own, with its coordinate values, written "
+           "as a variable of the same name -- the convention AddArray uses and "
+           "the one every netCDF reader understands as an axis.")
+      .def(
+          "add_variable",
+          [](OutputGroupHandle const &h, std::string const &name,
+             std::vector<std::string> const &dims, std::string const &description,
+             std::string const &units) { h.get().addVariable(name, dims, description, units); },
+          py::arg("name"), py::arg("dims"), py::arg("description") = "", py::arg("units") = "",
+           "A variable on `dims`, in that order. \"t\" and \"x\" are the run's own "
+           "-- a time series is [\"t\"] and a profile on the output grid "
+           "[\"t\", \"x\"] -- and any other name must have come from "
+           "add_dimension. netCDF grows only the unlimited dimension and only in "
+           "first position, so \"t\" is refused anywhere but first.")
+      .def(
+          "put",
+          [](OutputGroupHandle const &h, std::string const &name, py::object values,
+             std::optional<size_t> tIndex) {
+            h.get().put(name, pyAsMatrix(values, "put"), tIndex);
+          },
+          py::arg("name"), py::arg("values"), py::arg("t_index") = py::none(),
+          "Values for one slice of a time-dependent variable, or the whole of a "
+          "time-independent one. Up to two non-time dimensions; put_tensor has "
+          "the rest. `t_index` is required exactly when the variable has \"t\".")
+      .def(
+          "put_tensor",
+          [](OutputGroupHandle const &h, std::string const &name, py::object values,
+             std::vector<size_t> const &shape, std::optional<size_t> tIndex) {
+            h.get().putTensor(name, pyFlattened(values, "put_tensor"), shape, tIndex);
+          },
+          py::arg("name"), py::arg("values"), py::arg("shape"),
+          py::arg("t_index") = py::none(),
+          "The same for a variable of any rank: `values` row-major in `shape`, "
+          "which must be the variable's non-time dimensions.")
+      .def(
+          "add_attribute",
+          [](OutputGroupHandle const &h, std::string const &name, std::string const &value) {
+            h.get().addAttribute(name, value);
+          },
+          py::arg("name"), py::arg("value"))
+      .def_property_readonly("group_name", &OutputGroupHandle::groupName,
+                             "The group this writes into, and cannot leave.");
+
   py::class_<EquilibriumSpec>(m, "EquilibriumSpec")
       .def(py::init([](std::vector<FieldSlot> geometry, std::string label, std::string name,
-                       EquilibriumResponse response, bool writesRestart) {
+                       EquilibriumResponse response, bool writesRestart,
+                       bool writesOutput) {
              EquilibriumSpec spec{std::move(geometry), std::move(label), std::move(name), response};
              spec.writesRestart = writesRestart;
+             spec.writesOutput = writesOutput;
              spec.validate();
              return spec;
            }),
            py::arg("geometry"), py::arg("label"), py::arg("name") = "Field",
            py::arg("response") = EquilibriumResponse::Differenced,
-           py::arg("writesRestart") = false)
+           py::arg("writesRestart") = false, py::arg("writesOutput") = false)
       .def_readonly("geometry", &EquilibriumSpec::geometry)
       .def_readonly("label", &EquilibriumSpec::label)
       .def_readonly("name", &EquilibriumSpec::name)
       .def_readonly("response", &EquilibriumSpec::response)
-      .def_readonly("writesRestart", &EquilibriumSpec::writesRestart);
+      .def_readonly("writesRestart", &EquilibriumSpec::writesRestart)
+      .def_readonly("writesOutput", &EquilibriumSpec::writesOutput);
 
   py::class_<EquilibriumModel, PyEquilibriumModel, py::smart_holder>(m, "EquilibriumModel")
       .def(py::init<EquilibriumSpec>(), py::arg("spec"))
@@ -1036,6 +1204,28 @@ PYBIND11_MODULE(_manta, m) {
           "Asked once a written state, at the plan's AtOutput points, which no "
           "residual visits -- so a model that keeps a snapshot can serve them "
           "without solving again. The base calls Geometry and selects the rows.")
+      // The model's own output group, the same shape as Adapt and WriteRestart
+      // above: stubs matching the C++ defaults, which write nothing. Called only
+      // when the spec sets writesOutput -- the hooks are handed the equilibrium
+      // at the state being written, and on a run with WriteGeometry off neither
+      // cache is at that state, so finding out would cost an equilibrium solve.
+      .def(
+          "initialiseOutput", [](EquilibriumModel &, py::object, py::object, double) {},
+          py::arg("out"), py::arg("equilibrium"), py::arg("t"),
+          "Declare the dimensions and variables of whatever the model wants in "
+          "its own group beside the geometry slots -- psi(R, Z) at each slice, a "
+          "flux-surface table, a convergence history -- and write the t0 slice. "
+          "`out` is valid only inside the call. The base writes nothing.")
+      .def(
+          "writeOutput",
+          [](EquilibriumModel &, py::object, py::object, double, size_t) {},
+          py::arg("out"), py::arg("equilibrium"), py::arg("t"), py::arg("t_index"),
+          "Write slice `t_index` of what initialiseOutput declared. The base "
+          "writes nothing.")
+      .def(
+          "finaliseOutput", [](EquilibriumModel &, py::object) {}, py::arg("out"),
+          "Run once, after the last slice and before the file is closed, for "
+          "anything known only at the end. The base writes nothing.")
       .def(
           "prepareGeometry", [](EquilibriumModel &, GeometryPlan const &) {},
           py::arg("plan"),

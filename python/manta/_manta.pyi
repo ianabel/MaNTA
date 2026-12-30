@@ -7,7 +7,7 @@ import enum
 import numpy
 import numpy.typing
 import typing
-__all__: list[str] = ['AdjointProblem', 'Aux', 'Bound', 'BoundaryCondition', 'BoundaryKind', 'BoundarySide', 'Dirichlet', 'EquilibriumModel', 'EquilibriumResponse', 'EquilibriumSpec', 'EvaluationCadence', 'EvaluationEntry', 'EvaluationKind', 'EvaluationPlan', 'EvaluationSite', 'Field', 'FluxRow', 'GeometryCadence', 'GeometryDerivatives', 'GeometryPlan', 'GeometrySite', 'GeometrySlot', 'Grid', 'Mixed', 'Neumann', 'Regrid', 'Runner', 'Scalar', 'State', 'StateField', 'SteadyOutcome', 'SystemSpec', 'TomlValue', 'TraceRow', 'TransportSystem', 'getNodes', 'getPhysicsNodes', 'getPhysicsWeights', 'load_physics_plugin', 'numbered_spec', 'physics_cases', 'registerEquilibriumModel', 'registerPhysicsCase', 'run']
+__all__: list[str] = ['AdjointProblem', 'Aux', 'Bound', 'BoundaryCondition', 'BoundaryKind', 'BoundarySide', 'Dirichlet', 'EquilibriumModel', 'EquilibriumResponse', 'EquilibriumSpec', 'EvaluationCadence', 'EvaluationEntry', 'EvaluationKind', 'EvaluationPlan', 'EvaluationSite', 'Field', 'FluxRow', 'GeometryCadence', 'GeometryDerivatives', 'GeometryPlan', 'GeometrySite', 'GeometrySlot', 'Grid', 'Mixed', 'Neumann', 'Output', 'OutputGroup', 'OutputKind', 'Regrid', 'Runner', 'Scalar', 'State', 'StateField', 'SteadyOutcome', 'SystemSpec', 'TomlValue', 'TraceRow', 'TransportSystem', 'getNodes', 'getPhysicsNodes', 'getPhysicsWeights', 'load_physics_plugin', 'numbered_spec', 'physics_cases', 'registerEquilibriumModel', 'registerPhysicsCase', 'run']
 class AdjointProblem:
     spatialParameters: bool
     def __init__(self) -> None:
@@ -233,6 +233,14 @@ class EquilibriumModel:
         """
     def __init__(self, spec: EquilibriumSpec) -> None:
         ...
+    def finaliseOutput(self, out: typing.Any) -> None:
+        """
+        Run once, after the last slice and before the file is closed, for anything known only at the end. The base writes nothing.
+        """
+    def initialiseOutput(self, out: typing.Any, equilibrium: typing.Any, t: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        Declare the dimensions and variables of whatever the model wants in its own group beside the geometry slots -- psi(R, Z) at each slice, a flux-surface table, a convergence history -- and write the t0 slice. `out` is valid only inside the call. The base writes nothing.
+        """
     def prepareGeometry(self, plan: GeometryPlan) -> None:
         """
         Told every point this run will ask for geometry at, before it asks at any of them: plan.pointsAt(manta.GeometryCadence.EverySolve) for the points wanted on every Solve, and AtOutput for the output grid. Set up whatever you serve them from here; MaNTA never asks anywhere else, so you may refuse any point the plan does not cover. The base does nothing.
@@ -243,6 +251,10 @@ class EquilibriumModel:
         ...
     def setTolerances(self, relative: typing.SupportsFloat | typing.SupportsIndex, absolute: typing.SupportsFloat | typing.SupportsIndex) -> bool:
         ...
+    def writeOutput(self, out: typing.Any, equilibrium: typing.Any, t: typing.SupportsFloat | typing.SupportsIndex, t_index: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Write slice `t_index` of what initialiseOutput declared. The base writes nothing.
+        """
     @property
     def nGeometry(self) -> int:
         ...
@@ -256,7 +268,7 @@ class EquilibriumResponse(enum.Enum):
     Differenced: typing.ClassVar[EquilibriumResponse]  # value = <EquilibriumResponse.Differenced: 0>
     Model: typing.ClassVar[EquilibriumResponse]  # value = <EquilibriumResponse.Model: 1>
 class EquilibriumSpec:
-    def __init__(self, geometry: collections.abc.Sequence[GeometrySlot], label: str, name: str = 'Field', response: EquilibriumResponse = ..., writesRestart: bool = False) -> None:
+    def __init__(self, geometry: collections.abc.Sequence[GeometrySlot], label: str, name: str = 'Field', response: EquilibriumResponse = ..., writesRestart: bool = False, writesOutput: bool = False) -> None:
         ...
     @property
     def geometry(self) -> list[GeometrySlot]:
@@ -269,6 +281,9 @@ class EquilibriumSpec:
         ...
     @property
     def response(self) -> EquilibriumResponse:
+        ...
+    @property
+    def writesOutput(self) -> bool:
         ...
     @property
     def writesRestart(self) -> bool:
@@ -292,6 +307,8 @@ class EvaluationCadence:
       PerObjectiveEstimate
     
       PerSteadySolve
+    
+      PerOutput
     """
     OncePerRun: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.OncePerRun: 4>
     OncePerSolver: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.OncePerSolver: 5>
@@ -299,9 +316,10 @@ class EvaluationCadence:
     PerContinuationStep: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerContinuationStep: 2>
     PerJacobianBuild: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerJacobianBuild: 1>
     PerObjectiveEstimate: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerObjectiveEstimate: 6>
+    PerOutput: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerOutput: 8>
     PerResidual: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerResidual: 0>
     PerSteadySolve: typing.ClassVar[EvaluationCadence]  # value = <EvaluationCadence.PerSteadySolve: 7>
-    __members__: typing.ClassVar[dict[str, EvaluationCadence]]  # value = {'PerResidual': <EvaluationCadence.PerResidual: 0>, 'PerJacobianBuild': <EvaluationCadence.PerJacobianBuild: 1>, 'PerContinuationStep': <EvaluationCadence.PerContinuationStep: 2>, 'PerAdjointSolve': <EvaluationCadence.PerAdjointSolve: 3>, 'OncePerRun': <EvaluationCadence.OncePerRun: 4>, 'OncePerSolver': <EvaluationCadence.OncePerSolver: 5>, 'PerObjectiveEstimate': <EvaluationCadence.PerObjectiveEstimate: 6>, 'PerSteadySolve': <EvaluationCadence.PerSteadySolve: 7>}
+    __members__: typing.ClassVar[dict[str, EvaluationCadence]]  # value = {'PerResidual': <EvaluationCadence.PerResidual: 0>, 'PerJacobianBuild': <EvaluationCadence.PerJacobianBuild: 1>, 'PerContinuationStep': <EvaluationCadence.PerContinuationStep: 2>, 'PerAdjointSolve': <EvaluationCadence.PerAdjointSolve: 3>, 'OncePerRun': <EvaluationCadence.OncePerRun: 4>, 'OncePerSolver': <EvaluationCadence.OncePerSolver: 5>, 'PerObjectiveEstimate': <EvaluationCadence.PerObjectiveEstimate: 6>, 'PerSteadySolve': <EvaluationCadence.PerSteadySolve: 7>, 'PerOutput': <EvaluationCadence.PerOutput: 8>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -347,8 +365,14 @@ class EvaluationEntry:
       Pointwise
     
       BoundaryRows
+    
+      ComputeOutputs
+    
+      ComputeOutputTotals
     """
     BoundaryRows: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.BoundaryRows: 7>
+    ComputeOutputTotals: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputeOutputTotals: 9>
+    ComputeOutputs: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputeOutputs: 8>
     ComputePhysics: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputePhysics: 0>
     ComputePhysicsDerivatives: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputePhysicsDerivatives: 1>
     ComputeSourceTimeDerivatives: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ComputeSourceTimeDerivatives: 2>
@@ -356,7 +380,7 @@ class EvaluationEntry:
     Pointwise: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.Pointwise: 6>
     ScalarG: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ScalarG: 3>
     ScalarGPrime: typing.ClassVar[EvaluationEntry]  # value = <EvaluationEntry.ScalarGPrime: 4>
-    __members__: typing.ClassVar[dict[str, EvaluationEntry]]  # value = {'ComputePhysics': <EvaluationEntry.ComputePhysics: 0>, 'ComputePhysicsDerivatives': <EvaluationEntry.ComputePhysicsDerivatives: 1>, 'ComputeSourceTimeDerivatives': <EvaluationEntry.ComputeSourceTimeDerivatives: 2>, 'ScalarG': <EvaluationEntry.ScalarG: 3>, 'ScalarGPrime': <EvaluationEntry.ScalarGPrime: 4>, 'InitialScalarDerivative': <EvaluationEntry.InitialScalarDerivative: 5>, 'Pointwise': <EvaluationEntry.Pointwise: 6>, 'BoundaryRows': <EvaluationEntry.BoundaryRows: 7>}
+    __members__: typing.ClassVar[dict[str, EvaluationEntry]]  # value = {'ComputePhysics': <EvaluationEntry.ComputePhysics: 0>, 'ComputePhysicsDerivatives': <EvaluationEntry.ComputePhysicsDerivatives: 1>, 'ComputeSourceTimeDerivatives': <EvaluationEntry.ComputeSourceTimeDerivatives: 2>, 'ScalarG': <EvaluationEntry.ScalarG: 3>, 'ScalarGPrime': <EvaluationEntry.ScalarGPrime: 4>, 'InitialScalarDerivative': <EvaluationEntry.InitialScalarDerivative: 5>, 'Pointwise': <EvaluationEntry.Pointwise: 6>, 'BoundaryRows': <EvaluationEntry.BoundaryRows: 7>, 'ComputeOutputs': <EvaluationEntry.ComputeOutputs: 8>, 'ComputeOutputTotals': <EvaluationEntry.ComputeOutputTotals: 9>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -416,6 +440,10 @@ class EvaluationKind:
       BoundaryRows
     
       FluxBalance
+    
+      Output
+    
+      OutputTotals
     """
     Adjoint: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Adjoint: 9>
     BoundaryRows: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.BoundaryRows: 13>
@@ -426,13 +454,15 @@ class EvaluationKind:
     InitialProjection: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.InitialProjection: 10>
     Jacobian: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Jacobian: 1>
     MassMatrix: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.MassMatrix: 11>
+    Output: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Output: 15>
+    OutputTotals: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.OutputTotals: 16>
     Residual: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.Residual: 0>
     ScalarConstraint: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.ScalarConstraint: 5>
     ScalarCoupling: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.ScalarCoupling: 7>
     ScalarJacobian: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.ScalarJacobian: 6>
     TauFaces: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.TauFaces: 3>
     TauNodes: typing.ClassVar[EvaluationKind]  # value = <EvaluationKind.TauNodes: 4>
-    __members__: typing.ClassVar[dict[str, EvaluationKind]]  # value = {'Residual': <EvaluationKind.Residual: 0>, 'Jacobian': <EvaluationKind.Jacobian: 1>, 'InitialCondition': <EvaluationKind.InitialCondition: 2>, 'TauFaces': <EvaluationKind.TauFaces: 3>, 'TauNodes': <EvaluationKind.TauNodes: 4>, 'ScalarConstraint': <EvaluationKind.ScalarConstraint: 5>, 'ScalarJacobian': <EvaluationKind.ScalarJacobian: 6>, 'ScalarCoupling': <EvaluationKind.ScalarCoupling: 7>, 'FieldCoupling': <EvaluationKind.FieldCoupling: 8>, 'Adjoint': <EvaluationKind.Adjoint: 9>, 'InitialProjection': <EvaluationKind.InitialProjection: 10>, 'MassMatrix': <EvaluationKind.MassMatrix: 11>, 'DiscretisationEstimate': <EvaluationKind.DiscretisationEstimate: 12>, 'BoundaryRows': <EvaluationKind.BoundaryRows: 13>, 'FluxBalance': <EvaluationKind.FluxBalance: 14>}
+    __members__: typing.ClassVar[dict[str, EvaluationKind]]  # value = {'Residual': <EvaluationKind.Residual: 0>, 'Jacobian': <EvaluationKind.Jacobian: 1>, 'InitialCondition': <EvaluationKind.InitialCondition: 2>, 'TauFaces': <EvaluationKind.TauFaces: 3>, 'TauNodes': <EvaluationKind.TauNodes: 4>, 'ScalarConstraint': <EvaluationKind.ScalarConstraint: 5>, 'ScalarJacobian': <EvaluationKind.ScalarJacobian: 6>, 'ScalarCoupling': <EvaluationKind.ScalarCoupling: 7>, 'FieldCoupling': <EvaluationKind.FieldCoupling: 8>, 'Adjoint': <EvaluationKind.Adjoint: 9>, 'InitialProjection': <EvaluationKind.InitialProjection: 10>, 'MassMatrix': <EvaluationKind.MassMatrix: 11>, 'DiscretisationEstimate': <EvaluationKind.DiscretisationEstimate: 12>, 'BoundaryRows': <EvaluationKind.BoundaryRows: 13>, 'FluxBalance': <EvaluationKind.FluxBalance: 14>, 'Output': <EvaluationKind.Output: 15>, 'OutputTotals': <EvaluationKind.OutputTotals: 16>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -709,6 +739,52 @@ class Grid:
         ...
     def upperBoundary(self) -> float:
         ...
+class Output:
+    description: str
+    name: str
+    units: str
+    def __init__(self, name: str, description: str = '', units: str = '', kind: OutputKind = ...) -> None:
+        ...
+    def __repr__(self) -> str:
+        ...
+    @property
+    def kind(self) -> OutputKind:
+        """
+        Profile, the default, so a declaration written before totals existed still means what it did.
+        """
+    @kind.setter
+    def kind(self, arg0: OutputKind) -> None:
+        ...
+class OutputGroup:
+    def add_attribute(self, name: str, value: str) -> None:
+        ...
+    def add_dimension(self, name: str, coordinate: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        """
+        A dimension of the model's own, with its coordinate values, written as a variable of the same name -- the convention AddArray uses and the one every netCDF reader understands as an axis.
+        """
+    def add_variable(self, name: str, dims: collections.abc.Sequence[str], description: str = '', units: str = '') -> None:
+        """
+        A variable on `dims`, in that order. "t" and "x" are the run's own -- a time series is ["t"] and a profile on the output grid ["t", "x"] -- and any other name must have come from add_dimension. netCDF grows only the unlimited dimension and only in first position, so "t" is refused anywhere but first.
+        """
+    def put(self, name: str, values: typing.Any, t_index: typing.SupportsInt | typing.SupportsIndex | None = None) -> None:
+        """
+        Values for one slice of a time-dependent variable, or the whole of a time-independent one. Up to two non-time dimensions; put_tensor has the rest. `t_index` is required exactly when the variable has "t".
+        """
+    def put_tensor(self, name: str, values: typing.Any, shape: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex], t_index: typing.SupportsInt | typing.SupportsIndex | None = None) -> None:
+        """
+        The same for a variable of any rank: `values` row-major in `shape`, which must be the variable's non-time dimensions.
+        """
+    @property
+    def group_name(self) -> str:
+        """
+        The group this writes into, and cannot leave.
+        """
+class OutputKind(enum.Enum):
+    """
+    Whether a declared output is a profile on the output grid (ComputeOutputs) or one number a slice (ComputeOutputTotals).
+    """
+    Profile: typing.ClassVar[OutputKind]  # value = <OutputKind.Profile: 0>
+    Total: typing.ClassVar[OutputKind]  # value = <OutputKind.Total: 1>
 class Regrid:
     """
     Members:
@@ -922,7 +998,7 @@ class SteadyOutcome(enum.IntEnum):
         """
 class SystemSpec:
     geometryDerivatives: GeometryDerivatives
-    def __init__(self, variables: collections.abc.Sequence[Field], scalars: collections.abc.Sequence[Scalar] = [], aux: collections.abc.Sequence[Aux] = [], regrid: Regrid = ..., readsGeometry: bool = False, geometryDerivatives: GeometryDerivatives = ..., boundaryReadsGeometry: bool = False) -> None:
+    def __init__(self, variables: collections.abc.Sequence[Field], scalars: collections.abc.Sequence[Scalar] = [], aux: collections.abc.Sequence[Aux] = [], regrid: Regrid = ..., readsGeometry: bool = False, geometryDerivatives: GeometryDerivatives = ..., boundaryReadsGeometry: bool = False, outputs: collections.abc.Sequence[Output] = [], outputGroup: str = 'Outputs') -> None:
         ...
     def validate(self) -> None:
         ...
@@ -939,6 +1015,22 @@ class SystemSpec:
         """
     @boundaryReadsGeometry.setter
     def boundaryReadsGeometry(self, arg0: bool) -> None:
+        ...
+    @property
+    def outputGroup(self) -> str:
+        """
+        The netCDF group the declared outputs go in. A group at the file's root, so it shares a namespace with the variables' and the field's groups; renamable because "Outputs" is a plausible name for a case's own variable.
+        """
+    @outputGroup.setter
+    def outputGroup(self, arg0: str) -> None:
+        ...
+    @property
+    def outputs(self) -> list[Output]:
+        """
+        Derived quantities the case asks the solver to write, in declaration order. Empty in a case that declares none, and then nothing about the run changes: no plan site, no states built at the output points, no group in the file.
+        """
+    @outputs.setter
+    def outputs(self, arg0: collections.abc.Sequence[Output]) -> None:
         ...
     @property
     def readsGeometry(self) -> bool:
@@ -987,6 +1079,14 @@ class TransportSystem:
     def BoundaryValue(self, index: typing.SupportsInt | typing.SupportsIndex, side: BoundarySide, t: typing.SupportsFloat | typing.SupportsIndex, geometry: typing.Annotated[numpy.typing.ArrayLike, numpy.float64, "[m, 1]"] = ...) -> float:
         """
         Variable `index`'s datum at that end, given the geometry there. The default forwards to LowerBoundary/UpperBoundary, so a case that knows nothing about geometry needs neither this nor the flag.
+        """
+    def ComputeOutputTotals(self, states: typing.Any, points: typing.Any, weights: typing.Any, phi_boundary: typing.Any, t: typing.SupportsFloat | typing.SupportsIndex) -> dict:
+        """
+        The declared Total outputs, as {name: float} -- exactly the names the spec declares with kind Total. `states` is the nodal state on the k+1 basis nodes with its geometry, and `weights` the run's own quadrature over them, so an integral over the domain is `weights @ states["Variable"][:, i]`. `phi_boundary` is (k+1, 2), the first and last cells' basis functions at the two ends. One call a written slice. The base computes nothing.
+        """
+    def ComputeOutputs(self, states: typing.Any, points: typing.Any, t: typing.SupportsFloat | typing.SupportsIndex) -> dict:
+        """
+        The declared Profile outputs at the output points, as {name: array of len(points)} -- exactly the names the spec declares with kind Profile. `states` is the batched state there with its geometry rows filled: the state the physics would see at that point. One call a written slice. The base computes nothing.
         """
     def ComputePhysics(self, arg0: dict[typing.Sequence[float]], arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], arg2: typing.SupportsFloat | typing.SupportsIndex) -> typing.Annotated[list[list[typing.Annotated[numpy.typing.NDArray[numpy.float64], "[m, 1]"]]], "FixedSize(3)"]:
         ...
@@ -1099,6 +1199,11 @@ class TransportSystem:
     def upperBoundaryKind(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> BoundaryKind:
         ...
     @property
+    def declaredOutputs(self) -> list[Output]:
+        """
+        The spec's declared outputs, in declaration order -- what MaNTA reads. A case declares them as the class attribute `outputs`, or in the spec it passes up; this is the list that ended up in the spec.
+        """
+    @property
     def evaluationPlan(self) -> manta._manta.EvaluationPlan | None:
         ...
     @property
@@ -1109,6 +1214,17 @@ class TransportSystem:
         ...
     @property
     def nVars(self) -> int:
+        ...
+    @property
+    def numOutputProfiles(self) -> int:
+        """
+        How many declared outputs have kind Profile. Each hook's result is indexed within its own kind, so a spec that interleaves the two still reads its first profile first.
+        """
+    @property
+    def numOutputTotals(self) -> int:
+        ...
+    @property
+    def outputGroupName(self) -> str:
         ...
     @property
     def spec(self) -> SystemSpec:
