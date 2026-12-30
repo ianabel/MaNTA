@@ -70,6 +70,9 @@ from ._manta import (  # noqa: F401
     Grid,
     Mixed,
     Neumann,
+    Output,
+    OutputGroup,
+    OutputKind,
     Regrid,
     Runner,
     Scalar,
@@ -114,6 +117,9 @@ __all__ = [
     "Grid",
     "Mixed",
     "Neumann",
+    "Output",
+    "OutputGroup",
+    "OutputKind",
     "Regrid",
     "Runner",
     "Scalar",
@@ -273,6 +279,32 @@ class TransportSystem(_core.TransportSystem):
     the boundary's factor of the coupled Jacobian, needed for the same reason
     ``dSigmaFn_dGeometry`` is. The flag requires ``readsGeometry``, which
     ``SystemSpec.validate`` checks.
+
+    A case may ask the solver to write quantities derived from the state, in a
+    group of their own, by declaring them as data::
+
+        outputs = [manta.Output("n", "density", "m^-3"),
+                   manta.Output("N", "inventory", "",
+                                kind=manta.OutputKind.Total)]
+
+        def ComputeOutputs(self, states, points, t):
+            return {"n": states["Variable"][:, 0] / states["Geometry"][:, 0]}
+
+        def ComputeOutputTotals(self, states, points, weights, phi_boundary, t):
+            return {"N": float(weights @ states["Variable"][:, 0])}
+
+    A ``Profile`` is a value at each output point, written on ``(t, x)``; a
+    ``Total`` is one number a written slice, a time series on ``(t)`` alone.
+    Each hook is called once a written slice and returns a dict keyed by output
+    name -- exactly the names declared with that kind, so a missing or misspelt
+    one is an error naming it rather than a column of zeros. A profile's
+    ``states`` is the state at the output points with its geometry rows filled;
+    a total's is the nodal state with the run's own quadrature ``weights``,
+    which is ``ScalarG``'s shape and ``ScalarG``'s reason -- an integral taken
+    with a private rule is not a smooth function of the coefficients.
+    ``outputGroup`` renames the group, which defaults to ``"Outputs"``. A case
+    declaring none pays nothing: no plan site, no states built at the output
+    points, no group in the file.
     """
 
     # Overridden by subclasses. Empty rather than absent so that a case which
@@ -284,6 +316,8 @@ class TransportSystem(_core.TransportSystem):
     readsGeometry = False
     geometryDerivatives = GeometryDerivatives.None_
     boundaryReadsGeometry = False
+    outputs = ()
+    outputGroup = "Outputs"
 
     def __init__(self, spec=None, *, variables=None, scalars=None, aux=None):
         cls = type(self)
@@ -299,6 +333,8 @@ class TransportSystem(_core.TransportSystem):
             regrid = spec.regrid if spec.regrid != Regrid.Fixed else cls.regrid
             reads = spec.readsGeometry or cls.readsGeometry
             boundary_reads = spec.boundaryReadsGeometry or cls.boundaryReadsGeometry
+            outputs_ = list(spec.outputs) or list(cls.outputs)
+            group = spec.outputGroup if spec.outputGroup != "Outputs" else cls.outputGroup
             derivs = (
                 spec.geometryDerivatives
                 if spec.geometryDerivatives != GeometryDerivatives.None_
@@ -309,6 +345,8 @@ class TransportSystem(_core.TransportSystem):
                 or reads != spec.readsGeometry
                 or boundary_reads != spec.boundaryReadsGeometry
                 or derivs != spec.geometryDerivatives
+                or len(outputs_) != len(spec.outputs)
+                or group != spec.outputGroup
             ):
                 spec = SystemSpec(
                     variables=list(spec.variables),
@@ -318,6 +356,8 @@ class TransportSystem(_core.TransportSystem):
                     readsGeometry=reads,
                     geometryDerivatives=derivs,
                     boundaryReadsGeometry=boundary_reads,
+                    outputs=outputs_,
+                    outputGroup=group,
                 )
             super().__init__(spec)
             return
@@ -330,6 +370,8 @@ class TransportSystem(_core.TransportSystem):
             readsGeometry=cls.readsGeometry,
             geometryDerivatives=cls.geometryDerivatives,
             boundaryReadsGeometry=cls.boundaryReadsGeometry,
+            outputs=list(cls.outputs),
+            outputGroup=cls.outputGroup,
         )
 
         if not spec.variables:
@@ -389,6 +431,32 @@ class EquilibriumModel(_core.EquilibriumModel):
     passes its own must put ``writesRestart=True`` in it, and a class
     attribute contradicting an explicit spec is refused rather than
     dropped.
+
+    A model with state of its own worth looking at -- psi(R, Z) at each slice,
+    a flux-surface table, a convergence history -- writes it into its own
+    netCDF group, beside the geometry slots MaNTA writes there, by declaring
+    ``writes_output = True`` and implementing::
+
+        def initialiseOutput(self, out, equilibrium, t):
+            out.add_dimension("R", self.R)          # and its coordinate values
+            out.add_variable("psi", ["t", "R"], "poloidal flux", "Wb")
+            self.writeOutput(out, equilibrium, t, 0)
+
+        def writeOutput(self, out, equilibrium, t, t_index):
+            out.put("psi", self.psi_of(equilibrium), t_index)
+
+        def finaliseOutput(self, out):
+            ...                                     # what is known only at the end
+
+    ``out`` is a :class:`OutputGroup`: a writer over that one group, which it
+    cannot leave, and which is valid **only inside the call** -- a model that
+    keeps it and writes later is refused, naming the group. ``"t"`` and ``"x"``
+    as dimensions are the run's own; any other name must have come from
+    ``add_dimension``. A name the group already holds -- a geometry slot, a
+    field DOF, the group's own ``label`` attribute -- is refused naming both
+    sides. ``writes_output`` is declared as data for ``writes_restart``'s
+    reason, and a class attribute contradicting an explicit spec is refused
+    the same way.
     """
 
     geometry = ()
@@ -396,6 +464,7 @@ class EquilibriumModel(_core.EquilibriumModel):
     name = "Field"
     response = EquilibriumResponse.Differenced
     writes_restart = False
+    writes_output = False
 
     def __init__(self, spec=None):
         if spec is None:
@@ -412,6 +481,20 @@ class EquilibriumModel(_core.EquilibriumModel):
                 name=cls.name,
                 response=cls.response,
                 writesRestart=cls.writes_restart,
+                writesOutput=cls.writes_output,
+            )
+        elif type(self).writes_output and not spec.writesOutput:
+            # The same contradiction as writes_restart below, and silent in the
+            # same way: the model's three output hooks are simply never called,
+            # and its group holds the geometry slots alone -- which is what a
+            # model with nothing of its own to write looks like.
+            raise TypeError(
+                f"{type(self).__name__} sets writes_output = True, but the "
+                f"EquilibriumSpec it passes to super().__init__() has "
+                f"writesOutput = False, and the spec is what MaNTA reads. "
+                f"initialiseOutput, writeOutput and finaliseOutput would never "
+                f"be called. Pass writesOutput=True in the spec, or drop the "
+                f"class attribute."
             )
         elif type(self).writes_restart and not spec.writesRestart:
             # Reported by MEQ. An explicit spec is authoritative, as it is for

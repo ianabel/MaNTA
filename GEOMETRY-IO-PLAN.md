@@ -40,8 +40,8 @@ piece covers a `FieldModel` and a C++ `EquilibriumModel` too.
 | 0 | steady-state output time; output failures masking solver failures | **built**, PR #103 |
 | 1 | the geometry plan: every point set announced to the source in advance | **built** (`GEOMETRY-OUTPUT-PLAN.md` tasks 1-3): `GeometryPlan.hpp`, `geometryPlanFor`, `prepareGeometry` on both models and the Python trampoline, and `every_geometry_call_is_announced` holding both directions. Two corrections to the design are recorded in §1.2 below |
 | 2 | geometry output: one batched call per write, off the run's cache, slots selectable | **built**: the batched call, the separate output cache and `WriteGeometry` by `477f96d` (2026-12-03, two days after this was written and without reference to it); `OutputGeometry`, `FieldSlot::output`, the `GeometryOutputSlots` key and the fill-value guard by `GEOMETRY-OUTPUT-PLAN.md` tasks 4-6. **D2 and §1.1 below are the design, not the code**; `GEOMETRY-OUTPUT-PLAN.md` §1 and §1.2 have the accounting |
-| 3 | a geometry source's own output group | **built** (P4): `ModelOutput`, the three hooks on both models, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both specs, and the four naming refusals. C++ only; `manta.OutputGroup` and the trampolines are P8's, per §10.1. `ModelOutput::addVariable` has no `timeDependent` argument -- see §10.8 |
-| 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. **4b' built** (P6): `OutputKind`, `OutputSpec::kind`, `ComputeOutputTotals`, `numOutputProfiles`/`numOutputTotals`, the `OutputTotals` plan site, the `AtOutput` basis-node geometry site (the widening), and `totalStatesAt`/`computeDeclaredOutputTotals`. The trampolines and `manta.jax`'s `output` / `output_total` are P8's, per §10.1. The `outputSlice()` accessor shipped in P1. Two rulings in §10.11 |
+| 3 | a geometry source's own output group | **built** (P4): `ModelOutput`, the three hooks on both models, `FieldModelEquilibrium`'s forwarding, `writesOutput` on both specs, and the four naming refusals. The Python half is **built (P8b)**: `manta.OutputGroup` as a per-call handle (§10.14), the three hooks on `manta.EquilibriumModel`, and `writes_output`. `ModelOutput::addVariable` has no `timeDependent` argument -- see §10.8 |
+| 4 | declared case outputs, handed geometry | **4a built** (P3): `SystemSpec::outputs`, `ComputeOutputs`, the `Output` plan site and the `Outputs` group -- profiles only. **4b' built** (P6): `OutputKind`, `OutputSpec::kind`, `ComputeOutputTotals`, `numOutputProfiles`/`numOutputTotals`, the `OutputTotals` plan site, the `AtOutput` basis-node geometry site (the widening), and `totalStatesAt`/`computeDeclaredOutputTotals`. The Python half is **built (P8b)**: `manta.Output`, `manta.OutputKind`, `SystemSpec.outputs`/`outputGroup`, both trampolines keyed by output name, and `manta.jax`'s `output` / `output_total`. The `outputSlice()` accessor shipped in P1. Two rulings in §10.11 |
 | 5 | initial state with geometry (two-stage) | **5a built** (P5): `InitialProfilesAt`, `InitialEquilibrium`, `InitialFieldFromProfiles`, `InitialState`, `InitialScalarValueFromState`, the warm-start seed, the derived `q0`, `GeometryCadence::OncePerRun`, the `InitialState` plan site, the measurement line, and the opt-in Picard loop with `InitialGeometryIterations`. **5b built** (P5b): `EquilibriumModel::ReadRestart`, `FieldModel::{WriteRestart, ReadRestart}`, `FieldModelSpec::writesRestart`, `FieldModelEquilibrium`'s forwarding, `SystemSolver::{setRestartPath, readModelRestart, modelRestartPath, haveEquilibriumAt}`, `restartFileFor`, and the gate split. The trampolines and `manta.jax` are P8's, per §10.1. The three new hooks are *not* overloads -- see §10.9 |
 | 6 | boundary values with geometry: Dirichlet, every tier forward | **built** (P2): `BoundaryValue` and its two derivatives, `SystemSpec::boundaryReadsGeometry`, `assembleBoundaryData(Y, t, dt)`, the tier-2 `A1` entries and tier-1 `ReducedBlocks::boundaryAg`, and both refusals. **One of those refusals is retired by P7** -- a datum is no longer Dirichlet-only. The Python half is **built (P8a)**: `SystemSpec.boundaryReadsGeometry`, the three trampolines handed a named read-only geometry view, the class attribute on `manta.TransportSystem`, and `manta.jax`'s `boundary_value` with its two gradients. It is also what first *ran* the feature against a real field model, and found the initial-condition ordering bug in §10.13 |
 | 7 | Neumann and Mixed data with geometry at tiers 1 and 2 | **built** (P7), on `BOUNDARY-CONDITIONS-PLAN.md`'s step 6 rather than on this one (D7): `boundaryDatumTraceRows`, `A1_trace` and its transpose, `ReducedBlocks::boundaryTraceAg`, the widened `AdjointCouplingOperator::applyCT`, and the retired refusal. It covers a **linear general row** too, not only Neumann and Mixed -- see §10.12, which also records what the transposition actually cost and one prediction here that did not hold |
@@ -1639,7 +1639,8 @@ have nothing to do with its own change.
    > * **P8a, the boundary half** (steps 6 + 7). Built.
    > * **P8b, the output half** (steps 3, 4a and 4b'): `manta.Output`,
    >   `OutputKind`, `ComputeOutputs`, `ComputeOutputTotals`,
-   >   `manta.OutputGroup` and the model's three output hooks.
+   >   `manta.OutputGroup` and the model's three output hooks. Built; §10.14
+   >   has what it found.
    > * **P8c, the initial-state half** (steps 5a + 5b): `InitialProfiles`,
    >   `InitialState`, `InitialEquilibrium`, `InitialFieldFromProfiles`,
    >   `InitialScalarValueFromState`, and `ReadRestart`.
@@ -2142,6 +2143,61 @@ Two things worth carrying forward from it.
 * **"It is overwritten before anything reads it" is an argument about values.**
   It says nothing about whether the write itself is allowed to happen, and a
   hook that can refuse turns the two into different questions.
+
+### 10.14 What the output half found: a writer that outlives nothing
+
+P8b bound four surfaces -- `manta.Output` and `OutputKind`, the two
+declared-output hooks, `manta.OutputGroup`, and the model's three output hooks
+-- and two of them needed a decision the C++ side had never had to make.
+
+**A writer that is safe in C++ is a dangling pointer in Python.** `ModelOutput`
+is held by the solver for the length of a run and made *usable* only inside a
+hook call by `ModelOutput::Scope`, which is the whole of the contract a C++
+model meets: a model that stashes it and writes between calls is refused,
+naming its group. Bound the obvious way -- `py::class_<ModelOutput>` and a
+`return_value_policy::reference` cast -- a Python model gets the same refusal
+for the same mistake, and a *different* mistake for free: keeping the object
+past the end of the run, where the writer has been destroyed and the refusal
+reads its own group name out of freed memory. That is what the first build did,
+and the symptom was the test's `match="ThetaPinch"` failing against the message
+`ModelOutput for the group '`, truncated exactly where the name should be.
+
+So Python is handed `OutputGroupHandle` (`PyModelOutput.hpp`): one per hook
+call, pointing at the writer for that call, cleared by an `OutputGroupScope`
+when the call returns however it returns, and holding the group's name **by
+value** so the message can still name it afterwards. Both mistakes are now
+refused and neither reaches freed memory. §4.2 said the binding should enforce
+the lifetime "the way `StateView` does"; this is stronger than `StateView`,
+which is a value copy over a reference that can still dangle, and the
+difference is that a model is *expected* to keep its writer across three calls
+while nothing keeps a `StateView` at all.
+
+**The output hooks are keyed by name, where C++ indexes by position.** A C++
+case fills row *o* of a matrix; a Python case returns `{name: values}` and the
+trampoline checks the dict for exactly the declared names of that kind. The
+asymmetry is deliberate, and the argument is the one that runs through this
+whole plan: **a declared output nobody computed is written, as zero, and no
+reader can tell that from a computed zero.** Indexing by position makes a
+misspelt output silent; keying by name makes it an error naming the output, at
+the first written slice. The same reasoning makes "declares outputs, defines no
+hook" a refusal rather than a default, which is the one place a Python case is
+stricter than the C++ base it inherits from.
+
+Two smaller things:
+
+* **The names must come from the spec, not from the class attribute.** A case
+  declares `outputs = [...]` at class scope, which shadows any property of that
+  name on the bound base -- so the bound accessor is `declaredOutputs`, and
+  `manta.jax` reads it. The same trap would have caught `variables` had the
+  C++ side ever exposed it under that name; it does not, and that is why the
+  pattern has worked until now.
+* **Three enum values were in C++ and unbound**, exactly as
+  `GeometryCadence::OncePerRun` was before P8a: `EvaluationKind::{Output,
+  OutputTotals}`, `EvaluationEntry::{ComputeOutputs, ComputeOutputTotals}` and
+  `EvaluationCadence::PerOutput`. A Python case could not name the sites it was
+  being promised. `the_output_sites_of_the_plan_are_nameable_from_python` is
+  the check, and it is worth having one per lane: the gap is invisible from the
+  C++ side and costs nothing to leave.
 
 ### 10.6 Still open
 

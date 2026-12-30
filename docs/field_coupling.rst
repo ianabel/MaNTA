@@ -1428,6 +1428,44 @@ needs no API and remains the fallback — at the cost of two time axes to keep i
 step, a steady solve's label to reproduce, and a restart that knows of only one
 of the two files.
 
+The same from Python, on a :class:`manta.EquilibriumModel`, with the writer's
+methods in the package's own spelling:
+
+.. code-block:: python
+
+   class Balance(manta.EquilibriumModel):
+       geometry = [manta.GeometrySlot("Vprime")]
+       label = "x"
+       writes_output = True
+
+       def initialiseOutput(self, out, equilibrium, t):
+           out.add_dimension("R", self.R)
+           out.add_variable("psi_R", ["t", "R"], "poloidal flux", "Wb")
+           out.add_attribute("code_version", self.version)
+           self.writeOutput(out, equilibrium, t, 0)
+
+       def writeOutput(self, out, equilibrium, t, t_index):
+           out.put("psi_R", self.psi_of(equilibrium), t_index)
+
+       def finaliseOutput(self, out):
+           out.add_variable("solves", [], "how many solves the model took", "")
+           out.put("solves", self.solves)
+
+``writes_output = True`` on the class is enough when this base builds the spec;
+a model that passes its own spec must put ``writesOutput=True`` in it, and the
+class attribute contradicting an explicit spec is refused rather than dropped —
+its only symptom would be three hooks never called, which is exactly what a
+model with nothing to write looks like.
+
+``put`` takes anything array-like, including a bare number for a variable of
+one value, and ``put_tensor`` takes a flat row-major buffer and a shape.
+
+The Python object is a handle made for one hook call and cleared when the call
+returns. It is the same rule the C++ writer enforces, and it has to be enforced
+one level up as well: the writer belongs to the solver and dies with the run,
+so a model that stashed the object and wrote after the run would be reading
+freed memory rather than being refused. Either way the message names the group.
+
 .. _model-restart:
 
 A model's own restart data

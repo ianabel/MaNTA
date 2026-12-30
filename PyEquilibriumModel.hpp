@@ -2,6 +2,8 @@
 #define PYEQUILIBRIUMMODEL_HPP
 
 #include "EquilibriumModel.hpp"
+#include "ModelOutput.hpp"
+#include "PyModelOutput.hpp"
 
 #include <pybind11/eigen.h>
 #include <pybind11/numpy.h>
@@ -201,7 +203,52 @@ public:
         EquilibriumModel::WriteRestart(e, path);
     }
 
+    // The model's own output group. Optional, like the two above: a model with
+    // nothing of its own to write leaves all three alone, and the spec's
+    // writesOutput is what stops the solver asking in the first place.
+    //
+    // `out` crosses as a handle made for the call and cleared when it returns
+    // (PyModelOutput.hpp), not as the writer: the writer belongs to the solver
+    // and dies with the run, so a model that kept a reference to it would be
+    // reading freed memory rather than being refused.
+    void initialiseOutput(ModelOutput &out, Equilibrium const &e, Time t) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "initialiseOutput"))
+        {
+            OutputGroupScope scope(out);
+            f(scope.object(), held(e), t);
+            return;
+        }
+        EquilibriumModel::initialiseOutput(out, e, t);
+    }
+
+    void writeOutput(ModelOutput &out, Equilibrium const &e, Time t, size_t tIndex) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "writeOutput"))
+        {
+            OutputGroupScope scope(out);
+            f(scope.object(), held(e), t, tIndex);
+            return;
+        }
+        EquilibriumModel::writeOutput(out, e, t, tIndex);
+    }
+
+    void finaliseOutput(ModelOutput &out) override
+    {
+        py::gil_scoped_acquire gil;
+        if (py::function f = py::get_override(this, "finaliseOutput"))
+        {
+            OutputGroupScope scope(out);
+            f(scope.object());
+            return;
+        }
+        EquilibriumModel::finaliseOutput(out);
+    }
+
 private:
+
     py::function required(char const *name)
     {
         py::function f = py::get_override(this, name);

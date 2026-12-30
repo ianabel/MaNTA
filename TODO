@@ -342,6 +342,11 @@ Raised 2026-12-15 by MEQ, built 2026-12-20.
     per slice. That waits on the model's own output group (GEOMETRY-IO-PLAN.md
     step 3), as MaNTA's 2026-12-15 reply told MEQ; until then the record is the
     model's own, meq.manta's coupling.adapts.
+
+    The group itself is built, and bound to Python (P8b), so a model can write
+    that table itself through initialiseOutput / writeOutput / finaliseOutput
+    with writes_output = True. What is still MaNTA's and not done is writing
+    *MaNTA's own* count of the adapts beside it.
   - equilibriumSolves and outputEquilibriumSolves are counted and reachable
     through getEquilibriumSolves(), but never printed. MEQ's acceptance for
     AS-4 asks for the equilibrium-solve counts beside IDA's, so the run summary

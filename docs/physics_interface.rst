@@ -1362,6 +1362,52 @@ A case that declares no outputs is never called, has no group in its file, and
 has the evaluation plan it had before. So is one that declares profiles and no
 totals, for the totals' hook and site.
 
+From Python
+~~~~~~~~~~~
+
+The same two hooks, keyed by name rather than indexed by position:
+
+.. code-block:: python
+
+   class MyCase(manta.TransportSystem):
+       outputs = [manta.Output("n", "density", "m^-3"),
+                  manta.Output("N", "particle inventory", "",
+                               kind=manta.OutputKind.Total)]
+
+       def ComputeOutputs(self, states, points, t):
+           return {"n": states["Variable"][:, 0] / states["Geometry"][:, 0]}
+
+       def ComputeOutputTotals(self, states, points, weights, phi_boundary, t):
+           return {"N": float(weights @ states["Variable"][:, 0])}
+
+``outputs`` is a class attribute, beside ``variables``; a case whose shape
+depends on its configuration passes ``outputs=`` in the spec instead, and
+``outputGroup`` renames the group. ``states`` is the ``GlobalState`` dict of
+``(nPoints, n)`` arrays -- transposed from the solver's ``(n, nPoints)`` by the
+caster, as in every batched hook -- with its ``"Geometry"`` block filled.
+
+**The dict must carry exactly the declared names of that kind**, and a missing
+or misspelt one is an error naming it. That is the one asymmetry with C++, and
+it is deliberate: a declared output nobody computed is *written*, as zero, and
+no reader can tell that from a computed zero. A case that declares outputs and
+defines no hook is refused the same way, at its first written slice.
+
+On ``manta.jax`` a case writes pure functions instead and the base derives both
+hooks:
+
+.. code-block:: python
+
+   def output(self, index, state, x, t, params):          # vmapped for you
+       return state.Variable[0] / state.Geometry[0]
+
+   def output_total(self, index, states, integrator, t, params):
+       return integrator(states.Variable[:, 0])
+
+``output`` is pointwise -- ``state`` is one output point's, as in ``sigma`` and
+``source`` -- and ``output_total`` is handed the whole nodal state and the
+run's quadrature, exactly as ``scalar`` is. ``index`` counts within the kind,
+so it is the position among the profiles or among the totals.
+
 Diagnostics
 -----------
 
@@ -1374,8 +1420,9 @@ in a steady solve: its answer is stamped ``1`` and evaluated at ``t_initial``
 
 They remain for a C++ case that wants raw ``NetCDFIO`` access. Prefer declared
 outputs for anything that is a profile: ``ComputeOutputs`` hands back values
-rather than taking a file handle. Neither route is available to a Python or
-``manta.jax`` case: declared outputs are not bound to Python.
+rather than taking a file handle. The diagnostics hooks are C++ only and will
+stay so -- a file handle in a case's hands is what a JAX case cannot be given
+-- but declared outputs are not, and the next section is the Python half.
 
 Registration
 ------------
