@@ -1,21 +1,28 @@
 # Geometry in the initial, boundary and output hooks — design
 
-A plan, not a description of the code: **steps 0-2, 4a and 6 are built, and 8
-at tier 2; steps 3, 4b, 5 and 7 are not.** Written 2026-12-01 against `main` at b3f4ba8 (PR #102, scalars beside
-geometry, just merged), from reading the code only. Step 0 was built the next
-day, in PR #103 (b3fb22d), before this plan reached `main`; §5 records what it
-took. Steps 1 and 2 were built on 2026-12-26 in PR #136, whose own plan
-(`GEOMETRY-OUTPUT-PLAN.md`) records what that took and the four corrections its
-tests forced.
+**Built and merged, 2026-12-31.** Every step 0-8 is on `main`. Steps 0-2
+landed first and outside §10.1's order -- step 0 the day after this was written,
+in PR #103 (b3fb22d), before the plan itself reached `main`, and steps 1 and 2
+on 2026-12-26 in PR #136, whose own plan (`GEOMETRY-OUTPUT-PLAN.md`) records
+what that took and the four corrections its tests forced. The rest followed in
+§10.1's order, P0 (#138) through P8 (#154, #155, #156). **The Status table
+below says which PR built each step, and what it was built as.**
 
-On 2026-12-27 the batched provider (PR #142), steps 6 and 8 (PR #144) and step
-4a (PR #145) followed, in §10.1's order.
+This file is kept as the design record, with the steps as they were written,
+and twenty source and test files cite it by section. It is therefore *not* a
+description of the code: several steps were built differently from the design
+below. **§10 is the authority wherever this file and the code disagree** --
+read it first. §§10.13-10.15 are the three defects the build found that nothing
+in the design predicted, each one found by the first code that actually ran the
+feature rather than by the test that was written for it.
 
-**Nothing in the steps not built is measured.** Every "costs N calls" in them is arithmetic from the code as it stood on 2026-12-01, and
-PR #136 moved some of that code: **§10 is the survey of this file against the
-code of 2026-12-26**, and is the authority wherever this file and §10 disagree.
-Every claim that something changes or does not change a run is a prediction that
-its step's tests must confirm before it is trusted.
+Written 2026-12-01 against `main` at b3f4ba8 (PR #102, scalars beside geometry,
+just merged), from reading the code only, so **nothing below §10 was measured
+when it was written.** Every "costs N calls" is arithmetic from the code as it
+stood that day, and PR #136 moved some of that code: §10 is the survey of this
+file against the code of 2026-12-26. Every claim that something changes or does
+not change a run was a prediction that its step's tests had to confirm before
+it was trusted.
 
 Ian's request, 2026-12-01:
 
