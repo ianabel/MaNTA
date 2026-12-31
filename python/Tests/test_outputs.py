@@ -1,8 +1,7 @@
 """Declared case outputs, from Python.
 
-The C++ half shipped in two pieces: profiles on the output grid (step 4a of
-GEOMETRY-IO-PLAN, PR #144) and totals on the basis nodes with the run's own
-quadrature weights (step 4b', PR #152). Neither bound anything to Python, so a
+The C++ half shipped in two pieces: profiles on the output grid (PR #144) and
+totals on the basis nodes with the run's own quadrature weights (PR #152). Neither bound anything to Python, so a
 Python case could declare no outputs and write neither hook. This is that half.
 
 What a case wants it for: the solver evolves ``N = V' n`` and a reader wants

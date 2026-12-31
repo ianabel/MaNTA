@@ -165,8 +165,8 @@ public:
         EquilibriumModel::prepareGeometry(std::move(plan));
     }
 
-    // D5 stage 2: the equilibrium a run starts from, solved from the case's
-    // physical profiles rather than from a transport state that does not exist
+    // Stage 2 of three: the equilibrium a run starts from, solved from the
+    // case's physical profiles rather than from a transport state that does not exist
     // yet. Optional -- the base returns null, which means "this model has no
     // initial equilibrium" and leaves the case's InitialState with empty
     // geometry rows.
@@ -190,9 +190,10 @@ public:
         return EquilibriumModel::InitialEquilibrium(profiles, points, weights, t0);
     }
 
-    // D5 step 5b's other half: what WriteRestart put down, read back as an
-    // equilibrium posed on the restored state. Optional, and the base returns
-    // null -- a cold first solve, which is what almost every model wants.
+    // The reading half of the model's own restart data: what WriteRestart put
+    // down, read back as an equilibrium posed on the restored state. Optional,
+    // and the base returns null -- a cold first solve, which is what almost
+    // every model wants.
     std::unique_ptr<Equilibrium> ReadRestart(std::string const &path, GlobalState const &states,
                                              std::vector<Position> const &points,
                                              Vector const &weights, Time t0) override

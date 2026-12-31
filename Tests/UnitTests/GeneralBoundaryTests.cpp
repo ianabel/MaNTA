@@ -567,10 +567,9 @@ BOOST_AUTO_TEST_CASE(a_hook_row_with_no_override_says_so)
 
 // ----------------------------------------------------- the adjoint ------
 //
-// Step 3 of BOUNDARY-CONDITIONS-PLAN.md. The adjoint operator is the forward
-// Jacobian's transpose, block for block, so a general end's rows belong in both
-// or in neither: missing from the adjoint they give a silently wrong gradient
-// beside a correct G. These check the transpose itself, which localises a
+// The adjoint operator is the forward Jacobian's transpose, block for block,
+// so a general end's rows belong in both or in neither: missing from the
+// adjoint they give a silently wrong gradient beside a correct G. These check the transpose itself, which localises a
 // failure to the operator rather than to anything downstream of it.
 
 namespace

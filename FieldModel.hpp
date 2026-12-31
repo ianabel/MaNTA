@@ -131,7 +131,7 @@ public:
     // ---- The model's own restart data ------------------------------------
     //
     /// Whatever the model needs to resume that is not in `psi`: a mesh, an
-    /// iterate, an open session (GEOMETRY-IO-PLAN.md 8 Q3).
+    /// iterate, an open session.
     ///
     /// `psi` itself is **not** what these are for. At tier 2 it is a solver
     /// unknown and travels in MaNTA's own restart file like any other degree
@@ -157,14 +157,16 @@ public:
     virtual void WriteRestart(Vector const & /*psi*/, std::string const & /*path*/) {}
     virtual void ReadRestart(Vector const & /*psi*/, std::string const & /*path*/) {}
 
-    /// The same, given the case's physical profiles at the basis nodes
-    /// (GEOMETRY-IO-PLAN.md D5, stage 2). `weights` integrates a nodal function
-    /// over the domain, as FieldResidual's does.
+    /// The same, given the case's physical profiles at the basis nodes: stage 2
+    /// of the three an initial state formed from the geometry is built in.
+    /// `weights` integrates a nodal function over the domain, as FieldResidual's
+    /// does.
     ///
     /// The default forwards to the hook above, so a model that knows nothing of
     /// profiles is untouched. A model that implements this is how psi0 -- and
     /// so the geometry the case's initial state is formed on -- becomes good:
-    /// section 1.3's mismatch is exactly the size of psi0's error, and it is
+    /// the chicken-and-egg mismatch is exactly the size of psi0's error, and
+    /// it is
     /// zero for a differential psi and IDACalcIC's correction for an algebraic
     /// one.
     ///
@@ -184,7 +186,7 @@ public:
     // ---- The model's own output -----------------------------------------
 
     /// Whatever the model wants in its own netCDF group, beside the field DOFs
-    /// and geometry slots MaNTA writes there (GEOMETRY-IO-PLAN.md D3).
+    /// and geometry slots MaNTA writes there.
     /// EquilibriumModel's three hooks exactly, with the field unknowns in place
     /// of the equilibrium: called only when the spec sets `writesOutput`, only
     /// on the run's output file and never on a restart file, and `out` is valid

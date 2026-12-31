@@ -8,11 +8,17 @@ what that took and the four corrections its tests forced. The rest followed in
 §10.1's order, P0 (#138) through P8 (#154, #155, #156). **The Status table
 below says which PR built each step, and what it was built as.**
 
-This file is kept as the design record, with the steps as they were written,
-and twenty source and test files cite it by section. It is therefore *not* a
-description of the code: several steps were built differently from the design
-below. **§10 is the authority wherever this file and the code disagree** --
-read it first. §§10.13-10.15 are the three defects the build found that nothing
+This file is kept as the design record, with the steps as they were written.
+It is therefore *not* a description of the code: several steps were built
+differently from the design below. **§10 is the authority wherever this file
+and the code disagree** -- read it first.
+
+**Nothing in the code points here.** Twenty source and test files used to cite
+this file by section, which asked a reader to open a plan to find out why their
+code is shaped the way it is -- provenance, not explanation. Those comments now
+either carry the reason themselves or cite `docs/`, which is the documentation
+that ships; what reached `docs/` is the part of this design worth keeping, and
+the rest is history. §§10.13-10.15 are the three defects the build found that nothing
 in the design predicted, each one found by the first code that actually ran the
 feature rather than by the test that was written for it.
 

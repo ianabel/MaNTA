@@ -1155,7 +1155,7 @@ EvaluationPlan SystemSolver::evaluationPlanFor(Grid const &grid, unsigned int kP
     // the state at the basis nodes instead and never projects. Left in, the
     // plan would announce 30 Gauss points a cell that nothing visits -- and a
     // case that compiles for what it is announced would compile for a point set
-    // it is never handed (GEOMETRY-IO-PLAN.md 10.4).
+    // it is never handed.
     if (!problem->initialStateReadsGeometry())
         add(Kind::InitialProjection, Entry::Pointwise, Cadence::OncePerRun, k + 1, gaussPerCell,
             gauss);
@@ -1428,7 +1428,7 @@ double SystemSolver::initialStateChange(Matrix const &next, Matrix const &previo
     return std::sqrt(sum / static_cast<double>(nVars * n));
 }
 
-// See the declaration. D5's three stages, the opt-in Picard loop on top of
+// See the declaration. The three stages, the opt-in Picard loop on top of
 // them, and the measurement that says whether a pass was worth paying for.
 void SystemSolver::setInitialStateFromGeometry()
 {
@@ -1437,7 +1437,7 @@ void SystemSolver::setInitialStateFromGeometry()
     const Vector weights = integrator.integrationWeights(y.getBasis(), grid);
 
     // Stage 1. The case's physical profiles, which depend on no geometry --
-    // that is what breaks the chicken-and-egg (section 1.3).
+    // that is what breaks the chicken-and-egg.
     InitialProfiles profiles = problem->InitialProfilesAt(points, t0);
     profiles.validate(n);
 
@@ -1515,7 +1515,8 @@ void SystemSolver::setInitialStateFromGeometry()
     {
         // The model's own geometry at the state just formed. Through
         // equilibriumAt, so it is the run's first Solve and is warm-started
-        // from eq0 -- D5 iterates *from* the initial equilibrium, not from
+        // from eq0 -- the loop iterates *from* the initial equilibrium, not
+        // from
         // vacuum, which is the whole reason the loop is worth building.
         Matrix next(nGeom, n);
         if (equilibriumModel)
@@ -1580,7 +1581,7 @@ void SystemSolver::setInitialStateFromGeometry()
         previousChange = change;
     }
 
-    // The measurement (section 8 Q4). How far Solve(u0) lands from the initial
+    // The measurement. How far Solve(u0) lands from the initial
     // equilibrium is the only evidence that can say whether a pass is worth
     // paying for, and only a fixture has a closed form for it -- so it is
     // logged on every run rather than asserted anywhere.
@@ -1643,7 +1644,8 @@ std::string SystemSolver::modelRestartPath(std::string const &restartFile) const
     return base + "." + name + ".nc";
 }
 
-// See the declaration. GEOMETRY-IO-PLAN.md 8 Q3's missing half.
+// See the declaration. The reading half, which shipped two PRs after the
+// writing one and without which a restarted coupled run was cold anyway.
 void SystemSolver::readModelRestart()
 {
     if (restartPath.empty() || (!equilibriumModel && !fieldModel))
@@ -1667,7 +1669,7 @@ void SystemSolver::readModelRestart()
     }
 
     // Not gated on writesRestart. Reading costs no equilibrium solve, and the
-    // flag exists only to stop a model paying for one (8 Q3); a flag in front
+    // flag exists only to stop a model paying for one; a flag in front
     // of a free hook is a flag that gets forgotten, which is the experience
     // meq.manta's `writes_restart = True` is recorded for.
     try

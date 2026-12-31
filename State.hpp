@@ -240,15 +240,15 @@ private:
     statement about the plasma, `V'<n>` is a statement about the plasma *and*
     the flux surfaces.
 
-    "Profile" is overloaded, and the overload has already caused one misreading
-    (GEOMETRY-IO-PLAN.md 8 Q4). In MaNTA it usually means the spatial profile of
+    "Profile" is overloaded, and the overload has already caused one misreading.
+    In MaNTA it usually means the spatial profile of
     an evolved `u_i`, which *is* the state. Here it means the physical quantity
     the case is holding fixed, which is not. The names are the case's own and
     MaNTA does not interpret them: they exist so that a model's table-driven
     solve can be told which column is which.
 
     Empty is the ordinary case, and means "no profiles": a model then solves
-    from its own configuration, which D5 keeps allowed.
+    from its own configuration, which stays allowed.
 */
 struct InitialProfiles {
   /// One name per row of `values`, in that order.

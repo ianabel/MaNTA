@@ -1,10 +1,11 @@
 // Declared case outputs: profiles the case asks for and MaNTA writes.
 //
-// GEOMETRY-IO-PLAN.md D4 and step 4a. The case declares what it wants written
-// (SystemSpec::outputs) and returns the values (TransportSystem::ComputeOutputs);
-// the solver owns the file, the points, and the state the hook is handed. The
-// alternative -- handing the case a netCDF handle -- is what keeps the existing
-// diagnostics hooks out of Python's reach, and is rejected there.
+// The case declares what it wants written (SystemSpec::outputs) and returns the
+// values (TransportSystem::ComputeOutputs); the solver owns the file, the
+// points, and the state the hook is handed. The alternative -- handing the case
+// a netCDF handle -- is what keeps the existing diagnostics hooks out of
+// Python's reach, and is rejected for that reason.
+// docs/physics_interface.rst, "Declared outputs", is the reference.
 //
 // What is pinned here, and what each check would miss without the others:
 //
@@ -28,7 +29,7 @@
 //  * The negative control throughout: a case declaring no outputs has no
 //    group, no plan site, and no calls.
 //
-// And, for the totals (step 4b'):
+// And, for the totals:
 //
 //  * Their closed forms, exactly where an exact answer exists. The metric
 //    integral is a degree-2 polynomial a degree-2 rule integrates exactly, so
@@ -73,8 +74,8 @@ using std::numbers::pi;
 
 // ---------------------------------------------------- the fixture geometry --
 //
-// A tier-0 model whose geometry is a function of x alone: g(x) = 1 + x^2, the
-// fixture D4 names. Fixed on purpose. The question here is whether the output
+// A tier-0 model whose geometry is a function of x alone: g(x) = 1 + x^2.
+// Fixed on purpose. The question here is whether the output
 // hook is handed the geometry at the output points at all, and a geometry that
 // also moved with the state would make a wrong answer and a stale one look the
 // same.
@@ -527,7 +528,7 @@ BOOST_AUTO_TEST_CASE(a_restarted_run_writes_the_outputs_of_its_file_state)
     {
         netCDF::NcFile restart(first + ".restart.nc", netCDF::NcFile::FileMode::read);
         BOOST_TEST(restart.getGroup("Outputs").isNull(),
-                   "the restart file carries the outputs, which D4 says it must not");
+                   "the restart file carries the outputs, which are functions of the state");
         restart.getGroup("Grid").getVar("PolyOrder").getVar(&order);
         netCDF::NcGroup r = restart.getGroup("RestartData");
         Y.resize(r.getDim("nDOF").getSize());
@@ -626,7 +627,7 @@ BOOST_AUTO_TEST_CASE(the_announced_output_points_are_the_file_s_points)
 
 // Output points are not a regrid. A Fixed case is refused a new mesh or a new
 // degree, because what it compiled for depends on where it is *solved*; the
-// output grid is not that, and D4 says so explicitly.
+// output grid is not that.
 BOOST_AUTO_TEST_CASE(changing_only_output_points_is_not_a_regrid)
 {
     ManufacturedOutputDiffusion problem;

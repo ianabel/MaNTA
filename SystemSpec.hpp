@@ -316,10 +316,10 @@ struct AuxSpec
 /// One derived quantity a case declares and the solver writes.
 ///
 /// The case says what it wants written and returns the values; MaNTA owns the
-/// file. See GEOMETRY-IO-PLAN.md D4. The alternative -- binding the netCDF
-/// handle into the case's hands -- was rejected there: it makes a JAX case
-/// write files from inside what should be a pure function, and it is why the
-/// existing diagnostics hooks cannot be given to Python at all.
+/// file. The alternative -- binding the netCDF handle into the case's hands --
+/// is rejected: it makes a JAX case write files from inside what should be a
+/// pure function, and it is why the existing diagnostics hooks cannot be given
+/// to Python at all.
 ///
 /// A `Profile` is a value at each output point, written on (t, x). Its value
 /// comes from ComputeOutputs, which is handed the state at those points with
@@ -402,7 +402,7 @@ struct SystemSpec
     // Whether the case forms its whole initial state from the geometry at the
     // basis nodes, through InitialProfilesAt and InitialState, instead of the
     // pointwise InitialValue / InitialDerivative / InitialAuxValue at the Gauss
-    // points (GEOMETRY-IO-PLAN.md D5).
+    // points.
     //
     // Per case rather than per variable, deliberately. A case that needs the
     // geometry for one initial profile is unlikely to ignore it for the rest,
@@ -416,7 +416,7 @@ struct SystemSpec
     // so a case has one initial-condition path whatever it is coupled to.
     //
     // The contract this sits beside: **every case must give an initial guess
-    // before it has a geometry** (8 Q4). The pointwise hooks are that guess,
+    // before it has a geometry.** The pointwise hooks are that guess,
     // and a case that sets this flag still supplies them -- they seed pass 0.
     bool initialStateReadsGeometry = false;
 

@@ -752,8 +752,8 @@ public:
 
   // and initial conditions for u & q
   //
-  // **Every case must give an initial guess before it has a geometry**
-  // (GEOMETRY-IO-PLAN.md 8 Q4). These are that guess, and they stay required
+  // **Every case must give an initial guess before it has a geometry.**
+  // These are that guess, and they stay required
   // whatever else a case declares: a case that means to fix a physical profile
   // computes its guess with a fallback geometry it owns -- a mirror's vacuum
   // field -- and the three hooks below replace that fallback with the model's.
@@ -761,14 +761,14 @@ public:
   virtual Value InitialDerivative(Index i, Position x) const = 0;
 
   /*
-      The initial state formed from the geometry, in three stages (D5).
+      The initial state formed from the geometry, in three stages.
 
       Called only when the case declares SystemSpec::initialStateReadsGeometry,
       and then *instead* of the pointwise hooks above at the Gauss points:
 
         1. InitialProfilesAt gives the case's physical profiles at the basis
            nodes, by name. They do not depend on the geometry, which is what
-           breaks the chicken-and-egg at t0 (section 1.3).
+           breaks the chicken-and-egg at t0.
         2. The geometry source solves its initial equilibrium from them
            (EquilibriumModel::InitialEquilibrium, or FieldModel's profiles
            overload of InitialFieldValue).

@@ -1,8 +1,8 @@
 """A boundary datum that reads the geometry, from Python.
 
 The C++ half shipped in two pieces: a Dirichlet datum handed the geometry at
-its own face (step 6 of GEOMETRY-IO-PLAN, PR #147), and then the same for every
-other kind of end through the trace rows (BOUNDARY-CONDITIONS step 6, PR #153).
+its own face (PR #147), and then the same for every other kind of end through
+the trace rows (PR #153).
 Neither bound anything to Python, so a Python case could declare neither the
 flag nor the hooks. This is that half.
 

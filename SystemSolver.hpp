@@ -3575,7 +3575,7 @@ class SystemSolver
         // grid to be written on, and a run with none still writes its totals.
         // Not written into the restart file: the outputs are functions of the
         // state, which the restart file carries, so a restarted run computes
-        // its first slice from the file's state (GEOMETRY-IO-PLAN.md D4).
+        // its first slice from the file's state.
         void initialiseDeclaredOutputs(NetCDFIO &file, Time tEval);
         void writeDeclaredOutputs(NetCDFIO &file, size_t tIndex, Time tEval);
 
@@ -3848,7 +3848,7 @@ class SystemSolver
         // and nothing from a model that has never solved. See its definition.
         void writeModelRestart(std::string const &baseName);
 
-        // The other half (GEOMETRY-IO-PLAN.md 8 Q3): the geometry model's own
+        // The other half: the geometry model's own
         // restart data read back, and -- for an equilibrium model -- seeded as
         // the warm start of the run's first Solve.
         //
@@ -3884,12 +3884,12 @@ class SystemSolver
         void writeFieldTimeslice(NetCDFIO &file, size_t tIndex, Time tEval);
 
         // The model's *own* writes into that same group: whatever it declares
-        // and puts there through its three output hooks (GEOMETRY-IO-PLAN.md
-        // D3). Beside the three above rather than inside them, because they do
+        // and puts there through its three output hooks. Beside the three
+        // above rather than inside them, because they do
         // not go to the same places. MaNTA's geometry group is written into
         // both <stem>.nc and <stem>.restart.nc; a model's own output is
         // derived, so it goes into the slice file and into neither restart
-        // file (GEOMETRY-IO-PLAN.md 10.4).
+        // file.
         //
         // Only the writer knows which file it was opened on, so only
         // initialiseModelOutput takes one: the other two write through it.
@@ -3911,7 +3911,7 @@ class SystemSolver
         static std::vector<Position> basisNodesOf(Grid const &g, unsigned int kk);
 
         // The t0 state formed from the geometry, for a case that declares
-        // SystemSpec::initialStateReadsGeometry (GEOMETRY-IO-PLAN.md D5).
+        // SystemSpec::initialStateReadsGeometry.
         //
         // Three stages: the case's physical profiles at the basis nodes, the
         // source's initial equilibrium from them, and the case's transport
@@ -3928,7 +3928,7 @@ class SystemSolver
 
         // The geometry at `points` off the initial equilibrium -- or off psi0
         // at tier 2, where psi has its own initial value and the geometry is
-        // known before the transport state is (section 1.3).
+        // known before the transport state is.
         //
         // Not evaluateGeometry, which keys the solve cache on a transport state
         // that does not exist yet. Empty (0 rows) when nothing supplies

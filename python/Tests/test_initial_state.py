@@ -1,7 +1,7 @@
 """An initial state formed from the geometry, from Python.
 
-The C++ half shipped in two pieces: the three-stage initial condition (step 5a
-of GEOMETRY-IO-PLAN, PR #148) and the model's own restart data (5b, PR #150).
+The C++ half shipped in two pieces: the three-stage initial condition (PR #148)
+and the model's own restart data (PR #150).
 Neither bound anything, so a Python case could not declare the flag and a
 Python model could neither solve an initial equilibrium nor read its own
 restart file.
