@@ -1013,7 +1013,7 @@ void SystemSolver::writeModelRestart(std::string const &baseName)
 	if (!equilibriumCache.eq && !outputEquilibriumCache.eq)
 		return;
 
-	// **The gate is on the cost, not on the call** (GEOMETRY-IO-PLAN.md 8 Q3).
+	// **The gate is on the cost, not on the call.**
 	//
 	// What writesRestart was introduced to prevent is the equilibrium solve
 	// that outputEquilibriumAt takes when neither cache is at (y, tret) --
@@ -1565,10 +1565,12 @@ void SystemSolver::finishRun()
 	// that kept the mesh is not news, and a run that never adapted should read
 	// exactly as it did before AdaptEquilibrium existed.
 	//
-	// The adapts themselves are logged where they happen (adaptEquilibrium);
-	// putting them in the netCDF output waits on the output rework
-	// (GEOMETRY-IO-PLAN.md), as MaNTA's 2026-12-15 reply told MEQ. Until then
-	// the model's own record -- meq.manta's coupling.adapts -- is the detail.
+	// The adapts themselves are logged where they happen (adaptEquilibrium).
+	// Writing the per-adapt detail MEQ asked for -- time, generation and the
+	// error estimate before and after -- is the model's own to do now that it
+	// has an output group, through initialiseOutput / writeOutput /
+	// finaliseOutput with writesOutput set. What is still MaNTA's, and not
+	// done, is putting *this* count into the file beside it.
 	if (equilibriumAdapts > 0)
 		std::println("Equilibrium mesh adapts                :{}", equilibriumAdapts);
 

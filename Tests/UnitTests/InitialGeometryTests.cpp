@@ -1,4 +1,4 @@
-// A case that forms its initial state from the geometry (GEOMETRY-IO-PLAN.md D5).
+// A case that forms its initial state from the geometry.
 //
 // The chicken-and-egg this exists for: the geometry is a function of the
 // transport state, and a mirror's initial condition is naturally a *physical*

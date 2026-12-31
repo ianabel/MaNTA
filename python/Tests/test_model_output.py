@@ -6,7 +6,7 @@ specs (Tests/UnitTests/ModelOutputTests.cpp). Nothing was bound, so a Python
 model had no way to write anything of its own beside the geometry slots MaNTA
 writes for it. This is that half.
 
-What it is for (GEOMETRY-IO-PLAN.md D3): a model's own state is not the
+What it is for: a model's own state is not the
 geometry. MEQ's psi(R, Z), a flux-surface table, a convergence history -- none
 of them is a slot, none of them is on the run's x grid, and a model handed the
 file itself could write outside its own group. So it is handed a writer that

@@ -1,9 +1,10 @@
 // A geometry source's own output group.
 //
-// GEOMETRY-IO-PLAN.md D3 and step 3. A model already owns a netCDF group -- the
-// one named by its spec, holding `label`, the field DOFs and the geometry slots
-// -- and this is how it writes anything else of its own into it, through a
-// writer that cannot leave that group.
+// A model already owns a netCDF group -- the one named by its spec, holding
+// `label`, the field DOFs and the geometry slots -- and this is how it writes
+// anything else of its own into it, through a writer that cannot leave that
+// group. docs/field_coupling.rst, "A model's own output group", is the
+// reference.
 //
 // What is pinned here, and what each check would miss without the others:
 //
@@ -35,8 +36,7 @@
 //    whole point of declaring it as data, and it is write_geometry_off_asks_
 //    nothing_for_output's argument applied to a second hook.
 //  * The model's group is in the slice file and in neither restart file: a
-//    restart carries what reconstructs MaNTA's state and nothing derived
-//    (GEOMETRY-IO-PLAN.md 10.4).
+//    restart carries what reconstructs MaNTA's state and nothing derived.
 #include <boost/test/unit_test.hpp>
 
 #include <Eigen/Core>
@@ -607,8 +607,7 @@ BOOST_AUTO_TEST_CASE(a_model_that_declares_no_output_is_asked_for_nothing)
 }
 
 // A restart file carries what reconstructs MaNTA's state and nothing derived,
-// so the model's own group is in the slice file and in neither restart file
-// (GEOMETRY-IO-PLAN.md 10.4).
+// so the model's own group is in the slice file and in neither restart file.
 BOOST_AUTO_TEST_CASE(the_model_s_own_output_is_not_in_the_restart_file)
 {
     const std::string stem = "model_output_restart";
@@ -627,7 +626,7 @@ BOOST_AUTO_TEST_CASE(the_model_s_own_output_is_not_in_the_restart_file)
         netCDF::NcGroup g = restart.getGroup("Fixture");
         BOOST_TEST(!g.isNull(), "the restart file lost MaNTA's own field group");
         BOOST_TEST(g.getVar("psi_RZ").isNull(),
-                   "the restart file carries the model's own output, which 10.4 says it must not");
+                   "the restart file carries the model's own output, which is derived");
         BOOST_TEST(g.getDim("R").isNull(), "the restart file carries the model's own dimensions");
     }
 

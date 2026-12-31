@@ -166,9 +166,11 @@ public:
                                                Equilibrium const *warm) = 0;
 
     /// The equilibrium of the case's *physical* profiles, at t0, before any
-    /// transport state exists (GEOMETRY-IO-PLAN.md D5, stage 2).
+    /// transport state exists. Stage 2 of the three an initial state formed
+    /// from the geometry is built in; docs/field_coupling.rst, "An initial
+    /// state formed from the geometry", has all three.
     ///
-    /// This is what breaks the chicken-and-egg at t0 (section 1.3): the
+    /// This is what breaks the chicken-and-egg at t0: the
     /// geometry is a function of the transport state and the initial state is
     /// a function of the geometry, so neither exists first -- but the physical
     /// profiles depend on neither, and a table-driven solve from them does.
@@ -368,7 +370,7 @@ public:
     /// only when that file exists**, so a model that wrote nothing is never
     /// asked, and `writesRestart` does not gate it: reading a file costs no
     /// equilibrium solve, and a flag between a model and a free hook is a flag
-    /// that gets forgotten (GEOMETRY-IO-PLAN.md 8 Q3).
+    /// that gets forgotten.
     ///
     /// **What it returns becomes the warm start of the run's first `Solve`**,
     /// under a cache key that can never satisfy a lookup -- exactly as the
@@ -396,7 +398,7 @@ public:
     // ---- The model's own output -----------------------------------------
     //
     /// Whatever the model wants in its own netCDF group, beside the geometry
-    /// slots MaNTA writes there (GEOMETRY-IO-PLAN.md D3): psi(R, Z) at each
+    /// slots MaNTA writes there: psi(R, Z) at each
     /// slice, a flux-surface table, a convergence history.
     ///
     /// Called only when the spec sets `writesOutput`, and only on the run's

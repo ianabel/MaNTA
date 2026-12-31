@@ -123,7 +123,9 @@ public:
     /// file exists, because reading costs nothing and a flag in front of a
     /// free hook is a flag that gets forgotten: `meq.manta` needing
     /// `writes_restart = True` before its hook would fire at all is the
-    /// experience this rule comes from (GEOMETRY-IO-PLAN.md 8 Q3).
+    /// experience this rule comes from. docs/field_coupling.rst, "A model's
+    /// own restart data", states the rule as the flag gating the cost and not
+    /// the call.
     bool writesRestart = false;
 
     Index nFieldDOF() const { return static_cast<Index>(dofs.size()); }

@@ -839,7 +839,7 @@ PYBIND11_MODULE(_manta, m) {
           "`weights @ states[\"Variable\"][:, i]`. `phi_boundary` is (k+1, 2), the "
           "first and last cells' basis functions at the two ends. One call a "
           "written slice. The base computes nothing.")
-      // The three-stage initial condition (GEOMETRY-IO-PLAN.md D5), as
+      // The three-stage initial condition, as
       // discoverability stubs matching the C++ defaults: no profiles, the
       // pointwise guess interpolated at these points, and the geometry-free
       // scalar value. Never what the solver reaches, for the reason the output

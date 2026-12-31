@@ -24,7 +24,7 @@ class NetCDFIO;
     each slice, a flux-surface table, a convergence history -- without being
     handed the file.
 
-    Why not the file itself (GEOMETRY-IO-PLAN.md D3): a raw NcGroup lets a
+    Why not the file itself: a raw NcGroup lets a
     model write outside its group, and no netCDF4.Group can be made from a C++
     NcFile handle, so the Python half of the same hook could not exist at all.
     A model that wants a format netCDF cannot hold still writes its own file;

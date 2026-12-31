@@ -189,10 +189,10 @@ def derive_initial_state(cls, base):
     `geometry` is that point's slots, ``(nGeometry,)``, empty when nothing is
     attached.
 
-    Both return a dict, where GEOMETRY-IO-PLAN's §4.3 sketched a `State` for
-    the second. A `State` here would be two fields of answer and five of
-    padding -- Flux, VariableDot and Scalars do not exist at t0 and Geometry is
-    an argument -- and the dict is the hook's own contract one rank down, so a
+    Both return a dict rather than a `State`. A `State` here would be two
+    fields of answer and five of padding -- Flux, VariableDot and Scalars do not
+    exist at t0 and Geometry is an argument -- and the dict is the hook's own
+    contract one rank down, so a
     case writes the same keys whether it goes through this base or writes
     `InitialState` by hand. ``"Variable"`` is required; ``"Aux"`` is required
     when the case has auxiliary variables; ``"Derivative"`` is optional and

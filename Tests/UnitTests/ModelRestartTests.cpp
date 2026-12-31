@@ -3,9 +3,8 @@
 // The save half shipped in PR #117/#119 without the load half, so a restarted
 // coupled run was cold even for a model that had written its state -- which is
 // exactly the content-driven cold solve MEQ's stage-3 note records stalling at
-// 0.18 of its first residual. GEOMETRY-IO-PLAN.md §8 Q3 settled the rest:
-// through the `WriteRestart` hook that already exists, not a new save/load pair
-// and not a second file.
+// 0.18 of its first residual. The load half goes through the `WriteRestart`
+// hook that already exists, not a new save/load pair and not a second file.
 //
 // What is pinned here, and what each check would miss without the others:
 //

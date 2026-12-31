@@ -465,7 +465,7 @@ public:
       out(static_cast<Index>(o)) = d[py::str(wanted[o])].cast<Value>();
   }
 
-  // ---- the initial state formed from the geometry (D5) ------------------
+  // ---- the initial state formed from the geometry ----------------------
   //
   // All three are optional, and each falls back to the C++ base rather than
   // being demanded: a case that does not set initialStateReadsGeometry never
