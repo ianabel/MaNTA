@@ -1,5 +1,9 @@
 # MaNTA announces its geometry points, and serves output from them — geometry I/O steps 1 and 2
 
+> `GEOMETRY-IO-PLAN.md`, which this file cross-references, was deleted once
+> every step of it was built: the code and `docs/` carry what survived. Git still
+> has it — `git show ba3a306:GEOMETRY-IO-PLAN.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: use `superpowers:subagent-driven-development`
 > or `superpowers:executing-plans` to implement this plan task by task. Steps use
 > checkbox (`- [ ]`) syntax for tracking.

@@ -1,5 +1,9 @@
 # MEQ adapts its mesh inside a coupled run — MaNTA's half of AS-4
 
+> `GEOMETRY-IO-PLAN.md`, which this file cross-references, was deleted once
+> every step of it was built: the code and `docs/` carry what survived. Git still
+> has it — `git show ba3a306:GEOMETRY-IO-PLAN.md`.
+
 **Built and merged.** Tasks 1-6 are on `main` in PR #117 (merged 2026-12-21),
 with PR #119 the day after for two things MEQ hit in its first day on the hooks.
 

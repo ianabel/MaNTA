@@ -1,5 +1,5 @@
 Clean up the restart file: it carries derived quantities it does not need.
-Raised 2026-12-26, from the geometry-I/O rulings (GEOMETRY-IO-PLAN.md §10.4).
+Raised 2026-12-26, while surveying what the geometry-I/O work touched.
 
   A restart file should carry enough to reconstruct MaNTA's state and nothing
   that is not needed for that. WriteRestartFile writes rather more: u, q and
@@ -27,7 +27,7 @@ Raised 2026-12-26, from the geometry-I/O rulings (GEOMETRY-IO-PLAN.md §10.4).
 
 
 No adjoint through a geometry source beside global scalars.
-Raised 2026-12-26, from the geometry-I/O survey (GEOMETRY-IO-PLAN.md §10.6).
+Raised 2026-12-26, while surveying what the geometry-I/O work touched.
 
   nScalars > 0, with a field or equilibrium model, and solveAdjoint is refused
   outright at three points: initialize(), GeometrySource.cpp for a configured
@@ -41,11 +41,11 @@ Raised 2026-12-26, from the geometry-I/O survey (GEOMETRY-IO-PLAN.md §10.6).
 
   This is what blocks coupled gradients for the mirror case, which keeps its
   controller scalars in the configurations that want them. It is larger than
-  anything in GEOMETRY-IO-PLAN -- it means making the bordered solve carry the
-  scalar rows' coupling through geometry, in the forward operator and in its
-  transpose -- and GEOMETRY-IO-PLAN step 8 does not touch it. It stops at the
-  same place as a boundary datum's geometry does at tier 1 (GEOMETRY-IO-PLAN
-  §10.7), and one extended adjoint coupling variable would lift both.
+  the whole geometry-I/O effort was -- it means making the bordered solve carry
+  the scalar rows' coupling through geometry, in the forward operator and in its
+  transpose. The transposed boundary coupling that work did build does not touch
+  it: that stops at the same place as a boundary datum's geometry does at tier 1,
+  and one extended adjoint coupling variable would lift both.
 
 
 Finish the general boundary ends: the autodiff and manta.jax layers.
@@ -339,11 +339,8 @@ Raised 2026-12-15 by MEQ, built 2026-12-20.
 
   - The adapts are logged and counted, not written to the netCDF file. MEQ's
     item 3 asks for time, generation and the error estimate before and after,
-    per slice. That waits on the model's own output group (GEOMETRY-IO-PLAN.md
-    step 3), as MaNTA's 2026-12-15 reply told MEQ; until then the record is the
-    model's own, meq.manta's coupling.adapts.
-
-    The group itself is built, and bound to Python (P8b), so a model can write
+    per slice. MaNTA's 2026-12-15 reply said that waited on a model's own output
+    group; that group is built now, and bound to Python (P8b), so a model writes
     that table itself through initialiseOutput / writeOutput / finaliseOutput
     with writes_output = True. What is still MaNTA's and not done is writing
     *MaNTA's own* count of the adapts beside it.
@@ -391,7 +388,8 @@ none of it has been reproduced.
 
 
 A C++ fixture whose scalar reads the geometry at t0.
-Raised 2026-12-30, from the geometry-I/O Python half (GEOMETRY-IO-PLAN.md §10.15).
+Raised 2026-12-30, by the geometry-I/O Python half: it was the first code to
+run the hook at all.
 
   TransportSystem::InitialScalarValueFromState shipped in P5a, is documented in
   docs/field_coupling.rst, and had no body anywhere that used its state

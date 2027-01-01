@@ -1,5 +1,9 @@
 # Boundary conditions: coupled and nonlinear boundary rows (design)
 
+> `GEOMETRY-IO-PLAN.md`, which this file cross-references, was deleted once
+> every step of it was built: the code and `docs/` carry what survived. Git still
+> has it — `git show ba3a306:GEOMETRY-IO-PLAN.md`.
+
 This is the design, not a description of the code. **Steps 0-3 are built and on
 `main`**, and step 4 in part; the status table says which, and the code and
 `docs/physics_interface.rst` are the authority on what was built. It was written

@@ -491,9 +491,8 @@ changed. `modelOutputReservedNames` asks the spec, not the file.
 **The model's group is in the slice file and in neither restart file.**
 `initialiseFieldOutput` is called on both files, and `initialiseModelOutput` is
 deliberately a separate call made only from `initialiseNetCDF`. A restart
-carries what reconstructs MaNTA's state and nothing derived
-(GEOMETRY-IO-PLAN.md 10.4); `the_model_s_own_output_is_not_in_the_restart_file`
-is what says so.
+carries what reconstructs MaNTA's state and nothing derived, and
+`the_model_s_own_output_is_not_in_the_restart_file` is what says so.
 
 **The model's restart file is named once, in `SystemSolver::modelRestartPath`,
 and the run's restart file is named once, in `restartFileFor`.** The writer and
@@ -516,8 +515,8 @@ a cache *is* at that state, handing the equilibrium over is free, so the call is
 now made whether or not the flag is set, and the read half is gated by nothing
 beyond the file existing. The failure this fixes is not hypothetical:
 `meq.manta` needing `writes_restart = True` before its hook would fire took
-three attempts to make reachable from Python and failed silently each time
-(GEOMETRY-IO-PLAN.md §8 Q3). `haveEquilibriumAt` is `outputEquilibriumAt`'s own
+three attempts to make reachable from Python and failed silently each time.
+`haveEquilibriumAt` is `outputEquilibriumAt`'s own
 test lifted out, so the gate asks the same question the solve would.
 
 **`FieldModelEquilibrium::ReadRestart` returns null on purpose.** At tier 0 psi
